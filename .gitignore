@@ -13,3 +13,6 @@ index.tsv
 *.dmg
 .password*
 .ibt-tmp/
+
+# Claude Code local state (agent worktrees, settings)
+.claude/

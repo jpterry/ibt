@@ -2,6 +2,7 @@
 name = "ibt"
 version = "0.1.0"
 edition = "2024"
+description = "Decrypt, export, clean and repack encrypted iOS backups"
 
 [dependencies]
 aes-kw = "0.3.1"

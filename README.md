@@ -1,14 +1,14 @@
-# ibt — iOS backup tools
+# ibt: iOS backup tools
 
-Decrypt an encrypted Finder/iTunes backup into a normal folder tree. Later: remove entries and re-pack.
+`ibt` decrypts encrypted Finder and iTunes backups of iPhones and iPads. It exports a backup to a normal folder tree. It also removes files and settings from a backup and writes a clean, re-encrypted copy that you can restore.
 
-Step-by-step guide to clean a device and restore it: [docs/clean-restore.md](docs/clean-restore.md).
+To clean a device and restore it, follow the guide in [docs/clean-restore.md](docs/clean-restore.md).
 
 Work on a copy of the backup. Never point `ibt` at `~/Library/Application Support/MobileSync/Backup`.
 
 ## Encrypted vault for the export
 
-The export is plaintext. Put it inside an encrypted ASIF image (Apple Sparse Image Format: one file that grows as it fills). If something backs up the vault incrementally, use a sparsebundle instead, so that only changed parts get copied.
+The export is plaintext. Put it inside an encrypted ASIF image. ASIF (Apple Sparse Image Format) is one file that grows as it fills. If a backup tool copies the vault incrementally, use a sparsebundle instead. Then the tool copies only the changed parts.
 
 ```sh
 # Create once. macOS asks for the image password in a dialog.
@@ -41,10 +41,26 @@ cargo run -r -- backup "/Volumes/External/ibt-scratch" [--set-password]
 cargo run -r -- restore "$B.clean"                  # erases the device; Find My must be off
 ```
 
-`repack` clones the backup with `cp -c` (APFS clone, so OUT must be on the same volume), then changes only the targeted blobs and `Manifest.db`. Edited plists keep the same file key and encoding, and the size recorded in `Manifest.db` is updated. It then reopens OUT and checks each change.
+## How repack works
 
-Detection rules live in `src/detect/`, one module per rule. MYbloXX rules come from <https://gist.github.com/beer-psi/9bc6ea49bb3d7076990e46fe473c8a9a>. The PAC proxy is in `ManagedPreferencesDomain`, which "Reset Network Settings" does not clear.
+1. `repack` clones the backup with `cp -c`. This is an APFS clone, so OUT must be on the same volume as the backup.
+2. It changes only the targeted files and `Manifest.db`.
+3. An edited plist keeps its file key and its encoding. `repack` updates the size that `Manifest.db` records for it.
+4. It reopens OUT and checks each change.
 
-`extract` writes `OUT/<domain>/<path>` and `OUT/index.tsv`, which lists every entry with a status: `ok`, `size-diff` (a live SQLite file changed after iOS recorded its size; the content is fine), `not-local` (an evicted iCloud file; the backup has no bytes for it) or `fail`. It also writes crabapple's decrypted `Manifest.db` temp file into `OUT/.ibt-tmp/`, so no plaintext lands in `/tmp`.
+## Detection rules
+
+Each rule is one module in `src/detect/`. The MYbloXX rules come from <https://gist.github.com/beer-psi/9bc6ea49bb3d7076990e46fe473c8a9a>. MYbloXX puts its PAC proxy in `ManagedPreferencesDomain`. "Reset Network Settings" does not clear that domain.
+
+## Extract output
+
+`extract` writes each file to `OUT/<domain>/<path>`. It also writes `OUT/index.tsv`, which lists every entry with one of these statuses:
+
+- `ok`: the file decrypted, and its size matches the manifest.
+- `size-diff`: a live SQLite file changed after iOS recorded its size. The content is fine.
+- `not-local`: an evicted iCloud file. The backup has no bytes for it.
+- `fail`: the file did not decrypt.
+
+crabapple writes a decrypted copy of `Manifest.db` to a temp file. `extract` puts that file in `OUT/.ibt-tmp/`, so no plaintext lands in `/tmp`.
 
 Known gap: symlinks appear only in `index.tsv`, because crabapple does not expose their targets.
