@@ -1,0 +1,198 @@
+//! Talk to a connected device through macOS's own usbmuxd. No external tools needed.
+//! Backup/restore use the same mobilebackup2 protocol Finder uses.
+
+use std::{
+    io::{Read, Write},
+    path::Path,
+    pin::Pin,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use idevice::{
+    IdeviceError, IdeviceService,
+    lockdown::LockdownClient,
+    mobilebackup2::{BackupDelegate, BackupProgress, DirEntryInfo, FsBackupDelegate, MobileBackup2Client, RestoreOptions},
+    provider::{IdeviceProvider, UsbmuxdProvider},
+    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
+};
+use plist::Value;
+
+/// List devices. With `query`, also read backup-relevant state over lockdown.
+pub async fn devices(query: bool) -> Result<()> {
+    let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
+    let devs = mux.get_devices().await?;
+    if devs.is_empty() {
+        println!("no devices");
+    }
+    for d in devs {
+        println!("{} {:?}", d.udid, d.connection_type);
+        if query {
+            let s = State::read(&d.to_provider(UsbmuxdAddr::default(), "ibt")).await?;
+            println!("  name:        {}", s.name);
+            println!("  iOS:         {}", s.version);
+            println!("  encrypted:   {:?}", s.will_encrypt);
+            println!("  Find My on:  {:?}", s.find_my);
+        }
+    }
+    Ok(())
+}
+
+/// Full encrypted backup into `root/<UDID>/`.
+pub async fn backup(udid: Option<&str>, root: &Path, new_password: Option<String>) -> Result<()> {
+    let provider = provider(udid).await?;
+    let s = State::read(&provider).await?;
+    println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
+    std::fs::create_dir_all(root)?;
+
+    let delegate = Progress::new();
+    let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+    if s.will_encrypt != Some(true) {
+        // Unencrypted backups drop Keychain, Health and Wi-Fi passwords, and repack needs keys.
+        let pw = new_password.context("backup encryption is off; pass --set-password to turn it on")?;
+        mb.change_password_from_path(root, None, Some(&pw), &delegate).await?;
+        println!("encryption turned on; keep this password, it protects every future backup");
+    }
+    let res = mb.backup_from_path(root, None, None, &delegate).await?;
+    check(res)?;
+    println!("\ndone: {}", root.join(&provider.udid).display());
+    Ok(())
+}
+
+/// Restore `backup_dir` onto the device, like Finder's "Restore Backup".
+pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) -> Result<()> {
+    let provider = provider(udid).await?;
+    let s = State::read(&provider).await?;
+    ensure!(s.find_my != Some(true), "turn off Find My on {} first; the device refuses restores while it is on", s.name);
+
+    let root = backup_dir.parent().context("backup dir has no parent")?;
+    // Restoring from a folder not named after this device's UDID (e.g. a repacked copy) is
+    // allowed: mobilebackup2 takes the source folder name separately.
+    let source = backup_dir.file_name().and_then(|n| n.to_str()).context("bad backup dir name")?;
+
+    println!("This erases {} (iOS {}) and replaces it with {}.", s.name, s.version, backup_dir.display());
+    print!("Type the device name to continue: ");
+    std::io::stdout().flush()?;
+    let mut typed = String::new();
+    std::io::stdin().read_line(&mut typed)?;
+    ensure!(typed.trim() == s.name, "name did not match; nothing changed");
+
+    let opts = RestoreOptions::new()
+        .with_system_files(true) // ManagedPreferences, SystemConfiguration, etc.
+        .with_preserve_settings(false) // take settings from the backup, not the device
+        .with_remove_items_not_restored(true) // so files we removed from the backup go away
+        .with_reboot(true)
+        .with_password(password);
+    let delegate = Progress::new();
+    let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+    let res = mb.restore_from_path(root, Some(source), Some(opts), &delegate).await?;
+    check(res)?;
+    println!("\nrestore sent; the device reboots and finishes on its own. Keep it plugged in.");
+    Ok(())
+}
+
+async fn provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
+    let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
+    let devs = mux.get_devices().await?;
+    let d = match udid {
+        Some(u) => devs.into_iter().find(|d| d.udid == u).with_context(|| format!("device {u} not connected"))?,
+        None => match devs.len() {
+            0 => bail!("no device connected"),
+            1 => devs.into_iter().next().unwrap(),
+            _ => bail!("several devices connected; pass --udid"),
+        },
+    };
+    Ok(d.to_provider(UsbmuxdAddr::default(), "ibt"))
+}
+
+fn check(res: Option<plist::Dictionary>) -> Result<()> {
+    if let Some(d) = res
+        && let Some(code) = d.get("ErrorCode").and_then(Value::as_signed_integer)
+        && code != 0
+    {
+        bail!("device error {code}: {:?}", d.get("ErrorDescription"));
+    }
+    Ok(())
+}
+
+struct State {
+    name: String,
+    version: String,
+    will_encrypt: Option<bool>,
+    find_my: Option<bool>,
+}
+
+impl State {
+    async fn read(p: &UsbmuxdProvider) -> Result<Self> {
+        let mut ld = LockdownClient::connect(p).await?;
+        ld.start_session(&p.get_pairing_file().await?).await?;
+        let mut get = async |key: &str, domain: Option<&str>| ld.get_value(Some(key), domain).await.ok();
+        let name = get("DeviceName", None).await.and_then(|v| v.into_string()).unwrap_or_default();
+        let version = get("ProductVersion", None).await.and_then(|v| v.into_string()).unwrap_or_default();
+        let will_encrypt = get("WillEncrypt", Some("com.apple.mobile.backup")).await.and_then(|v| v.as_boolean());
+        // fmip IsAssociated = Find My (Activation Lock) is on.
+        let find_my = get("IsAssociated", Some("com.apple.fmip")).await.and_then(|v| v.as_boolean());
+        Ok(State { name, version, will_encrypt, find_my })
+    }
+}
+
+/// Filesystem delegate that prints progress about once a second.
+struct Progress {
+    fs: FsBackupDelegate,
+    last: Mutex<Instant>,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Progress { fs: FsBackupDelegate, last: Mutex::new(Instant::now()) }
+    }
+}
+
+type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+impl BackupDelegate for Progress {
+    fn get_free_disk_space(&self, path: &Path) -> u64 {
+        self.fs.get_free_disk_space(path)
+    }
+    fn open_file_read<'a>(&'a self, path: &'a Path) -> Fut<'a, Result<Box<dyn Read + Send>, IdeviceError>> {
+        self.fs.open_file_read(path)
+    }
+    fn create_file_write<'a>(&'a self, path: &'a Path) -> Fut<'a, Result<Box<dyn Write + Send>, IdeviceError>> {
+        self.fs.create_file_write(path)
+    }
+    fn create_dir_all<'a>(&'a self, path: &'a Path) -> Fut<'a, Result<(), IdeviceError>> {
+        self.fs.create_dir_all(path)
+    }
+    fn remove<'a>(&'a self, path: &'a Path) -> Fut<'a, Result<(), IdeviceError>> {
+        self.fs.remove(path)
+    }
+    fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> Fut<'a, Result<(), IdeviceError>> {
+        self.fs.rename(from, to)
+    }
+    fn copy<'a>(&'a self, src: &'a Path, dst: &'a Path) -> Fut<'a, Result<(), IdeviceError>> {
+        self.fs.copy(src, dst)
+    }
+    fn exists<'a>(&'a self, path: &'a Path) -> Fut<'a, bool> {
+        self.fs.exists(path)
+    }
+    fn is_dir<'a>(&'a self, path: &'a Path) -> Fut<'a, bool> {
+        self.fs.is_dir(path)
+    }
+    fn list_dir<'a>(&'a self, path: &'a Path) -> Fut<'a, Result<Vec<DirEntryInfo>, IdeviceError>> {
+        self.fs.list_dir(path)
+    }
+    fn on_progress(&self, p: BackupProgress) {
+        let mut last = self.last.lock().unwrap();
+        if last.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        *last = Instant::now();
+        let gb = p.session_bytes_done as f64 / 1e9;
+        if p.overall_progress >= 0.0 {
+            eprint!("\r{:5.1}%  {gb:.2} GB", p.overall_progress);
+        } else {
+            eprint!("\r{gb:.2} GB");
+        }
+    }
+}

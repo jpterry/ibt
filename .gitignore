@@ -1,0 +1,15 @@
+target/
+/work/
+
+# Never commit backup data, exports, or secrets.
+*.db
+*.sqlite*
+Manifest.plist
+Info.plist
+Status.plist
+index.tsv
+*.asif
+*.sparsebundle
+*.dmg
+.password*
+.ibt-tmp/
