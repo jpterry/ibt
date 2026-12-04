@@ -12,6 +12,23 @@
 
 `ibt` never changes the source backup. It only reads it.
 
+## Install
+
+`ibt` runs on macOS only. The binary is universal, so it runs on Apple silicon and Intel Macs. Every push to `main` rebuilds the `latest` prerelease. Tags named `v*` make versioned releases.
+
+The binary is not signed or notarized. If a browser downloads it, Gatekeeper blocks it until you clear the quarantine flag.
+
+```sh
+base=https://github.com/jpterry/ibt/releases/download/latest
+curl -LO "$base/ibt-macos-universal.tar.gz" -LO "$base/ibt-macos-universal.tar.gz.sha256"
+shasum -a 256 -c ibt-macos-universal.tar.gz.sha256
+tar -xzf ibt-macos-universal.tar.gz
+xattr -d com.apple.quarantine ibt 2>/dev/null   # set only if a browser downloaded it
+./ibt --help
+```
+
+To build from source, run `cargo install --path .` in a clone of this repo.
+
 ## Clean a backup
 
 Use this to remove leftovers that survive restores, for example the MYbloXX PAC proxy. The full steps, from backup to restore, are in [docs/clean-restore.md](docs/clean-restore.md).
