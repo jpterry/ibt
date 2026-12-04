@@ -1,0 +1,80 @@
+name: Release
+
+# Push to main: rolling prerelease tagged `latest`.
+# Push of tag v*: normal release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Serialize so two quick pushes to main can't race on the `latest` tag.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ASSET: ibt-macos-universal.tar.gz
+
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      # Without this, C deps (aws-lc, sqlite) may target the runner's SDK version.
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target aarch64-apple-darwin
+      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Universal binary
+        run: |
+          mkdir dist
+          lipo -create -output dist/ibt \
+            target/aarch64-apple-darwin/release/ibt \
+            target/x86_64-apple-darwin/release/ibt
+          lipo -info dist/ibt
+          tar -czf "$ASSET" -C dist ibt
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
+          cat "$ASSET.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - name: Rolling prerelease
+        if: github.ref == 'refs/heads/main'
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          # A leftover tag would make `create` ignore --target.
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/latest" || true
+          gh release create latest "$ASSET" "$ASSET.sha256" \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "latest (main)" \
+            --notes "Built from main at $GITHUB_SHA. Unsigned and not notarized."
+      - name: Tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
+            --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Built from $GITHUB_SHA. Unsigned and not notarized."
