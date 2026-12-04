@@ -72,6 +72,7 @@ If you forgot an old backup password, go to Settings → General → Transfer or
 ### A3. Detect and repack
 
 ```sh
+ibt -b "$EXT/$UDID" check-repack                           # password right, and ibt can rewrite this backup
 ibt -b "$EXT/$UDID" detect mybloxx                         # read-only report
 ibt -b "$EXT/$UDID" repack "$EXT/$UDID.clean" --detect mybloxx
 ```

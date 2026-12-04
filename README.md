@@ -28,7 +28,7 @@ B="/Volumes/External/ibt-scratch/<UDID>"
 
 cargo run -r -- -b "$B" info
 cargo run -r -- -b "$B" ls [filter]
-cargo run -r -- -b "$B" roundtrip
+cargo run -r -- -b "$B" check-repack                # can ibt rewrite this backup? (alias: roundtrip)
 cargo run -r -- -b "$B" extract /Volumes/ibt-vault/<UDID>-<date> [filter]
 cargo run -r -- -b "$B" scan mybloxx myxxdev        # search file contents; plists show key paths
 cargo run -r -- -b "$B" detect mybloxx              # run detection rules (alias: myxxdev)
@@ -42,6 +42,8 @@ cargo run -r -- restore "$B.clean"                  # erases the device; Find My
 ```
 
 ## How repack works
+
+Run `check-repack` first. It decrypts `Manifest.db`, encrypts it again with the same key, and compares the result with the original file. The two files must match byte for byte. A match shows that the password is right and that `ibt` uses the same encryption as iOS. Then `repack` can write a `Manifest.db` that the device accepts.
 
 1. `repack` clones the backup with `cp -c`. This is an APFS clone, so OUT must be on the same volume as the backup.
 2. It changes only the targeted files and `Manifest.db`.

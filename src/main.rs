@@ -40,8 +40,10 @@ enum Cmd {
     /// Decrypt everything into OUT/<domain>/<path>, plus OUT/index.tsv.
     /// Point OUT inside an encrypted disk image: output is plaintext.
     Extract { out: PathBuf, filter: Option<String> },
-    /// Re-encrypt the decrypted Manifest.db and check it matches the original bytes.
-    Roundtrip,
+    /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
+    /// the original. Run it before `repack`. It also confirms the password.
+    #[command(alias = "roundtrip")]
+    CheckRepack,
     /// Search decrypted file contents (case-insensitive). Plists print exact key paths.
     Scan {
         patterns: Vec<String>,
@@ -175,8 +177,8 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Devices { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => unreachable!("handled above"),
-        Cmd::Roundtrip => {
-            // Proves we can write a Manifest.db the phone will accept: zero-IV CBC is
+        Cmd::CheckRepack => {
+            // Proves we can write a Manifest.db the device will accept: zero-IV CBC is
             // deterministic, so re-encrypting unchanged plaintext must give identical bytes.
             // Not backup.decryption_key(): that is the password-derived key, not the
             // per-file key that Manifest.db is actually encrypted with.
@@ -201,7 +203,7 @@ fn main() -> Result<()> {
                     diff.last().map(|b| b * 16)
                 );
             }
-            println!("OK: re-encrypted Manifest.db is byte-identical ({} bytes)", orig.len());
+            println!("OK: ibt can rewrite this backup (re-encrypted Manifest.db is byte-identical, {} bytes)", orig.len());
         }
     }
     Ok(())
