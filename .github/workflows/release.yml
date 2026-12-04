@@ -25,7 +25,7 @@ jobs:
       # Without this, C deps (aws-lc, sqlite) may target the runner's SDK version.
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -42,7 +42,7 @@ jobs:
           tar -czf "$ASSET" -C dist ibt
           shasum -a 256 "$ASSET" > "$ASSET.sha256"
           cat "$ASSET.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: |
@@ -59,7 +59,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dist
       - name: Rolling prerelease
