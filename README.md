@@ -22,7 +22,7 @@ diskutil eject /Volumes/ibt-vault
 ## Commands
 
 ```sh
-export IBT_PASSWORD_FILE=/Volumes/ibt-vault/.password   # optional; otherwise ibt prompts
+read -s IBT_PASSWORD && export IBT_PASSWORD               # or IBT_PASSWORD_FILE=<file>; else ibt prompts
 export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp           # keeps decrypted Manifest.db in the vault
 B="/Volumes/External/ibt-scratch/<UDID>"
 
@@ -37,7 +37,7 @@ cargo run -r -- -b "$B" repack OUT --delete DOMAIN/PATH --edit 'DOMAIN/PATH:Key/
 
 # Device commands (no -b needed). Pure Rust over macOS's usbmuxd; no Finder or libimobiledevice.
 cargo run -r -- devices --query                     # name, iOS, encryption, Find My state
-cargo run -r -- backup "/Volumes/External/ibt-scratch" [--set-password]
+cargo run -r -- backup "/Volumes/External/ibt-scratch" [--set-password | --generate-password]
 cargo run -r -- restore "$B.clean"                  # erases the device; Find My must be off
 ```
 

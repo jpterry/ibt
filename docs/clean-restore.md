@@ -4,7 +4,7 @@ Some leftovers survive a restore. The MYbloXX PAC proxy is one example. To remov
 
 You can do this in two ways:
 
-- Path A: Finder makes the backup and does the restore.
+- Path A: Finder or Apple Configurator makes the backup and does the restore.
 - Path B: `ibt` makes the backup and does the restore over USB. It needs no Finder and no access to `~/Library`. Nobody tested it on a real restore yet.
 
 `ibt` only reads the source backup. `repack` writes a new folder next to it. So you can work directly in Finder's backup folder.
@@ -27,6 +27,28 @@ Both paths use the same `ibt detect` and `ibt repack` step in the middle.
   export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp
   ```
 
+### Backup password
+
+`check-repack`, `detect`, `repack` and `restore` all need the backup password. `ibt` reads it from the first source that is set:
+
+1. `IBT_PASSWORD`, an environment variable.
+2. `IBT_PASSWORD_FILE`, the path of a file that holds the password.
+3. A prompt.
+
+Set it once per shell, so that each command does not ask again. Type it with `read -s`, so that it does not go into your shell history:
+
+```sh
+read -s IBT_PASSWORD && export IBT_PASSWORD
+```
+
+Or keep it in a file on an encrypted volume, for example the vault:
+
+```sh
+export IBT_PASSWORD_FILE=/Volumes/ibt-vault/.password
+```
+
+### Folders
+
 Set these variables once per shell. `BK` is the folder that holds the backup (see A0):
 
 ```sh
@@ -34,7 +56,9 @@ BK="$HOME/Library/Application Support/MobileSync/Backup"   # or your external fo
 UDID=<your-device-udid>                                      # `ibt devices` prints it
 ```
 
-## Path A: Finder
+## Path A: Finder or Apple Configurator
+
+Apple Configurator uses the same backup folder as Finder. Where the steps below name a Finder button, use the Configurator menu instead: **Actions → Back Up** and **Actions → Restore from Backup**.
 
 ### A0. Choose where the backup lives
 
@@ -147,9 +171,15 @@ ibt devices --query                       # B0: name, iOS, encryption, Find My s
 - B1. Turn off Find My on the device (same as A1). Run `ibt devices --query` again. It must show `Find My on: Some(false)`.
 - B2. Back up:
   ```sh
-  ibt backup "$BK"                       # writes $BK/$UDID
-  ibt backup "$BK" --set-password        # only if encryption is off; prompts for a new password
+  ibt backup "$BK"                        # writes $BK/$UDID
   ```
+  `backup` only makes encrypted backups. If encryption is off on the device, it stops. Then run it with one of these options:
+  ```sh
+  ibt backup "$BK" --set-password         # uses IBT_PASSWORD, IBT_PASSWORD_FILE, or a prompt
+  ibt backup "$BK" --generate-password    # random password, saved to IBT_PASSWORD_FILE first
+  ```
+  `--generate-password` does not overwrite an existing file. If encryption is already on, the device keeps its old password and `ibt` ignores both options.
+  When the backup finishes, `ibt` opens it with your password and runs `check-repack`. A wrong password fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.
 - B5. Erase the device (same as A5). Go through setup until the device asks how to transfer data. Then connect it. You can skip the erase, because `restore` tells the device to remove items that are not in the backup. But the erase is safer.

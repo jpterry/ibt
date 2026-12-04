@@ -1,12 +1,12 @@
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use crabapple::{Authentication, Backup, backup::crypto::aes_encrypt_cbc_with_padding};
 
@@ -64,9 +64,14 @@ enum Cmd {
         root: PathBuf,
         #[arg(long)]
         udid: Option<String>,
-        /// Turn on backup encryption first (prompts for a new password).
-        #[arg(long)]
+        /// If encryption is off, turn it on with the password from IBT_PASSWORD,
+        /// IBT_PASSWORD_FILE, or a prompt (asked twice).
+        #[arg(long, conflicts_with = "generate_password")]
         set_password: bool,
+        /// If encryption is off, turn it on with a random password saved to
+        /// IBT_PASSWORD_FILE (must not exist yet; put it on an encrypted volume).
+        #[arg(long)]
+        generate_password: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -96,23 +101,6 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    // Device commands don't open a backup with crabapple.
-    let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
-    match &cli.cmd {
-        Cmd::Devices { query } => return rt()?.block_on(device::devices(*query)),
-        Cmd::Backup { root, udid, set_password } => {
-            let pw = match set_password {
-                true => Some(rpassword::prompt_password("New backup password: ")?),
-                false => None,
-            };
-            return rt()?.block_on(device::backup(udid.as_deref(), root, pw));
-        }
-        Cmd::Restore { dir, udid } => {
-            let pw = password()?;
-            return rt()?.block_on(device::restore(udid.as_deref(), dir, pw));
-        }
-        _ => {}
-    }
     // crabapple writes the decrypted Manifest.db to temp_dir(). Keep that plaintext
     // off the system disk: --tmp, else inside the extract output.
     let tmp = match (&cli.tmp, &cli.cmd) {
@@ -128,10 +116,39 @@ fn main() -> Result<()> {
             t
         }
         None => {
-            eprintln!("warning: no --tmp/IBT_TMPDIR; decrypted Manifest.db goes to the system temp dir");
+            if !matches!(cli.cmd, Cmd::Devices { .. } | Cmd::Restore { .. }) {
+                eprintln!("warning: no --tmp/IBT_TMPDIR; decrypted Manifest.db goes to the system temp dir");
+            }
             std::env::temp_dir()
         }
     };
+    // Device commands don't open a backup with crabapple.
+    let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
+    match &cli.cmd {
+        Cmd::Devices { query } => return rt()?.block_on(device::devices(*query)),
+        Cmd::Backup { root, udid, set_password, generate_password } => {
+            let generate = *generate_password;
+            let new_pw: Option<Box<dyn FnOnce() -> Result<String>>> = match set_password | generate {
+                true => Some(Box::new(move || new_password(generate))),
+                false => None,
+            };
+            let dir = rt()?.block_on(device::backup(udid.as_deref(), root, new_pw))?;
+            // Catch a wrong or forgotten password now, not halfway through a restore.
+            match stored_password() {
+                Some(pw) => {
+                    let b = Backup::open(&dir, &Authentication::Password(pw?)).context("open new backup")?;
+                    check_repack(&b, &dir)?;
+                }
+                None => println!("set IBT_PASSWORD or IBT_PASSWORD_FILE to check the password after backup"),
+            }
+            return Ok(());
+        }
+        Cmd::Restore { dir, udid } => {
+            let pw = password()?;
+            return rt()?.block_on(device::restore(udid.as_deref(), dir, pw));
+        }
+        _ => {}
+    }
     let backup = open(&cli.backup)?;
 
     match cli.cmd {
@@ -177,34 +194,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Devices { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => unreachable!("handled above"),
-        Cmd::CheckRepack => {
-            // Proves we can write a Manifest.db the device will accept: zero-IV CBC is
-            // deterministic, so re-encrypting unchanged plaintext must give identical bytes.
-            // Not backup.decryption_key(): that is the password-derived key, not the
-            // per-file key that Manifest.db is actually encrypted with.
-            let hex = backup.manifest_db.decryption_key.as_ref().context("backup is not encrypted")?;
-            let key = (0..hex.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-                .collect::<Result<Vec<u8>, _>>()?
-                .into();
-            let plain = fs::read(backup.manifest_db_path())?;
-            let ours = aes_encrypt_cbc_with_padding(&plain, &key)?;
-            let orig = fs::read(cli.backup.join("Manifest.db"))?;
-            if ours != orig {
-                let diff: Vec<usize> = (0..ours.len().min(orig.len()) / 16)
-                    .filter(|b| ours[b * 16..b * 16 + 16] != orig[b * 16..b * 16 + 16])
-                    .collect();
-                bail!(
-                    "mismatch: {} of {} blocks differ; first {:?}, last {:?}",
-                    diff.len(),
-                    orig.len() / 16,
-                    diff.first().map(|b| b * 16),
-                    diff.last().map(|b| b * 16)
-                );
-            }
-            println!("OK: ibt can rewrite this backup (re-encrypted Manifest.db is byte-identical, {} bytes)", orig.len());
-        }
+        Cmd::CheckRepack => check_repack(&backup, &cli.backup)?,
     }
     Ok(())
 }
@@ -287,13 +277,76 @@ fn open(path: &PathBuf) -> Result<Backup> {
     Backup::open(path, &Authentication::Password(password()?)).context("open backup")
 }
 
+/// Re-encrypt the decrypted Manifest.db and require byte-identical output.
+fn check_repack(backup: &Backup, dir: &Path) -> Result<()> {
+    // Proves we can write a Manifest.db the device will accept: zero-IV CBC is
+    // deterministic, so re-encrypting unchanged plaintext must give identical bytes.
+    // Not backup.decryption_key(): that is the password-derived key, not the
+    // per-file key that Manifest.db is actually encrypted with.
+    let hex = backup.manifest_db.decryption_key.as_ref().context("backup is not encrypted")?;
+    let key = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<Result<Vec<u8>, _>>()?
+        .into();
+    let plain = fs::read(backup.manifest_db_path())?;
+    let ours = aes_encrypt_cbc_with_padding(&plain, &key)?;
+    let orig = fs::read(dir.join("Manifest.db"))?;
+    if ours != orig {
+        let diff: Vec<usize> = (0..ours.len().min(orig.len()) / 16)
+            .filter(|b| ours[b * 16..b * 16 + 16] != orig[b * 16..b * 16 + 16])
+            .collect();
+        bail!(
+            "mismatch: {} of {} blocks differ; first {:?}, last {:?}",
+            diff.len(),
+            orig.len() / 16,
+            diff.first().map(|b| b * 16),
+            diff.last().map(|b| b * 16)
+        );
+    }
+    println!("OK: ibt can rewrite this backup (re-encrypted Manifest.db is byte-identical, {} bytes)", orig.len());
+    Ok(())
+}
+
 /// A password file lets non-interactive runs work without the secret
 /// appearing in shell history or command lines.
 fn password() -> Result<String> {
-    Ok(match std::env::var("IBT_PASSWORD_FILE") {
-        Ok(f) => fs::read_to_string(f)?.trim_end_matches('\n').to_string(),
-        Err(_) => rpassword::prompt_password("Backup password: ")?,
-    })
+    stored_password().unwrap_or_else(|| Ok(rpassword::prompt_password("Backup password: ")?))
+}
+
+/// IBT_PASSWORD, then IBT_PASSWORD_FILE. None if neither is set.
+fn stored_password() -> Option<Result<String>> {
+    if let Ok(p) = std::env::var("IBT_PASSWORD") {
+        return Some(Ok(p));
+    }
+    let f = std::env::var("IBT_PASSWORD_FILE").ok()?;
+    Some(fs::read_to_string(f).map(|s| s.trim_end_matches('\n').to_string()).map_err(Into::into))
+}
+
+/// Password for turning encryption on. Generated ones go to IBT_PASSWORD_FILE first,
+/// so the password exists on disk before the device starts using it.
+fn new_password(generate: bool) -> Result<String> {
+    if generate {
+        let path = std::env::var("IBT_PASSWORD_FILE").context("--generate-password needs IBT_PASSWORD_FILE")?;
+        let mut raw = [0u8; 24];
+        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut raw)?;
+        let pw: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true) // never overwrite a password that may protect older backups
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("create {path}"))?;
+        f.write_all(pw.as_bytes())?;
+        println!("saved new backup password to {path}");
+        return Ok(pw);
+    }
+    if let Some(p) = stored_password() {
+        return p;
+    }
+    let a = rpassword::prompt_password("New backup password: ")?;
+    ensure!(a == rpassword::prompt_password("Repeat password: ")?, "passwords differ");
+    Ok(a)
 }
 
 fn matching(

@@ -3,7 +3,7 @@
 
 use std::{
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::Mutex,
     time::{Duration, Instant},
@@ -39,8 +39,13 @@ pub async fn devices(query: bool) -> Result<()> {
     Ok(())
 }
 
-/// Full encrypted backup into `root/<UDID>/`.
-pub async fn backup(udid: Option<&str>, root: &Path, new_password: Option<String>) -> Result<()> {
+/// Full encrypted backup into `root/<UDID>/`. Returns that folder.
+/// `new_password` runs only if the device has backup encryption off.
+pub async fn backup(
+    udid: Option<&str>,
+    root: &Path,
+    new_password: Option<Box<dyn FnOnce() -> Result<String>>>,
+) -> Result<PathBuf> {
     let provider = provider(udid).await?;
     let s = State::read(&provider).await?;
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
@@ -48,16 +53,23 @@ pub async fn backup(udid: Option<&str>, root: &Path, new_password: Option<String
 
     let delegate = Progress::new();
     let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
-    if s.will_encrypt != Some(true) {
+    if s.will_encrypt == Some(true) {
+        if new_password.is_some() {
+            println!("encryption is already on; the device keeps its existing password");
+        }
+    } else {
         // Unencrypted backups drop Keychain, Health and Wi-Fi passwords, and repack needs keys.
-        let pw = new_password.context("backup encryption is off; pass --set-password to turn it on")?;
+        let get = new_password
+            .context("backup encryption is off; pass --set-password or --generate-password")?;
+        let pw = get()?;
         mb.change_password_from_path(root, None, Some(&pw), &delegate).await?;
         println!("encryption turned on; keep this password, it protects every future backup");
     }
     let res = mb.backup_from_path(root, None, None, &delegate).await?;
     check(res)?;
-    println!("\ndone: {}", root.join(&provider.udid).display());
-    Ok(())
+    let dir = root.join(&provider.udid);
+    println!("\ndone: {}", dir.display());
+    Ok(dir)
 }
 
 /// Restore `backup_dir` onto the device, like Finder's "Restore Backup".
