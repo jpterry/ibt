@@ -52,6 +52,8 @@ pub fn repack(backup: &Backup, out: &Path, plan: &Plan, tmp: &Path) -> Result<()
 
     let db_path = tmp.join("repack-Manifest.db");
     fs::copy(backup.manifest_db_path(), &db_path)?;
+    // Plaintext index: delete it on every exit path, errors included.
+    let _cleanup = RemoveOnDrop(&db_path);
     let db = Connection::open(&db_path)?;
 
     for target in &plan.deletes {
@@ -74,9 +76,16 @@ pub fn repack(backup: &Backup, out: &Path, plan: &Plan, tmp: &Path) -> Result<()
     drop(db);
     let key = manifest_key(backup)?;
     fs::write(out.join("Manifest.db"), aes_encrypt_cbc_with_padding(&fs::read(&db_path)?, &key.into())?)?;
-    fs::remove_file(&db_path)?;
     println!("wrote {}", out.display());
     Ok(())
+}
+
+struct RemoveOnDrop<'a>(&'a Path);
+
+impl Drop for RemoveOnDrop<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0);
+    }
 }
 
 /// Reopen the output with the source's key and confirm every planned change is present.

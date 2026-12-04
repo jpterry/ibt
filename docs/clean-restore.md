@@ -21,11 +21,7 @@ Both paths use the same `ibt detect` and `ibt repack` step in the middle.
   ```sh
   cargo install --path .
   ```
-- Optional: a vault for plaintext temp files (see the README).
-  ```sh
-  diskutil image attach "/Volumes/External/ibt-scratch/ibt-vault.asif"
-  export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp
-  ```
+- You do not need a vault for this guide. `ibt` keeps the edited files encrypted on disk. Only `Manifest.db`, the backup index, goes to a temp file while a command runs. To keep it off the system disk, set `IBT_TMPDIR` to a folder on an encrypted volume.
 
 ### Backup password
 

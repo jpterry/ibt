@@ -1,47 +1,38 @@
 # ibt: iOS backup tools
 
-`ibt` decrypts encrypted Finder and iTunes backups of iPhones and iPads. It exports a backup to a normal folder tree. It also removes files and settings from a backup and writes a clean, re-encrypted copy that you can restore.
+`ibt` works with encrypted Finder and iTunes backups of iPhones and iPads. It has two main uses:
 
-To clean a device and restore it, follow the guide in [docs/clean-restore.md](docs/clean-restore.md).
+| | Clean a backup | Export a backup |
+|---|---|---|
+| What it does | Removes files and settings, then writes a re-encrypted copy that you can restore | Decrypts every file into a normal folder tree |
+| Commands | `detect`, `check-repack`, `repack` | `extract` |
+| Plaintext on disk | Only `Manifest.db`, in a temp file, while a command runs | All of your data |
+| Vault | Not needed | Required |
+| Disk space | Almost none: the copy is an APFS clone | About the size of the backup |
 
-`ibt` only reads the source backup. `repack` writes a new folder next to it. You can work directly in Finder's backup folder, `~/Library/Application Support/MobileSync/Backup`. Terminal needs Full Disk Access to read it. If that backup is your real backup, keep the original until the restored device works.
+`ibt` never changes the source backup. It only reads it.
 
-## Encrypted vault for the export
+## Clean a backup
 
-The export is plaintext. Put it inside an encrypted ASIF image. ASIF (Apple Sparse Image Format) is one file that grows as it fills. If a backup tool copies the vault incrementally, use a sparsebundle instead. Then the tool copies only the changed parts.
+Use this to remove leftovers that survive restores, for example the MYbloXX PAC proxy. The full steps, from backup to restore, are in [docs/clean-restore.md](docs/clean-restore.md).
 
-```sh
-# Create once. macOS asks for the image password in a dialog.
-diskutil image create blank --format ASIF --encrypt --fs APFS --size 500G \
-  --volumeName ibt-vault "/Volumes/External/ibt-scratch/ibt-vault.asif"
-
-diskutil image attach "/Volumes/External/ibt-scratch/ibt-vault.asif"   # mounts /Volumes/ibt-vault
-diskutil eject /Volumes/ibt-vault
-```
-
-## Commands
+You can work almost in place, in Finder's backup folder: `~/Library/Application Support/MobileSync/Backup`. Terminal needs Full Disk Access to read it. `repack` writes the clean copy next to the original as an APFS clone. Then you swap the folders and restore. If the backup is your real backup, keep the original until the restored device works.
 
 ```sh
-read -s IBT_PASSWORD && export IBT_PASSWORD               # or IBT_PASSWORD_FILE=<file>; else ibt prompts
-export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp           # keeps decrypted Manifest.db in the vault
-B="/Volumes/External/ibt-scratch/<UDID>"
+read -s IBT_PASSWORD && export IBT_PASSWORD     # or IBT_PASSWORD_FILE=<file>; else ibt prompts
+B="$HOME/Library/Application Support/MobileSync/Backup/<UDID>"
 
-cargo run -r -- -b "$B" info
-cargo run -r -- -b "$B" ls [filter]
-cargo run -r -- -b "$B" check-repack                # can ibt rewrite this backup? (alias: roundtrip)
-cargo run -r -- -b "$B" extract /Volumes/ibt-vault/<UDID>-<date> [filter]
-cargo run -r -- -b "$B" scan mybloxx myxxdev        # search file contents; plists show key paths
-cargo run -r -- -b "$B" detect mybloxx              # run detection rules (alias: myxxdev)
-cargo run -r -- -b "$B" repack OUT --detect mybloxx # cleaned copy, then verified
-cargo run -r -- -b "$B" repack OUT --delete DOMAIN/PATH --edit 'DOMAIN/PATH:Key/Path=false'
+ibt -b "$B" check-repack                         # password right, and ibt can rewrite this backup
+ibt -b "$B" detect mybloxx                       # report only (alias: myxxdev)
+ibt -b "$B" repack "$B.clean" --detect mybloxx   # clean copy, then verified
 
-# Device commands (no -b needed). Pure Rust over macOS's usbmuxd; no Finder or libimobiledevice.
-cargo run -r -- devices --query                     # name, iOS, encryption, Find My state
-cargo run -r -- backup "/Volumes/External/ibt-scratch" [--set-password | --generate-password]
-cargo run -r -- restore "$B.clean"                  # erases the device; Find My must be off
+# Manual changes instead of, or on top of, a detection rule:
+ibt -b "$B" repack "$B.clean" --delete DOMAIN/PATH --edit 'DOMAIN/PATH:Key/Path=false'
 ```
 
-## How repack works
+The edited files stay encrypted on disk. `ibt` decrypts them in memory only. The one plaintext file is `Manifest.db`, the index of the backup. It holds file names, paths, sizes and wrapped file keys, but no file contents. `ibt` writes it to a temp file and deletes it when the command ends. To keep it off the system disk too, set `IBT_TMPDIR` to a folder on an encrypted volume.
+
+### How repack works
 
 Run `check-repack` first. It decrypts `Manifest.db`, encrypts it again with the same key, and compares the result with the original file. The two files must match byte for byte. A match shows that the password is right and that `ibt` uses the same encryption as iOS. Then `repack` can write a `Manifest.db` that the device accepts.
 
@@ -50,11 +41,27 @@ Run `check-repack` first. It decrypts `Manifest.db`, encrypts it again with the 
 3. An edited plist keeps its file key and its encoding. `repack` updates the size that `Manifest.db` records for it.
 4. It reopens OUT and checks each change.
 
-## Detection rules
+### Detection rules
 
 Each rule is one module in `src/detect/`. The MYbloXX rules come from <https://gist.github.com/beer-psi/9bc6ea49bb3d7076990e46fe473c8a9a>. MYbloXX puts its PAC proxy in `ManagedPreferencesDomain`. "Reset Network Settings" does not clear that domain.
 
-## Extract output
+## Export a backup
+
+Use this to keep your data in a form that you can browse and back up: messages, photos, app data and settings.
+
+The export is plaintext. It holds all of your private data, so put it inside an encrypted vault. Create the vault as an encrypted ASIF image. ASIF (Apple Sparse Image Format) is one file that grows as it fills. If a backup tool copies the vault incrementally, use a sparsebundle instead. Then the tool copies only the changed parts.
+
+```sh
+# Create once. macOS asks for the image password in a dialog.
+diskutil image create blank --format ASIF --encrypt --fs APFS --size 500G \
+  --volumeName ibt-vault "/Volumes/External/ibt-vault.asif"
+
+diskutil image attach "/Volumes/External/ibt-vault.asif"   # mounts /Volumes/ibt-vault
+ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date> [filter]
+diskutil eject /Volumes/ibt-vault
+```
+
+To browse the vault without changes, attach it with `--readOnly`. Then Finder cannot add `.DS_Store` files.
 
 `extract` writes each file to `OUT/<domain>/<path>`. It also writes `OUT/index.tsv`, which lists every entry with one of these statuses:
 
@@ -63,6 +70,21 @@ Each rule is one module in `src/detect/`. The MYbloXX rules come from <https://g
 - `not-local`: an evicted iCloud file. The backup has no bytes for it.
 - `fail`: the file did not decrypt.
 
-crabapple writes a decrypted copy of `Manifest.db` to a temp file. `extract` puts that file in `OUT/.ibt-tmp/`, so no plaintext lands in `/tmp`.
+`extract` puts its temp copy of `Manifest.db` in `OUT/.ibt-tmp/`, inside the vault.
 
 Known gap: symlinks appear only in `index.tsv`, because crabapple does not expose their targets.
+
+## Other commands
+
+```sh
+ibt -b "$B" info                                 # device, iOS version, entry and domain counts
+ibt -b "$B" ls [filter]                          # list entries
+ibt -b "$B" scan mybloxx myxxdev                 # search file contents; plists show key paths
+
+# Device commands (no -b). Pure Rust over the macOS usbmuxd service; no Finder or libimobiledevice.
+ibt devices --query                              # name, iOS, encryption, Find My state
+ibt backup <folder> [--set-password | --generate-password]
+ibt restore "$B.clean"                           # erases the device; Find My must be off
+```
+
+To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
