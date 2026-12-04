@@ -7,17 +7,19 @@ You can do this in two ways:
 - Path A: Finder makes the backup and does the restore.
 - Path B: `ibt` makes the backup and does the restore over USB. It needs no Finder and no access to `~/Library`. Nobody tested it on a real restore yet.
 
+`ibt` only reads the source backup. `repack` writes a new folder next to it. So you can work directly in Finder's backup folder.
+
 Both paths use the same `ibt detect` and `ibt repack` step in the middle.
 
 ## Before you start
 
 - A Mac, a cable, and the device's passcode.
 - Your Apple ID password, to turn Find My off and on again.
-- An external APFS drive. Its free space must be about 1.2 × the device's used storage. The repacked copy is an APFS clone, so it uses almost no extra space. The copy must be on the same drive as the backup.
+- Free space for one backup: about 1.2 × the device's used storage. The repacked copy must be on the same APFS volume as the backup. Then it is an APFS clone and uses almost no extra space.
 - The device must run the same iOS version as the backup, or a newer one.
-- `ibt` on your PATH:
+- `ibt` on your PATH. Download a release (see the README), or build it from a clone of this repo:
   ```sh
-  cargo install --path /Users/john/Projects/ios-backup-tools
+  cargo install --path .
   ```
 - Optional: a vault for plaintext temp files (see the README).
   ```sh
@@ -25,32 +27,38 @@ Both paths use the same `ibt detect` and `ibt repack` step in the middle.
   export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp
   ```
 
-Set these variables once per shell. Change them to match your drive:
+Set these variables once per shell. `BK` is the folder that holds the backup (see A0):
 
 ```sh
-EXT="/Volumes/External/ibt-scratch"
-UDID=<your-device-udid>              # `ibt devices` prints it
+BK="$HOME/Library/Application Support/MobileSync/Backup"   # or your external folder
+UDID=<your-device-udid>                                      # `ibt devices` prints it
 ```
 
 ## Path A: Finder
 
-### A0. Make Finder back up to the external drive (once)
+### A0. Choose where the backup lives
 
-Finder always writes backups to `~/Library/Application Support/MobileSync/Backup`. Replace that folder with a symlink to the external drive.
+Finder always writes backups to `~/Library/Application Support/MobileSync/Backup`. Terminal needs Full Disk Access to read that folder: System Settings → Privacy & Security → Full Disk Access → add Terminal. Quit and reopen Terminal.
 
-1. Give Terminal Full Disk Access: System Settings → Privacy & Security → Full Disk Access → add Terminal. Quit and reopen Terminal.
-2. Close any Finder window that shows the device.
-3. Run:
+Option 1: keep the backup in Finder's folder. Use this option if the Mac's disk has room for one backup.
+
+- The Mac's disk is APFS, so the repacked copy costs almost no space.
+- Turn off automatic sync for the device in Finder while you work. Finder must not write to the backup folder during the steps.
+- Is this backup your only real backup of the device? Then keep the original folder until the restored device works. A4 moves it aside, and A8 removes it.
+
+Option 2: keep the backup on an external APFS drive. Use this option if the Mac's disk is too small. Replace Finder's folder with a symlink to the drive:
+
+1. Close any Finder window that shows the device.
+2. Run:
    ```sh
    cd ~/Library/Application\ Support/MobileSync
    mv Backup Backup.local            # keeps existing backups
-   ln -s "$EXT" Backup
+   ln -s "/Volumes/External/ibt-scratch" Backup
    ```
-4. Optional: remove Full Disk Access from Terminal again.
 
-To undo: `rm Backup && mv Backup.local Backup`.
+To undo the symlink: `rm Backup && mv Backup.local Backup`. While the symlink exists, a Finder backup fails if the drive is not mounted.
 
-While the symlink exists, a Finder backup fails if the drive is not mounted.
+When you finish all steps, you can remove Full Disk Access from Terminal again.
 
 ### A1. Turn off Find My
 
@@ -65,27 +73,27 @@ This step also turns off Activation Lock. Finder does not restore a device while
 3. Tick **Encrypt local backup** and set a password. Save it in your password manager.
 4. Click **Back Up Now** and wait until it finishes.
 
-The backup is now in `$EXT/$UDID`.
+The backup is now in `"$BK/$UDID"`.
 
 If you forgot an old backup password, go to Settings → General → Transfer or Reset → Reset → **Reset All Settings** on the device. This clears the backup password and keeps your data.
 
 ### A3. Detect and repack
 
 ```sh
-ibt -b "$EXT/$UDID" check-repack                           # password right, and ibt can rewrite this backup
-ibt -b "$EXT/$UDID" detect mybloxx                         # read-only report
-ibt -b "$EXT/$UDID" repack "$EXT/$UDID.clean" --detect mybloxx
+ibt -b "$BK/$UDID" check-repack                           # password right, and ibt can rewrite this backup
+ibt -b "$BK/$UDID" detect mybloxx                         # read-only report
+ibt -b "$BK/$UDID" repack "$BK/$UDID.clean" --detect mybloxx
 ```
 
 `repack` prints each change. Then it reopens the copy and checks it. If it reports an error, stop here.
 
 ### A4. Swap the folders
 
-Finder finds a backup by its folder name. So the clean copy must use the UDID as its name. Both folders are on the same drive, so the renames are instant.
+Finder finds a backup by its folder name. So the clean copy must use the UDID as its name. Move the original aside first. Both folders are on the same volume, so the renames are instant.
 
 ```sh
-mv "$EXT/$UDID"       "$EXT/$UDID.orig"
-mv "$EXT/$UDID.clean" "$EXT/$UDID"
+mv "$BK/$UDID"       "$BK/$UDID.orig"
+mv "$BK/$UDID.clean" "$BK/$UDID"
 ```
 
 To roll back, swap the names again.
@@ -118,7 +126,13 @@ Old iCloud backups still contain the junk. A later "Restore from iCloud Backup" 
 2. Delete the old backups of this device.
 3. Settings → [your name] → iCloud → iCloud Backup → **Back Up Now**.
 
-Keep `$EXT/$UDID.orig` until the device works well for a few days. It shares most of its blocks with the clean copy, so it uses little space.
+Remove the original backup when the restored device works well:
+
+```sh
+rm -rf "$BK/$UDID.orig"
+```
+
+Until then, it shares most of its blocks with the clean copy, so it uses little space. If you need it again, swap the folder names back.
 
 ## Path B: ibt only (no Finder)
 
@@ -133,15 +147,15 @@ ibt devices --query                       # B0: name, iOS, encryption, Find My s
 - B1. Turn off Find My on the device (same as A1). Run `ibt devices --query` again. It must show `Find My on: Some(false)`.
 - B2. Back up:
   ```sh
-  ibt backup "$EXT"                       # writes $EXT/$UDID
-  ibt backup "$EXT" --set-password        # only if encryption is off; prompts for a new password
+  ibt backup "$BK"                       # writes $BK/$UDID
+  ibt backup "$BK" --set-password        # only if encryption is off; prompts for a new password
   ```
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.
 - B5. Erase the device (same as A5). Go through setup until the device asks how to transfer data. Then connect it. You can skip the erase, because `restore` tells the device to remove items that are not in the backup. But the erase is safer.
 - B6. Restore:
   ```sh
-  ibt restore "$EXT/$UDID.clean"          # asks for the backup password, then for the device name
+  ibt restore "$BK/$UDID.clean"          # asks for the backup password, then for the device name
   ```
   The device reboots when it finishes. Keep it plugged in.
 - B7 and B8. Do the same as in A7 and A8.

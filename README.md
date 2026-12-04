@@ -4,7 +4,7 @@
 
 To clean a device and restore it, follow the guide in [docs/clean-restore.md](docs/clean-restore.md).
 
-Work on a copy of the backup. Never point `ibt` at `~/Library/Application Support/MobileSync/Backup`.
+`ibt` only reads the source backup. `repack` writes a new folder next to it. You can work directly in Finder's backup folder, `~/Library/Application Support/MobileSync/Backup`. Terminal needs Full Disk Access to read it. If that backup is your real backup, keep the original until the restored device works.
 
 ## Encrypted vault for the export
 
