@@ -6,6 +6,21 @@ To clean a device and restore it, follow the guide in [docs/clean-restore.md](do
 
 Work on a copy of the backup. Never point `ibt` at `~/Library/Application Support/MobileSync/Backup`.
 
+## Install
+
+macOS only. The `latest` prerelease is rebuilt from every push to `main`; tagged releases are `v*`. The binary is universal (Apple silicon and Intel). It is unsigned and not notarized, so Gatekeeper blocks it until you clear the quarantine flag.
+
+```sh
+base=https://github.com/jpterry/ibt/releases/download/latest
+curl -LO "$base/ibt-macos-universal.tar.gz" -LO "$base/ibt-macos-universal.tar.gz.sha256"
+shasum -a 256 -c ibt-macos-universal.tar.gz.sha256
+tar -xzf ibt-macos-universal.tar.gz
+xattr -d com.apple.quarantine ibt 2>/dev/null   # set only if a browser downloaded it
+./ibt --help
+```
+
+Or build from source: `cargo build --release`.
+
 ## Encrypted vault for the export
 
 The export is plaintext. Put it inside an encrypted ASIF image. ASIF (Apple Sparse Image Format) is one file that grows as it fills. If a backup tool copies the vault incrementally, use a sparsebundle instead. Then the tool copies only the changed parts.
