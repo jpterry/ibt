@@ -270,7 +270,11 @@ fn speed_label(bps: u64) -> String {
 
 async fn provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
     let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
-    let devs = mux.get_devices().await?;
+    let mut devs = mux.get_devices().await?;
+    // A device on both USB and Wi-Fi is listed twice. Keep one entry, USB first: it is
+    // usually several times faster.
+    devs.sort_by_key(|d| (d.udid.clone(), !matches!(d.connection_type, idevice::usbmuxd::Connection::Usb)));
+    devs.dedup_by(|a, b| a.udid == b.udid);
     let d = match udid {
         Some(u) => devs.into_iter().find(|d| d.udid == u).with_context(|| format!("device {u} not connected"))?,
         None => match devs.len() {
