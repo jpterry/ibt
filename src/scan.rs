@@ -24,13 +24,14 @@ pub fn scan(backup: &Backup, patterns: &[String], domain: Option<&str>, max_size
         }
         // Evicted iCloud files and stale sizes make some entries undecryptable; skip, don't stop.
         let Ok(data) = backup.decrypt_entry(e) else { continue };
-        if !pats.iter().any(|p| contains(&data, p)) {
+        let lower = data.to_ascii_lowercase();
+        if !pats.iter().any(|p| contains_lower(&lower, p)) {
             continue;
         }
         hits += 1;
         let name = format!("{}/{}", e.domain, e.relative_path);
         match plist::from_bytes::<Value>(&data) {
-            // Plists: print the exact key path, ready to paste into `repack --remove-key`.
+            // Plists: print the exact key path, ready to paste into `repack --edit`.
             Ok(v) => walk(&v, String::new(), &pats, &mut |kp, val| {
                 println!("{name}:{kp}\t= {val}\t[{}]", e.file_id)
             }),
@@ -41,11 +42,11 @@ pub fn scan(backup: &Backup, patterns: &[String], domain: Option<&str>, max_size
     Ok(())
 }
 
-/// Case-insensitive match in ASCII/UTF-8 or UTF-16LE (NSString storage in some blobs).
-fn contains(data: &[u8], pat: &str) -> bool {
-    let hay = data.to_ascii_lowercase();
+/// Match a lowercase pattern in lowercased bytes, as ASCII/UTF-8 or UTF-16LE
+/// (NSString storage in some blobs).
+fn contains_lower(hay: &[u8], pat: &str) -> bool {
     let utf16: Vec<u8> = pat.bytes().flat_map(|b| [b, 0]).collect();
-    memmem::find(&hay, pat.as_bytes()).is_some() || memmem::find(&hay, &utf16).is_some()
+    memmem::find(hay, pat.as_bytes()).is_some() || memmem::find(hay, &utf16).is_some()
 }
 
 fn walk(v: &Value, path: String, pats: &[String], hit: &mut dyn FnMut(&str, String)) {
@@ -71,7 +72,7 @@ fn walk(v: &Value, path: String, pats: &[String], hit: &mut dyn FnMut(&str, Stri
         Value::Data(d) => {
             if let Ok(inner) = plist::from_bytes::<Value>(d) {
                 walk(&inner, join("<data>"), pats, hit);
-            } else if pats.iter().any(|p| contains(d, p)) {
+            } else if pats.iter().any(|p| contains_lower(&d.to_ascii_lowercase(), p)) {
                 hit(&path, format!("<{} bytes data>", d.len()));
             }
         }

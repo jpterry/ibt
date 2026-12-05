@@ -109,20 +109,11 @@ fn main() -> Result<()> {
         (None, Cmd::Extract { out, .. }) => Some(out.join(".ibt-tmp")),
         _ => None,
     };
-    let tmp = match tmp {
-        Some(t) => {
-            fs::create_dir_all(&t)?;
-            // SAFETY: single-threaded; nothing else reads the environment yet.
-            unsafe { std::env::set_var("TMPDIR", &t) };
-            t
-        }
-        None => {
-            if !matches!(cli.cmd, Cmd::Devices { .. } | Cmd::Restore { .. }) {
-                eprintln!("warning: no --tmp/IBT_TMPDIR; decrypted Manifest.db goes to the system temp dir");
-            }
-            std::env::temp_dir()
-        }
-    };
+    if let Some(t) = tmp {
+        fs::create_dir_all(&t)?;
+        // SAFETY: single-threaded; nothing else reads the environment yet.
+        unsafe { std::env::set_var("TMPDIR", &t) };
+    }
     // Device commands don't open a backup with crabapple.
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
@@ -158,7 +149,7 @@ fn main() -> Result<()> {
             println!("device:    {} (iOS {})", l.device_name, l.product_version);
             println!("encrypted: {}", backup.is_encrypted());
             println!("entries:   {}", backup.entries()?.len());
-            println!("domains:   {}", backup.query_all_domains()?.len());
+            println!("domain types: {}", backup.query_all_domains()?.len());
         }
         Cmd::Ls { filter } => {
             for e in matching(&backup, filter.as_deref())? {
@@ -189,7 +180,7 @@ fn main() -> Result<()> {
             }
             ensure!(!out.exists(), "{} already exists", out.display());
             let key = backup.decryption_key_hex().context("no derived key")?;
-            let res = repack::repack(&backup, &out, &plan, &tmp);
+            let res = repack::repack(&backup, &out, &plan);
             // Both Backups share crabapple's fixed temp-file name; release the first.
             drop(backup);
             let res = res.and_then(|_| repack::verify(&out, key, &plan));
@@ -289,29 +280,10 @@ fn open(path: &PathBuf) -> Result<Backup> {
 fn check_repack(backup: &Backup, dir: &Path) -> Result<()> {
     // Proves we can write a Manifest.db the device will accept: zero-IV CBC is
     // deterministic, so re-encrypting unchanged plaintext must give identical bytes.
-    // Not backup.decryption_key(): that is the password-derived key, not the
-    // per-file key that Manifest.db is actually encrypted with.
-    let hex = backup.manifest_db.decryption_key.as_ref().context("backup is not encrypted")?;
-    let key = (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-        .collect::<Result<Vec<u8>, _>>()?
-        .into();
-    let plain = fs::read(backup.manifest_db_path())?;
-    let ours = aes_encrypt_cbc_with_padding(&plain, &key)?;
+    let key = repack::manifest_key(backup)?.into();
+    let ours = aes_encrypt_cbc_with_padding(&fs::read(backup.manifest_db_path())?, &key)?;
     let orig = fs::read(dir.join("Manifest.db"))?;
-    if ours != orig {
-        let diff: Vec<usize> = (0..ours.len().min(orig.len()) / 16)
-            .filter(|b| ours[b * 16..b * 16 + 16] != orig[b * 16..b * 16 + 16])
-            .collect();
-        bail!(
-            "mismatch: {} of {} blocks differ; first {:?}, last {:?}",
-            diff.len(),
-            orig.len() / 16,
-            diff.first().map(|b| b * 16),
-            diff.last().map(|b| b * 16)
-        );
-    }
+    ensure!(ours == orig, "re-encrypted Manifest.db differs from the original");
     println!("OK: ibt can rewrite this backup (re-encrypted Manifest.db is byte-identical, {} bytes)", orig.len());
     Ok(())
 }

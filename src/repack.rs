@@ -46,11 +46,12 @@ impl KeyEdit {
 }
 
 /// Caller must check that `out` does not exist yet, and remove it if this fails.
-pub fn repack(backup: &Backup, out: &Path, plan: &Plan, tmp: &Path) -> Result<()> {
+pub fn repack(backup: &Backup, out: &Path, plan: &Plan) -> Result<()> {
     let st = Command::new("cp").arg("-cR").arg(&backup.backup_path).arg(out).status()?;
     ensure!(st.success(), "clone failed; source and output must be on the same APFS volume");
 
-    let db_path = tmp.join("repack-Manifest.db");
+    // main points TMPDIR at IBT_TMPDIR when set.
+    let db_path = std::env::temp_dir().join("repack-Manifest.db");
     fs::copy(backup.manifest_db_path(), &db_path)?;
     // Plaintext index: delete it on every exit path, errors included.
     let _cleanup = RemoveOnDrop(&db_path);
@@ -208,12 +209,22 @@ fn set_mbfile_size(archive: &mut Value, size: u64) -> Result<()> {
     Ok(())
 }
 
-fn remove(v: &mut Value, key: &str) -> Result<()> {
-    let (parent, last) = key.rsplit_once('/').map_or(("", key), |(p, l)| (p, l));
-    let mut cur = v;
+/// Walk to the container that holds the last segment of `key`.
+fn parent_mut<'a, 'k>(mut cur: &'a mut Value, key: &'k str) -> Result<(&'a mut Value, &'k str)> {
+    let (parent, last) = key.rsplit_once('/').unwrap_or(("", key));
     for seg in parent.split('/').filter(|s| !s.is_empty()) {
-        cur = child_mut(cur, seg).with_context(|| format!("missing {seg}"))?;
+        cur = match cur {
+            Value::Dictionary(d) => d.get_mut(seg),
+            Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
+            _ => None,
+        }
+        .with_context(|| format!("missing {seg}"))?;
     }
+    Ok((cur, last))
+}
+
+fn remove(v: &mut Value, key: &str) -> Result<()> {
+    let (cur, last) = parent_mut(v, key)?;
     match cur {
         Value::Dictionary(d) => d.remove(last).map(|_| ()).with_context(|| format!("missing {last}")),
         Value::Array(a) => {
@@ -222,26 +233,14 @@ fn remove(v: &mut Value, key: &str) -> Result<()> {
             a.remove(i);
             Ok(())
         }
-        _ => bail!("{parent} is not a container"),
+        _ => bail!("parent of {last} is not a container"),
     }
 }
 
 fn set(v: &mut Value, key: &str, val: Value) -> Result<()> {
-    let (parent, last) = key.rsplit_once('/').map_or(("", key), |(p, l)| (p, l));
-    let mut cur = v;
-    for seg in parent.split('/').filter(|s| !s.is_empty()) {
-        cur = child_mut(cur, seg).with_context(|| format!("missing {seg}"))?;
-    }
+    let (cur, last) = parent_mut(v, key)?;
     cur.as_dictionary_mut().context("parent is not a dict")?.insert(last.into(), val);
     Ok(())
-}
-
-fn child_mut<'a>(v: &'a mut Value, seg: &str) -> Option<&'a mut Value> {
-    match v {
-        Value::Dictionary(d) => d.get_mut(seg),
-        Value::Array(a) => a.get_mut(seg.parse::<usize>().ok()?),
-        _ => None,
-    }
 }
 
 fn lookup<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -252,11 +251,37 @@ fn lookup<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     })
 }
 
-fn manifest_key(backup: &Backup) -> Result<Vec<u8>> {
+pub fn manifest_key(backup: &Backup) -> Result<Vec<u8>> {
     // Not backup.decryption_key(): that is the password-derived key, not Manifest.db's key.
     let hex = backup.manifest_db.decryption_key.as_ref().context("backup is not encrypted")?;
     (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(Into::into))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_and_plist_edits() {
+        assert_eq!(split_target("AppDomain-x"), ("AppDomain-x", ""));
+        assert_eq!(split_target("AppDomain-x/"), ("AppDomain-x", ""));
+        assert_eq!(split_target("HomeDomain/Library/Caches/"), ("HomeDomain", "Library/Caches"));
+
+        let ed = KeyEdit::parse("D/f.plist:A/B=false").unwrap();
+        assert_eq!((ed.file.as_str(), ed.key.as_str(), ed.value), ("D/f.plist", "A/B", Some(Value::Boolean(false))));
+        assert!(KeyEdit::parse("D/f.plist:A").unwrap().value.is_none());
+
+        let mut v: Value = plist::from_bytes(br#"<plist><dict><key>A</key><dict><key>B</key><true/><key>C</key><array><string>x</string></array></dict></dict></plist>"#).unwrap();
+        set(&mut v, "A/B", Value::Boolean(false)).unwrap();
+        assert_eq!(lookup(&v, "A/B"), Some(&Value::Boolean(false)));
+        remove(&mut v, "A/C/0").unwrap();
+        assert_eq!(lookup(&v, "A/C/0"), None);
+        remove(&mut v, "A/B").unwrap();
+        assert_eq!(lookup(&v, "A/B"), None);
+        assert!(remove(&mut v, "A/missing").is_err());
+        assert!(set(&mut v, "Nope/X", Value::Boolean(true)).is_err());
+    }
 }
