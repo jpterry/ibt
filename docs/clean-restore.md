@@ -169,7 +169,7 @@ ibt devices --query                       # B0: name, iOS, encryption, Find My s
   ```sh
   ibt backup "$BK"                        # writes $BK/$UDID
   ```
-  `backup` only makes encrypted backups. If encryption is off on the device, `backup` turns it on. It uses `IBT_PASSWORD`, then `IBT_PASSWORD_FILE`, then a prompt that asks twice. If encryption is already on, the device keeps its old password.
+  `backup` only makes encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data and more, so a restore from it loses them. If encryption is off on the device, `backup` stops. Turn encryption on in Finder first (see A2). To make an unencrypted backup anyway, add `--allow-unencrypted`.
   When the backup finishes, `ibt` opens it with your password and runs `check-repack`. A wrong password fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.

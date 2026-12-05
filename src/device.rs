@@ -39,28 +39,34 @@ pub async fn devices(query: bool) -> Result<()> {
     Ok(())
 }
 
-/// Full encrypted backup into `root/<UDID>/`. Returns that folder.
-/// `new_password` runs only if the device has backup encryption off.
-pub async fn backup(udid: Option<&str>, root: &Path, new_password: fn() -> Result<String>) -> Result<PathBuf> {
+/// Full backup into `root/<UDID>/`. Returns that folder and whether it is encrypted.
+pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) -> Result<(PathBuf, bool)> {
     let provider = provider(udid).await?;
     let s = State::read(&provider).await?;
+    // ponytail: we don't turn encryption on ourselves; that changes a device setting and
+    // picks a password the user must keep. Finder does it with one checkbox.
+    let encrypted = s.will_encrypt == Some(true);
+    if !encrypted {
+        let why = format!(
+            "backup encryption is off on {}. An unencrypted backup leaves out saved passwords \
+             (Keychain), Wi-Fi networks, Health, call history and website data, so a restore \
+             from it loses them. repack also needs an encrypted backup. To turn it on in Finder, \
+             select the device, tick \"Encrypt local backup\" and set a password.",
+            s.name
+        );
+        ensure!(allow_unencrypted, "{why} Or pass --allow-unencrypted.");
+        eprintln!("warning: {why}");
+    }
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
     std::fs::create_dir_all(root)?;
 
     let delegate = Progress::new();
     let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
-    if s.will_encrypt != Some(true) {
-        // Unencrypted backups drop Keychain, Health and Wi-Fi passwords, and repack needs keys.
-        println!("backup encryption is off on {}; turning it on", s.name);
-        let pw = new_password()?;
-        mb.change_password_from_path(root, None, Some(&pw), &delegate).await?;
-        println!("encryption turned on; keep this password, it protects every future backup");
-    }
     let res = mb.backup_from_path(root, None, None, &delegate).await?;
     check(res)?;
     let dir = root.join(&provider.udid);
     println!("\ndone: {}", dir.display());
-    Ok(dir)
+    Ok((dir, encrypted))
 }
 
 /// Restore `backup_dir` onto the device, like Finder's "Restore Backup".

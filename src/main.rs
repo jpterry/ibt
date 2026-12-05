@@ -59,12 +59,16 @@ enum Cmd {
         #[arg(long)]
         query: bool,
     },
-    /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed). If encryption is
-    /// off, turns it on with IBT_PASSWORD, IBT_PASSWORD_FILE, or a prompt (asked twice).
+    /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed). Stops if backup
+    /// encryption is off on the device.
     Backup {
         root: PathBuf,
         #[arg(long)]
         udid: Option<String>,
+        /// Back up anyway when encryption is off. The backup leaves out passwords,
+        /// Health and more, and repack cannot use it.
+        #[arg(long)]
+        allow_unencrypted: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -111,8 +115,11 @@ fn main() -> Result<()> {
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
         Cmd::Devices { query } => return rt()?.block_on(device::devices(*query)),
-        Cmd::Backup { root, udid } => {
-            let dir = rt()?.block_on(device::backup(udid.as_deref(), root, new_password))?;
+        Cmd::Backup { root, udid, allow_unencrypted } => {
+            let (dir, encrypted) = rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted))?;
+            if !encrypted {
+                return Ok(());
+            }
             // Catch a wrong or forgotten password now, not halfway through a restore.
             match stored_password() {
                 Some(pw) => {
@@ -289,16 +296,6 @@ fn stored_password() -> Option<Result<String>> {
     }
     let f = std::env::var("IBT_PASSWORD_FILE").ok()?;
     Some(fs::read_to_string(f).map(|s| s.trim_end_matches('\n').to_string()).map_err(Into::into))
-}
-
-/// Password for turning encryption on.
-fn new_password() -> Result<String> {
-    if let Some(p) = stored_password() {
-        return p;
-    }
-    let a = rpassword::prompt_password("New backup password: ")?;
-    ensure!(a == rpassword::prompt_password("Repeat password: ")?, "passwords differ");
-    Ok(a)
 }
 
 fn matching(
