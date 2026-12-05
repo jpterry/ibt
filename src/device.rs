@@ -41,6 +41,8 @@ pub async fn devices(query: bool) -> Result<()> {
             println!("  iOS:         {}", s.version);
             println!("  encrypted:   {:?}", s.will_encrypt);
             println!("  Find My on:  {:?}", s.find_my);
+            println!("  passcode:    {:?}", s.passcode);
+            println!("  setup done:  {:?}", s.setup_done);
         }
     }
     Ok(())
@@ -190,7 +192,8 @@ pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) ->
     Ok((dir, encrypted))
 }
 
-/// Restore `backup_dir` onto the device, like Finder's "Restore Backup".
+/// Restore `backup_dir` onto the device, like Finder's "Restore Backup": erase first, then
+/// restore onto the clean device.
 pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) -> Result<()> {
     let provider = provider(udid).await?;
     let s = State::read(&provider).await?;
@@ -201,15 +204,36 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     // allowed: mobilebackup2 takes the source folder name separately.
     let source = backup_dir.file_name().and_then(|n| n.to_str()).context("bad backup dir name")?;
 
-    println!("This erases {} (iOS {}) and replaces it with {}.", s.name, s.version, backup_dir.display());
-    // Error 208 "setting protection class (device locked?)": iOS can't write protected
-    // files once the screen locks, and the restore aborts.
-    println!("Set Auto-Lock to Never and keep {} unlocked until it reboots.", s.name);
+    // A set-up device guards "complete" (p1) files with its passcode, and the restore stops
+    // with error 208 at the first one. An erased device has no passcode, so Finder erases
+    // first. Skip the erase only for a device that already waits in Setup Assistant.
+    let erase = s.setup_done != Some(false);
+    let red = |t: &str| println!("\x1b[1;31m{t}\x1b[0m");
+    if erase {
+        red(&format!("ERASE: this deletes everything on {} (iOS {}). You cannot undo this.", s.name, s.version));
+        red("Back up your authenticator apps and keep your recovery codes before you continue.");
+        println!("Then it restores {}.", backup_dir.display());
+    } else {
+        println!("{} is already erased. This restores {} onto it.", s.name, backup_dir.display());
+    }
+    println!("Keep {} connected and unlocked until it reboots at the end.", s.name);
     print!("Type the device name to continue: ");
     std::io::stdout().flush()?;
     let mut typed = String::new();
     std::io::stdin().read_line(&mut typed)?;
     ensure!(typed.trim() == s.name, "name did not match; nothing changed");
+
+    let provider = if erase {
+        let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+        // The device drops the connection when it reboots to erase, so an I/O error here is normal.
+        if let Err(e) = mb.erase_device_from_path(root, &Progress::new()).await {
+            eprintln!("(erase request ended with: {e}; normal when the device reboots)");
+        }
+        println!("erasing {}; this takes a few minutes", s.name);
+        wait_erased(&provider.udid).await?
+    } else {
+        provider
+    };
 
     let opts = RestoreOptions::new()
         .with_system_files(true) // ManagedPreferences, SystemConfiguration, etc.
@@ -222,7 +246,47 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     let res = mb.restore_from_path(root, Some(source), Some(opts), &delegate).await?;
     check(res)?;
     println!("\nrestore sent; the device reboots and finishes on its own. Keep it plugged in.");
+    println!("Then sign in to Settings > [your name] > Media & Purchases, or apps do not download.");
     Ok(())
+}
+
+/// Wait for the device to reboot after an erase and reach Setup Assistant, pair with it
+/// again (the erase deletes its pairing), and return a provider for it.
+async fn wait_erased(udid: &str) -> Result<UsbmuxdProvider> {
+    let start = Instant::now();
+    let mut last = String::from("no answer");
+    // Errors are normal while the device reboots. Only SetupDone == false ends the wait, and
+    // the device reported true (or nothing) before the erase, so the old boot can't match.
+    while start.elapsed() < Duration::from_secs(30 * 60) {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        match async { ready(provider(Some(udid)).await?).await }.await {
+            Ok(Some(p)) => return Ok(p),
+            Ok(None) => {}
+            Err(e) => last = format!("{e:#}"),
+        }
+    }
+    bail!("device did not come back in Setup Assistant within 30 minutes (last: {last})")
+}
+
+/// The provider, once the device is paired with us and waits in Setup Assistant.
+async fn ready(p: UsbmuxdProvider) -> Result<Option<UsbmuxdProvider>> {
+    let pairing = p.get_pairing_file().await?;
+    let mut ld = LockdownClient::connect(&p).await?;
+    match ld.start_session(&pairing).await {
+        Ok(_) => {}
+        Err(IdeviceError::InvalidHostID) => {
+            // The device forgot us. Pair again with the same host ID, so Finder's record
+            // stays valid too, then save the new record in usbmuxd for everyone.
+            let mut ld = LockdownClient::connect(&p).await?;
+            let new = ld.pair_once(pairing.host_id.clone(), pairing.system_buid.clone(), Some("ibt")).await?;
+            let mut mux = UsbmuxdConnection::default().await?;
+            mux.save_pair_record(&p.udid, new.serialize()?).await?;
+            return Ok(None); // next poll starts a session with the new record
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let done = ld.get_value(Some("SetupDone"), Some("com.apple.purplebuddy")).await.ok().and_then(|v| v.as_boolean());
+    Ok((done == Some(false)).then_some(p))
 }
 
 /// usbmuxd DeviceID -> USB link speed in bits/s.
@@ -307,6 +371,9 @@ struct State {
     version: String,
     will_encrypt: Option<bool>,
     find_my: Option<bool>,
+    passcode: Option<bool>,
+    /// False on an erased device that waits in Setup Assistant.
+    setup_done: Option<bool>,
     /// Bytes of user data on the device: roughly what a full backup needs.
     used: Option<u64>,
 }
@@ -321,10 +388,12 @@ impl State {
         let will_encrypt = get("WillEncrypt", Some("com.apple.mobile.backup")).await.and_then(|v| v.as_boolean());
         // fmip IsAssociated = Find My (Activation Lock) is on.
         let find_my = get("IsAssociated", Some("com.apple.fmip")).await.and_then(|v| v.as_boolean());
+        let passcode = get("PasswordProtected", None).await.and_then(|v| v.as_boolean());
+        let setup_done = get("SetupDone", Some("com.apple.purplebuddy")).await.and_then(|v| v.as_boolean());
         let cap = get("TotalDataCapacity", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
         let free = get("TotalDataAvailable", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
         let used = cap.zip(free).map(|(c, f)| c.saturating_sub(f));
-        Ok(State { name, version, will_encrypt, find_my, used })
+        Ok(State { name, version, will_encrypt, find_my, passcode, setup_done, used })
     }
 }
 

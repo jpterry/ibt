@@ -178,7 +178,11 @@ fn main() -> Result<()> {
         Cmd::Ls { filter, long } => {
             for e in filter.apply(backup.entries()?)? {
                 match long {
-                    true => println!("{:4} {:>12} {}/{}", kind(e.flags), e.metadata.size, e.domain, e.relative_path),
+                    // pN: the iOS data protection class (1 = complete, 3 = after first unlock, 4 = none).
+                    true => {
+                        let m = &e.metadata;
+                        println!("{:4} p{} {:>12} {}/{}", kind(e.flags), m.protection_class, m.size, e.domain, e.relative_path)
+                    }
                     false => println!("{}/{}", e.domain, e.relative_path),
                 }
             }

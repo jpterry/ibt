@@ -173,10 +173,11 @@ ibt doctor "$BK"                          # B0: Find My, encryption, link speed,
   When the backup finishes, `ibt` opens it with your password and runs `check-repack`. A wrong password fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.
-- B5. Erase the device (same as A5). Go through setup until the device asks how to transfer data. Then connect it. You can skip the erase, because `restore` tells the device to remove items that are not in the backup. But the erase is safer.
+- B5. You do not need to erase the device yourself. `restore` erases it first, as Finder does.
 - B6. Restore:
   ```sh
   ibt restore "$BK/$UDID.clean"          # asks for the backup password, then for the device name
   ```
-  The device reboots when it finishes. Keep it plugged in.
+  `restore` erases the device, waits until it restarts in Setup, then sends the backup. The device reboots when it finishes. Keep it plugged in.
+  After the reboot, sign in to **Settings → [your name] → Media & Purchases**. Until you do, iOS does not download your apps. If apps still do not download, get them from **App Store → account picture → Purchased → Not on this iPhone**. Each app gets its restored data when it installs.
 - B7 and B8. Do the same as in A7 and A8.

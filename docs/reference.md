@@ -153,7 +153,7 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 
 ```sh
 ibt devices                                      # UDID, name, USB link speed
-ibt devices --query                              # also iOS version, encryption, Find My
+ibt devices --query                              # also iOS version, encryption, Find My, passcode, setup
 ibt backup /Volumes/External/backups             # writes /Volumes/External/backups/<UDID>
 ibt restore /Volumes/External/backups/<UDID>.clean
 ```
@@ -171,7 +171,15 @@ If the backup folder already exists, the device updates it in place (an incremen
 - If a run is interrupted, `.prev` stays. The next `backup` refuses to start until you check it.
 - A failed first backup deletes its incomplete folder.
 
-`restore` erases the device and loads the backup. Set Auto-Lock to Never and keep the device unlocked until it reboots. If the screen locks, iOS stops the restore with error 208 ("setting protection class (device locked?)"). It asks for the backup password, then asks you to type the device name. Find My must be off. It also tells the device to remove files that are not in the backup.
+`restore` asks for the backup password, then asks you to type the device name. Find My must be off. Then it does what Finder does:
+
+1. It erases the device. A device with a passcode cannot take a restore: iOS guards its most protected files (protection class 1, shown as `p1` by `ls -l`) with the passcode, and the restore stops with error 208 ("setting protection class (device locked?)"). An erased device has no passcode.
+2. It waits until the device restarts in Setup, and pairs with it again. The erase deletes the "Trust This Computer" pairing.
+3. It sends the backup, and tells the device to remove files that are not in the backup. The device reboots when it finishes.
+
+If the device already waits in Setup after an erase, `restore` skips step 1. `ibt devices --query` shows `passcode` and `setup done` for each device.
+
+After the restore, sign in to Settings → [your name] → Media & Purchases. Until you do, iOS does not download your apps. If they still do not download, get them from App Store → Purchased → "Not on this iPhone". Each app gets its restored data when it installs.
 
 `backup` and `restore` are new and not fully tested on real devices yet. Until they are, use Finder for a device that you care about.
 
