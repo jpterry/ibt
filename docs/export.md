@@ -1,0 +1,104 @@
+# Export a backup into an encrypted vault
+
+An export is every file from a backup, decrypted: messages, photos, app data and settings. It is plaintext, so it goes into an encrypted disk image (the vault). Unmounted, the vault is just an encrypted file.
+
+## 1. Pick an image format
+
+| Format | Use it when |
+|---|---|
+| ASIF (`.asif`) | The vault is an archive that you rarely copy. It is one file, and it is faster. |
+| Sparsebundle (`.sparsebundle`) | Time Machine or a cloud service backs up the vault. It is a folder of small parts, so a backup tool copies only the parts that changed. |
+
+Both grow as they fill. The size you give is a limit, not a reservation. Make the limit about 1.5 × the backup size, so later exports fit too.
+
+## 2. Create the vault (once)
+
+macOS asks for a new image password. Save it in your password manager. Without it, the vault cannot be opened.
+
+```sh
+# ASIF
+diskutil image create blank --format ASIF --encrypt --fs APFS --size 500G \
+  --volumeName ibt-vault "/Volumes/External/ibt-vault.asif"
+
+# or sparsebundle
+hdiutil create -type SPARSEBUNDLE -fs APFS -size 500g -encryption AES-256 \
+  -volname ibt-vault "/Volumes/External/ibt-vault.sparsebundle"
+```
+
+## 3. Mount it and stop macOS indexing it
+
+```sh
+diskutil image attach "/Volumes/External/ibt-vault.asif"    # mounts /Volumes/ibt-vault
+```
+
+Spotlight indexes plaintext into its own database, and fsevents logs file names. Turn both off for the vault (once):
+
+```sh
+mdutil -i off /Volumes/ibt-vault
+touch /Volumes/ibt-vault/.metadata_never_index
+mkdir -p /Volumes/ibt-vault/.fseventsd && touch /Volumes/ibt-vault/.fseventsd/no_log
+```
+
+## 4. Keep secrets and temp files inside the vault
+
+```sh
+read -s p && printf '%s' "$p" > /Volumes/ibt-vault/.password && chmod 600 /Volumes/ibt-vault/.password
+export IBT_PASSWORD_FILE=/Volumes/ibt-vault/.password      # backup password, stored encrypted
+export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp              # decrypted Manifest.db stays in the vault
+```
+
+## 5. Export
+
+Use a new dated folder for each export:
+
+```sh
+B="$HOME/Library/Application Support/MobileSync/Backup/<UDID>"
+ibt -b "$B" extract "/Volumes/ibt-vault/<device>-$(date +%F)"
+```
+
+`extract` prints progress every 1000 entries. Our test export of a 115 GB iPad backup on an external drive took about 20 minutes.
+
+To export only part of the backup, add patterns. See [List and pick files](reference.md#list-and-pick-files).
+
+## 6. Check the result
+
+The last line counts each status. Every entry is also in `index.tsv`:
+
+```sh
+O="/Volumes/ibt-vault/<device>-$(date +%F)"
+cut -f1 "$O/index.tsv" | sort | uniq -c
+grep '^fail' "$O/index.tsv"
+```
+
+| Status | Meaning |
+|---|---|
+| `ok` | The file decrypted, and its size matches the manifest. |
+| `size-diff` | A live database changed after iOS recorded its size. The content is fine. |
+| `not-local` | An iCloud Drive file that was only in the cloud. The backup has no bytes for it. Download it from iCloud Drive if you want it. |
+| `fail` | The file did not decrypt. `extract` prints the reason. If it repeats, open an issue. |
+
+## 7. Browse without changing anything
+
+Remount the vault read-only. Then Finder cannot add `.DS_Store` files.
+
+```sh
+diskutil eject /Volumes/ibt-vault
+diskutil image attach --readOnly "/Volumes/External/ibt-vault.asif"
+```
+
+Some places to start:
+
+| Data | Path in the export |
+|---|---|
+| Messages | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` |
+| Photos | `CameraRollDomain/Media/DCIM` |
+| Notes | `AppDomainGroup-group.com.apple.notes` |
+| An app's data | `AppDomain-<app id>` |
+
+## 8. Eject when done
+
+```sh
+diskutil eject /Volumes/ibt-vault
+```
+
+To free space later, delete old dated export folders inside the vault. A sparsebundle may need `hdiutil compact` to give the space back to the drive.

@@ -101,7 +101,7 @@ ibt -b "$B" scan mybloxx myxxdev                 # plists print exact key paths 
 
 ## Export a backup
 
-Use this to keep your data as files that you can browse and back up: messages, photos, app data and settings.
+Use this to keep your data as files that you can browse and back up: messages, photos, app data and settings. For a step-by-step setup, see [export.md](export.md).
 
 The export is plaintext and holds all of your private data. Put it inside an encrypted vault. An encrypted ASIF image (Apple Sparse Image Format) works well. It is one file that grows as it fills. If a backup tool copies the vault incrementally, use a sparsebundle instead, so the tool copies only the parts that changed.
 

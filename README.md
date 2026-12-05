@@ -39,7 +39,7 @@ ibt -b "$B" repack "$B.clean" --detect mybloxx   # write a clean, verified copy
 ibt -b "$B" repack "$B.clean" --delete AppDomain-com.example.app   # or remove anything by hand
 ```
 
-Export a backup (into an encrypted disk image, because the output is plaintext):
+Export a backup into an encrypted disk image, because the output is plaintext ([guide](docs/export.md)):
 
 ```sh
 ibt -b "$B" ls '*.plist' --domain HomeDomain     # list without extracting
@@ -59,6 +59,7 @@ ibt restore /Volumes/External/backups/<UDID>.clean
 ## Docs
 
 - [Clean a device and restore it](docs/clean-restore.md): the full walkthrough, with Finder or with `ibt`.
+- [Export into an encrypted vault](docs/export.md): set up the disk image, export, check and browse.
 - [Reference](docs/reference.md): every command and option, the vault, passwords, detection rules and how `repack` works.
 
 ## Credits
