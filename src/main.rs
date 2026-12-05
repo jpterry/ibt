@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
@@ -121,14 +121,13 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             // Catch a wrong or forgotten password now, not halfway through a restore.
-            match stored_password() {
-                Some(pw) => {
-                    let b = Backup::open(&dir, &Authentication::Password(pw?)).context("open new backup")?;
-                    check_repack(&b, &dir)?;
-                }
-                None => println!("set IBT_PASSWORD or IBT_PASSWORD_FILE to check the password after backup"),
+            // Prompt only on a terminal: a script would block on stdin.
+            if stored_password().is_none() && !io::stdin().is_terminal() {
+                println!("set IBT_PASSWORD or IBT_PASSWORD_FILE to check the password after backup");
+                return Ok(());
             }
-            return Ok(());
+            let b = Backup::open(&dir, &Authentication::Password(password()?)).context("open new backup")?;
+            return check_repack(&b, &dir);
         }
         Cmd::Restore { dir, udid } => {
             let pw = password()?;
