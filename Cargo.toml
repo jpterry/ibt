@@ -17,3 +17,4 @@ plist = "1.10"
 rpassword = "7.5.5"
 rusqlite = { version = "0.41", features = ["bundled"] }
 tokio = { version = "1.54.1", features = ["rt", "macros"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

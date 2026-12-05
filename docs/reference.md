@@ -171,7 +171,7 @@ If the backup folder already exists, the device updates it in place (an incremen
 - If a run is interrupted, `.prev` stays. The next `backup` refuses to start until you check it.
 - A failed first backup deletes its incomplete folder.
 
-`restore` erases the device and loads the backup. It asks for the backup password, then asks you to type the device name. Find My must be off. It also tells the device to remove files that are not in the backup.
+`restore` erases the device and loads the backup. Set Auto-Lock to Never and keep the device unlocked until it reboots. If the screen locks, iOS stops the restore with error 208 ("setting protection class (device locked?)"). It asks for the backup password, then asks you to type the device name. Find My must be off. It also tells the device to remove files that are not in the backup.
 
 `backup` and `restore` are new and not fully tested on real devices yet. Until they are, use Finder for a device that you care about.
 
@@ -180,6 +180,10 @@ If the backup folder already exists, the device updates it in place (an incremen
 ```sh
 ibt -b "$B" info                                 # device, iOS version, entry count, domain types
 ```
+
+## Debugging
+
+`RUST_LOG=debug ibt ...` prints the device protocol messages. Use `RUST_LOG=idevice=debug` for only the device side.
 
 ## Known gaps
 

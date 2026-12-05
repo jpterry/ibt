@@ -8,6 +8,11 @@ Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
 
+> [!WARNING]
+> **No warranty.** `ibt` is provided as is, without warranty of any kind (see sections 15 and 16 of the [license](LICENSE)). You use it at your own risk, and you are responsible for your data and your accounts.
+>
+> **Before you restore a device, secure your sign-ins.** Back up your authenticator apps, and keep the recovery codes for every account that uses two-factor authentication. Keys in the Secure Enclave never leave the device, so no backup contains them. Some apps also mark their data as device-only. Expect to set these up again after a restore.
+
 ## Install
 
 macOS only (Apple silicon and Intel).

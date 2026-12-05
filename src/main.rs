@@ -116,6 +116,10 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // RUST_LOG=debug shows the device protocol messages from idevice.
+    if std::env::var_os("RUST_LOG").is_some() {
+        tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(io::stderr).init();
+    }
     // crabapple writes the decrypted Manifest.db to temp_dir() under a fixed name, so two
     // ibt processes (e.g. `ls | extract --list -`) would share it. Give each process its
     // own folder, under --tmp, else inside the extract output, else the system temp dir.

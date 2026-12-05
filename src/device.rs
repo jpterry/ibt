@@ -202,6 +202,9 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     let source = backup_dir.file_name().and_then(|n| n.to_str()).context("bad backup dir name")?;
 
     println!("This erases {} (iOS {}) and replaces it with {}.", s.name, s.version, backup_dir.display());
+    // Error 208 "setting protection class (device locked?)": iOS can't write protected
+    // files once the screen locks, and the restore aborts.
+    println!("Set Auto-Lock to Never and keep {} unlocked until it reboots.", s.name);
     print!("Type the device name to continue: ");
     std::io::stdout().flush()?;
     let mut typed = String::new();
