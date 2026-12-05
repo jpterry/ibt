@@ -171,15 +171,18 @@ pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) ->
         check(mb.backup_from_path(root, None, None, &delegate).await?)
     }
     .await;
-    if snapshot {
-        match &res {
-            Ok(()) => std::fs::remove_dir_all(&prev)?,
-            Err(_) => {
-                // Put the last good backup back.
-                std::fs::remove_dir_all(&dir)?;
-                std::fs::rename(&prev, &dir)?;
-                eprintln!("backup failed; restored the previous backup in {}", dir.display());
-            }
+    match (&res, snapshot) {
+        (Ok(()), true) => std::fs::remove_dir_all(&prev)?,
+        (Ok(()), false) => {}
+        (Err(_), true) => {
+            // Put the last good backup back.
+            std::fs::remove_dir_all(&dir)?;
+            std::fs::rename(&prev, &dir)?;
+            eprintln!("backup failed; restored the previous backup in {}", dir.display());
+        }
+        // An incomplete first backup is useless and could be mistaken for a real one.
+        (Err(_), false) => {
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
     res?;
@@ -273,7 +276,10 @@ async fn provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
         None => match devs.len() {
             0 => bail!("no device connected"),
             1 => devs.into_iter().next().unwrap(),
-            _ => bail!("several devices connected; pass --udid"),
+            _ => {
+                let ids: Vec<String> = devs.iter().map(|d| format!("  {} {:?}", d.udid, d.connection_type)).collect();
+                bail!("several devices connected; pass --udid with one of:\n{}", ids.join("\n"))
+            }
         },
     };
     Ok(d.to_provider(UsbmuxdAddr::default(), "ibt"))
