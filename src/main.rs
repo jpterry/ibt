@@ -116,9 +116,12 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    // RUST_LOG=debug shows the device protocol messages from idevice.
+    // RUST_LOG=idevice::services=debug shows the device protocol messages.
     if std::env::var_os("RUST_LOG").is_some() {
-        tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(io::stderr).init();
+        // The top-level `idevice` target dumps every plist it sends at debug level, and a
+        // restore request carries the backup password. Cap it at info, whatever RUST_LOG says.
+        let filter = tracing_subscriber::EnvFilter::from_default_env().add_directive("idevice=info".parse()?);
+        tracing_subscriber::fmt().with_env_filter(filter).with_writer(io::stderr).init();
     }
     // crabapple writes the decrypted Manifest.db to temp_dir() under a fixed name, so two
     // ibt processes (e.g. `ls | extract --list -`) would share it. Give each process its

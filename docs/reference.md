@@ -183,7 +183,7 @@ ibt -b "$B" info                                 # device, iOS version, entry co
 
 ## Debugging
 
-`RUST_LOG=debug ibt ...` prints the device protocol messages. Use `RUST_LOG=idevice=debug` for only the device side.
+`RUST_LOG=idevice::services=debug ibt ...` prints the device protocol messages. `ibt` always caps the top-level `idevice` log at `info`, because at `debug` it prints whole requests, and a restore request contains the backup password.
 
 ## Known gaps
 
