@@ -112,7 +112,7 @@ To browse the vault without changes, attach it with `--readOnly`. Then Finder ca
 - `not-local`: an evicted iCloud file. The backup has no bytes for it.
 - `fail`: the file did not decrypt.
 
-`extract` puts its temp copy of `Manifest.db` in `OUT/.ibt-tmp/`, inside the vault, unless `IBT_TMPDIR` is set. Each `ibt` process uses its own temp folder and deletes it when it ends. A process that you kill with Ctrl-C leaves its folder behind.
+`extract` puts its temp copy of `Manifest.db` in `OUT/.ibt-tmp/`, inside the vault, unless `IBT_TMPDIR` is set. Each `ibt` process makes its own temp folder with `mkdtemp`: a random name, readable only by you. It deletes the folder when it ends. A process that you kill with Ctrl-C leaves its folder behind.
 
 Known gap: symlinks appear only in `index.tsv`, because crabapple does not expose their targets.
 

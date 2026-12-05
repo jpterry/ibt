@@ -119,14 +119,14 @@ fn main() -> Result<()> {
     // crabapple writes the decrypted Manifest.db to temp_dir() under a fixed name, so two
     // ibt processes (e.g. `ls | extract --list -`) would share it. Give each process its
     // own folder, under --tmp, else inside the extract output, else the system temp dir.
-    // ponytail: a killed process (Ctrl-C) leaves its folder behind.
+    // ponytail: a killed process (Ctrl-C) leaves its ibt-XXXXXX folder behind.
     let base = match (&cli.tmp, &cli.cmd) {
         (Some(t), _) => t.clone(),
         (None, Cmd::Extract { out, .. }) => out.join(".ibt-tmp"),
         _ => std::env::temp_dir(),
     };
-    let tmp = base.join(format!("ibt-{}", std::process::id()));
-    fs::create_dir_all(&tmp)?;
+    fs::create_dir_all(&base)?;
+    let tmp = mkdtemp(&base)?;
     // SAFETY: single-threaded; nothing else reads the environment yet.
     unsafe { std::env::set_var("TMPDIR", &tmp) };
     let _cleanup = RemoveDirOnDrop(tmp);
@@ -218,6 +218,21 @@ fn main() -> Result<()> {
         Cmd::CheckRepack => check_repack(&backup, &cli.backup)?,
     }
     Ok(())
+}
+
+/// mkdtemp(3): a new folder with a random name and mode 0700, so other users can't read
+/// the plaintext Manifest.db inside it.
+fn mkdtemp(base: &Path) -> Result<PathBuf> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let tmpl = CString::new(base.join("ibt-XXXXXX").as_os_str().as_bytes())?;
+    let raw = tmpl.into_raw();
+    // SAFETY: raw is a writable NUL-terminated buffer; mkdtemp fills in the X's in place.
+    let ok = !unsafe { libc::mkdtemp(raw) }.is_null();
+    let path = unsafe { CString::from_raw(raw) };
+    if !ok {
+        return Err(io::Error::last_os_error()).with_context(|| format!("mkdtemp in {}", base.display()));
+    }
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(path.as_bytes())))
 }
 
 /// Deletes the per-process temp folder, plaintext Manifest.db copies included, on every
