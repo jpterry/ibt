@@ -26,8 +26,10 @@ pub async fn devices(query: bool) -> Result<()> {
     if devs.is_empty() {
         println!("no devices");
     }
+    let speeds = link_speeds().unwrap_or_default();
     for d in devs {
-        println!("{} {:?}", d.udid, d.connection_type);
+        let speed = speeds.get(&d.device_id).map_or(String::new(), |bps| format!(" {}", speed_label(*bps)));
+        println!("{} {:?}{speed}", d.udid, d.connection_type);
         if query {
             let s = State::read(&d.to_provider(UsbmuxdAddr::default(), "ibt")).await?;
             println!("  name:        {}", s.name);
@@ -99,6 +101,52 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     check(res)?;
     println!("\nrestore sent; the device reboots and finishes on its own. Keep it plugged in.");
     Ok(())
+}
+
+/// usbmuxd DeviceID -> USB link speed in bits/s.
+/// ponytail: idevice parses ListDevices but drops ConnectionSpeed and keeps its socket I/O
+/// private, so we send the one request ourselves. Upgrade path: upstream a field.
+fn link_speeds() -> Result<std::collections::HashMap<u32, u64>> {
+    use std::{io::Read, os::unix::net::UnixStream};
+    let mut req = Vec::new();
+    plist::to_writer_xml(&mut req, &plist::Value::Dictionary(plist::Dictionary::from_iter([
+        ("MessageType".to_string(), Value::from("ListDevices")),
+        ("ClientVersionString".to_string(), Value::from("ibt")),
+        ("ProgName".to_string(), Value::from("ibt")),
+        ("kLibUSBMuxVersion".to_string(), Value::from(3)),
+    ])))?;
+    // Header: total length, version 1, message type 8 (plist), tag. All u32 little-endian.
+    let mut sock = UnixStream::connect("/var/run/usbmuxd")?;
+    for n in [16 + req.len() as u32, 1, 8, 1] {
+        sock.write_all(&n.to_le_bytes())?;
+    }
+    sock.write_all(&req)?;
+    let mut hdr = [0u8; 16];
+    sock.read_exact(&mut hdr)?;
+    let mut body = vec![0u8; u32::from_le_bytes(hdr[..4].try_into()?) as usize - 16];
+    sock.read_exact(&mut body)?;
+    let v: Value = plist::from_bytes(&body)?;
+    let list = v.as_dictionary().and_then(|d| d.get("DeviceList")?.as_array()).context("no DeviceList")?;
+    Ok(list
+        .iter()
+        .filter_map(|d| {
+            let d = d.as_dictionary()?;
+            let id = d.get("DeviceID")?.as_unsigned_integer()? as u32;
+            let bps = d.get("Properties")?.as_dictionary()?.get("ConnectionSpeed")?.as_unsigned_integer()?;
+            Some((id, bps))
+        })
+        .collect())
+}
+
+fn speed_label(bps: u64) -> String {
+    let usb = match bps {
+        0..=12_000_000 => "USB 1.1",
+        ..=480_000_000 => "USB 2",
+        ..=5_000_000_000 => "USB 3 (5 Gb/s)",
+        ..=10_000_000_000 => "USB 3 (10 Gb/s)",
+        _ => "USB 3/4",
+    };
+    format!("{usb}, {} Mb/s", bps / 1_000_000)
 }
 
 async fn provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
