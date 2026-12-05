@@ -17,7 +17,7 @@ Both paths use the same `ibt detect` and `ibt repack` step in the middle.
 - Your Apple ID password, to turn Find My off and on again.
 - Free space for one backup: about 1.2 × the device's used storage. The repacked copy must be on the same APFS volume as the backup. Then it is an APFS clone and uses almost no extra space.
 - The device must run the same iOS version as the backup, or a newer one.
-- `ibt` on your PATH. Download a release (see the README), or build it from a clone of this repo:
+- `ibt` on your PATH. Download a release (see the [README](../README.md)), or build it from a clone of this repo:
   ```sh
   cargo install --path .
   ```
