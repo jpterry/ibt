@@ -133,6 +133,17 @@ ibt restore "$B.clean"                           # erases the device; Find My mu
 
 To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
 
+## Credits
+
+`ibt` stands on other people's work:
+
+- [crabapple](https://github.com/ReagentX/crabapple) by Christopher Sardegna (ReagentX) reads and decrypts encrypted iOS backups. It is also the base of [imessage-exporter](https://github.com/ReagentX/imessage-exporter). `ibt` uses it for the keys, `Manifest.db` and file decryption.
+- [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson talks to iOS devices in pure Rust. `ibt` uses it for the device list, lockdown, backup and restore over the macOS usbmuxd service.
+- [libimobiledevice](https://libimobiledevice.org/) is the long-standing open-source implementation of these device protocols. Its `idevicebackup2` tool was the reference for how backup and restore work.
+- [beer-psi's guide](https://gist.github.com/beer-psi/9bc6ea49bb3d7076990e46fe473c8a9a) found where MYbloXX hides its proxy settings. The `mybloxx` detection rule follows it.
+
+Thank you.
+
 ## License
 
 GPL-3.0-or-later, the same license as the `crabapple` library that `ibt` uses. See [LICENSE](LICENSE).
