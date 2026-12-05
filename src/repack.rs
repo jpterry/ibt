@@ -1,9 +1,9 @@
 //! Write a modified copy of an encrypted backup.
 //!
-//! Only touched blobs and Manifest.db change. Every other file is an APFS clone of the
-//! source, so the copy is instant and costs no space until something differs.
+//! Only touched blobs and Manifest.db change. The rest is an APFS clone of the source,
+//! so the copy is instant and costs no space until something differs.
 
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use aes_kw::{KeyInit, KwAes256};
 use anyhow::{Context, Result, bail, ensure};
@@ -47,8 +47,7 @@ impl KeyEdit {
 
 /// Caller must check that `out` does not exist yet, and remove it if this fails.
 pub fn repack(backup: &Backup, out: &Path, plan: &Plan) -> Result<()> {
-    let st = Command::new("cp").arg("-cR").arg(&backup.backup_path).arg(out).status()?;
-    ensure!(st.success(), "clone failed; source and output must be on the same APFS volume");
+    crate::apfs::clone(&backup.backup_path, out)?;
 
     // main points TMPDIR at IBT_TMPDIR when set.
     let db_path = std::env::temp_dir().join("repack-Manifest.db");

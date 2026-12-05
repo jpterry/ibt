@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use crabapple::{Authentication, Backup, backup::crypto::aes_encrypt_cbc_with_padding};
 
+mod apfs;
 mod detect;
 mod device;
 mod repack;
@@ -54,6 +55,9 @@ enum Cmd {
         #[arg(long, default_value_t = 16 << 20)]
         max_size: u64,
     },
+    /// Check devices and a backup folder before you start: Find My, encryption, link speed,
+    /// APFS, clone support, free space.
+    Doctor { path: Option<PathBuf> },
     /// List connected devices. --query reads name, iOS, encryption and Find My state.
     Devices {
         #[arg(long)]
@@ -115,6 +119,10 @@ fn main() -> Result<()> {
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
         Cmd::Devices { query } => return rt()?.block_on(device::devices(*query)),
+        Cmd::Doctor { path } => {
+            ensure!(rt()?.block_on(device::doctor(path.as_deref()))?, "doctor found problems");
+            return Ok(());
+        }
         Cmd::Backup { root, udid, allow_unencrypted } => {
             let (dir, encrypted) = rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted))?;
             if !encrypted {
@@ -186,7 +194,9 @@ fn main() -> Result<()> {
             }
             return res;
         }
-        Cmd::Devices { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => unreachable!("handled above"),
+        Cmd::Devices { .. } | Cmd::Doctor { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => {
+            unreachable!("handled above")
+        }
         Cmd::CheckRepack => check_repack(&backup, &cli.backup)?,
     }
     Ok(())

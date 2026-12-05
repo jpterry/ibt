@@ -46,6 +46,89 @@ pub async fn devices(query: bool) -> Result<()> {
     Ok(())
 }
 
+/// Report anything that would make backup, repack or restore fail or crawl.
+/// Returns false if a check failed hard.
+pub async fn doctor(path: Option<&Path>) -> Result<bool> {
+    let mut ok = true;
+    let mut need = 0u64;
+    let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
+    let devs = mux.get_devices().await?;
+    let speeds = link_speeds().unwrap_or_default();
+    if devs.is_empty() {
+        println!("warn  no device connected");
+    }
+    for d in devs {
+        let usb = matches!(d.connection_type, idevice::usbmuxd::Connection::Usb);
+        let s = match State::read(&d.to_provider(UsbmuxdAddr::default(), "ibt")).await {
+            Ok(s) => s,
+            Err(e) => {
+                println!("warn  {}: cannot read device state ({e}); unlock it and tap Trust", d.udid);
+                continue;
+            }
+        };
+        let n = &s.name;
+        println!("--    {n} (iOS {}) {}", s.version, d.udid);
+        match s.find_my {
+            Some(true) => println!("warn  {n}: Find My is on (Activation Lock). Restore refuses; erase asks for the Apple ID."),
+            Some(false) => println!("ok    {n}: Find My is off"),
+            None => println!("warn  {n}: Find My state unknown"),
+        }
+        match s.will_encrypt {
+            Some(true) => println!("ok    {n}: backup encryption is on"),
+            _ => println!("warn  {n}: backup encryption is off; backup will stop (see --allow-unencrypted)"),
+        }
+        match (usb, speeds.get(&d.device_id)) {
+            (false, _) => println!("warn  {n}: connected over Wi-Fi only; plug in a cable"),
+            (true, Some(&bps)) if bps <= 480_000_000 => {
+                println!("warn  {n}: slow link, {}; a USB 3 cable can be several times faster", speed_label(bps))
+            }
+            (true, Some(&bps)) => println!("ok    {n}: {}", speed_label(bps)),
+            (true, None) => println!("warn  {n}: link speed unknown"),
+        }
+        if let Some(u) = s.used {
+            println!("--    {n}: {:.1} GB of data on the device", u as f64 / 1e9);
+            need = need.max(u);
+        }
+    }
+
+    let Some(path) = path else { return Ok(ok) };
+    let dir = if path.exists() { path } else { path.parent().unwrap_or(path) };
+    if let Err(e) = std::fs::read_dir(dir) {
+        println!("FAIL  cannot read {}: {e}. For Finder's backup folder, give Terminal Full Disk Access.", dir.display());
+        return Ok(false);
+    }
+    let (fs, free) = crate::apfs::volume(dir)?;
+    if fs == "apfs" {
+        println!("ok    {} is on APFS", dir.display());
+    } else {
+        ok = false;
+        println!("FAIL  {} is on {fs}, not APFS: repack and backup snapshots need APFS clones", dir.display());
+    }
+    // A real clone next to the backups proves clones work here (and that we can write).
+    let probe = dir.join(format!(".ibt-probe-{}", std::process::id()));
+    let res = std::fs::write(&probe, b"x").map_err(Into::into).and_then(|_| {
+        let c = probe.with_extension("clone");
+        let r = crate::apfs::clone(&probe, &c);
+        let _ = std::fs::remove_file(&c);
+        r
+    });
+    let _ = std::fs::remove_file(&probe);
+    match res {
+        Ok(()) => println!("ok    APFS clone works in {}", dir.display()),
+        Err(e) => {
+            ok = false;
+            println!("FAIL  clone test failed: {e:#}");
+        }
+    }
+    let gb = |b: u64| b as f64 / 1e9;
+    if need > 0 && free < need + need / 10 {
+        println!("warn  {:.1} GB free; a full backup needs about {:.1} GB", gb(free), gb(need + need / 10));
+    } else {
+        println!("ok    {:.1} GB free", gb(free));
+    }
+    Ok(ok)
+}
+
 /// Full backup into `root/<UDID>/`. Returns that folder and whether it is encrypted.
 pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) -> Result<(PathBuf, bool)> {
     let provider = provider(udid).await?;
@@ -66,12 +149,40 @@ pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) ->
     }
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
     std::fs::create_dir_all(root)?;
-
-    let delegate = Progress::new();
-    let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
-    let res = mb.backup_from_path(root, None, None, &delegate).await?;
-    check(res)?;
     let dir = root.join(&provider.udid);
+    // The device updates an existing backup in place. Snapshot it first (an APFS clone,
+    // no data copied), so a failed run can't destroy the last good backup.
+    let prev = root.join(format!("{}.prev", provider.udid));
+    ensure!(
+        !prev.exists(),
+        "{} exists: an earlier backup was interrupted. It may be your last good backup. \
+         Check it, then rename it to {} or delete it.",
+        prev.display(),
+        dir.display()
+    );
+    let snapshot = dir.exists();
+    if snapshot {
+        crate::apfs::clone(&dir, &prev)?;
+    }
+
+    let res = async {
+        let delegate = Progress::new();
+        let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+        check(mb.backup_from_path(root, None, None, &delegate).await?)
+    }
+    .await;
+    if snapshot {
+        match &res {
+            Ok(()) => std::fs::remove_dir_all(&prev)?,
+            Err(_) => {
+                // Put the last good backup back.
+                std::fs::remove_dir_all(&dir)?;
+                std::fs::rename(&prev, &dir)?;
+                eprintln!("backup failed; restored the previous backup in {}", dir.display());
+            }
+        }
+    }
+    res?;
     println!("\ndone: {}", dir.display());
     Ok((dir, encrypted))
 }
@@ -183,6 +294,8 @@ struct State {
     version: String,
     will_encrypt: Option<bool>,
     find_my: Option<bool>,
+    /// Bytes of user data on the device: roughly what a full backup needs.
+    used: Option<u64>,
 }
 
 impl State {
@@ -195,7 +308,10 @@ impl State {
         let will_encrypt = get("WillEncrypt", Some("com.apple.mobile.backup")).await.and_then(|v| v.as_boolean());
         // fmip IsAssociated = Find My (Activation Lock) is on.
         let find_my = get("IsAssociated", Some("com.apple.fmip")).await.and_then(|v| v.as_boolean());
-        Ok(State { name, version, will_encrypt, find_my })
+        let cap = get("TotalDataCapacity", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
+        let free = get("TotalDataAvailable", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
+        let used = cap.zip(free).map(|(c, f)| c.saturating_sub(f));
+        Ok(State { name, version, will_encrypt, find_my, used })
     }
 }
 

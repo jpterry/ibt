@@ -107,9 +107,15 @@ ibt -b "$B" ls [filter]                          # list entries
 ibt -b "$B" scan mybloxx myxxdev                 # search file contents; plists show key paths
 
 # Device commands (no -b). Pure Rust over the macOS usbmuxd service; no Finder or libimobiledevice.
-ibt devices --query                              # name, iOS, encryption, Find My state
+ibt doctor [PATH]                                # preflight: Find My, encryption, link speed, APFS, clones, space
+ibt devices --query                              # name, link speed, iOS, encryption, Find My state
 ibt backup <folder>                              # stops if encryption is off (--allow-unencrypted)
+                                                 # an existing backup is snapshotted, and restored if the run fails
 ibt restore "$B.clean"                           # erases the device; Find My must be off
 ```
 
 To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
+
+## License
+
+GPL-3.0-or-later, the same license as the `crabapple` library that `ibt` uses. See [LICENSE](LICENSE).

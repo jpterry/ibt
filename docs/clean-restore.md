@@ -161,10 +161,10 @@ Until then, it shares most of its blocks with the clean copy, so it uses little 
 Nobody tested this path on a real restore yet. Until someone does, use Path A for a device that you care about.
 
 ```sh
-ibt devices --query                       # B0: name, iOS, encryption, Find My state
+ibt doctor "$BK"                          # B0: Find My, encryption, link speed, APFS, clones, free space
 ```
 
-- B1. Turn off Find My on the device (same as A1). Run `ibt devices --query` again. It must show `Find My on: Some(false)`.
+- B1. Turn off Find My on the device (same as A1). Run `ibt doctor "$BK"` again. It must show "Find My is off".
 - B2. Back up:
   ```sh
   ibt backup "$BK"                        # writes $BK/$UDID

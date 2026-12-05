@@ -530,6 +530,7 @@ dependencies = [
  "clap",
  "crabapple",
  "idevice",
+ "libc",
  "memchr",
  "plist",
  "rpassword",
