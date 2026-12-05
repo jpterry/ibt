@@ -87,7 +87,8 @@ enum Cmd {
     /// Write a cleaned copy of the backup to OUT and verify it.
     Repack {
         out: PathBuf,
-        /// DOMAIN/PATH to delete (directories take their children). Repeatable.
+        /// What to delete. Repeatable. DOMAIN/FILE deletes one file. DOMAIN/DIR deletes
+        /// the folder and everything in it. DOMAIN alone deletes the whole domain.
         #[arg(long)]
         delete: Vec<String>,
         /// FILE:KEY to remove, or FILE:KEY=VALUE to set. Repeatable.
@@ -186,12 +187,19 @@ fn main() -> Result<()> {
             if plan.deletes.is_empty() && plan.edits.is_empty() {
                 bail!("nothing to change");
             }
-            repack::repack(&backup, &out, &plan, &tmp)?;
+            ensure!(!out.exists(), "{} already exists", out.display());
             let key = backup.decryption_key_hex().context("no derived key")?;
+            let res = repack::repack(&backup, &out, &plan, &tmp);
             // Both Backups share crabapple's fixed temp-file name; release the first.
             drop(backup);
-            repack::verify(&out, key, &plan)?;
-            return Ok(());
+            let res = res.and_then(|_| repack::verify(&out, key, &plan));
+            if res.is_err() {
+                // A half-written or unverified backup must never be restored.
+                if let Err(e) = fs::remove_dir_all(&out) {
+                    eprintln!("warning: could not remove {}: {e}; delete it by hand", out.display());
+                }
+            }
+            return res;
         }
         Cmd::Devices { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => unreachable!("handled above"),
         Cmd::CheckRepack => check_repack(&backup, &cli.backup)?,

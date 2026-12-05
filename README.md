@@ -47,6 +47,14 @@ ibt -b "$B" repack "$B.clean" --detect mybloxx   # clean copy, then verified
 ibt -b "$B" repack "$B.clean" --delete DOMAIN/PATH --edit 'DOMAIN/PATH:Key/Path=false'
 ```
 
+`--delete` takes three forms:
+
+- `DOMAIN/FILE` deletes one file.
+- `DOMAIN/DIR` deletes the folder and everything in it.
+- `DOMAIN` deletes the whole domain, for example all data of one app: `--delete AppDomain-com.spotify.client`.
+
+Use `ibt -b "$B" ls TEXT` to see what a target covers. If `repack` or its check fails, it deletes OUT, so you cannot restore a half-written backup.
+
 The edited files stay encrypted on disk. `ibt` decrypts them in memory only. The one plaintext file is `Manifest.db`, the index of the backup. It holds file names, paths, sizes and wrapped file keys, but no file contents. `ibt` writes it to a temp file and deletes it when the command ends. To keep it off the system disk too, set `IBT_TMPDIR` to a folder on an encrypted volume.
 
 ### How repack works

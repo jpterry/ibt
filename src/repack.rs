@@ -45,8 +45,8 @@ impl KeyEdit {
     }
 }
 
+/// Caller must check that `out` does not exist yet, and remove it if this fails.
 pub fn repack(backup: &Backup, out: &Path, plan: &Plan, tmp: &Path) -> Result<()> {
-    ensure!(!out.exists(), "{} already exists", out.display());
     let st = Command::new("cp").arg("-cR").arg(&backup.backup_path).arg(out).status()?;
     ensure!(st.success(), "clone failed; source and output must be on the same APFS volume");
 
@@ -94,7 +94,17 @@ pub fn verify(out: &Path, derived_key_hex: String, plan: &Plan) -> Result<()> {
     let entries = b.entries()?;
     let find = |s: &str| entries.iter().find(|e| format!("{}/{}", e.domain, e.relative_path) == s);
     for d in &plan.deletes {
-        ensure!(find(d).is_none(), "verify: {d} still present");
+        let (domain, path) = split_target(d);
+        let left = entries
+            .iter()
+            .filter(|e| {
+                e.domain == domain
+                    && (path.is_empty()
+                        || e.relative_path == path
+                        || e.relative_path.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
+            })
+            .count();
+        ensure!(left == 0, "verify: {d} still has {left} entries");
     }
     for ed in &plan.edits {
         let (file, key) = (&ed.file, &ed.key);
@@ -109,9 +119,13 @@ pub fn verify(out: &Path, derived_key_hex: String, plan: &Plan) -> Result<()> {
 }
 
 fn delete(db: &Connection, out: &Path, target: &str) -> Result<()> {
-    let (domain, path) = target.split_once('/').context("expected DOMAIN/PATH")?;
-    // substr, not LIKE: real paths contain % and _.
-    let sel = "FROM Files WHERE domain = ?1 AND (relativePath = ?2 OR substr(relativePath, 1, length(?2) + 1) = ?2 || '/')";
+    let (domain, path) = split_target(target);
+    // A bare domain removes all of it. substr, not LIKE: real paths contain % and _.
+    let sel = if path.is_empty() {
+        "FROM Files WHERE domain = ?1 AND ?2 = ''"
+    } else {
+        "FROM Files WHERE domain = ?1 AND (relativePath = ?2 OR substr(relativePath, 1, length(?2) + 1) = ?2 || '/')"
+    };
     let rows: Vec<(String, u32)> = db
         .prepare(&format!("SELECT fileID, flags {sel}"))?
         .query_map(params![domain, path], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -128,6 +142,12 @@ fn delete(db: &Connection, out: &Path, target: &str) -> Result<()> {
     db.execute(&format!("DELETE {sel}"), params![domain, path])?;
     println!("deleted {target} ({} entries)", rows.len());
     Ok(())
+}
+
+/// `DOMAIN`, `DOMAIN/`, `DOMAIN/dir/` or `DOMAIN/path` -> (domain, path without trailing '/').
+fn split_target(target: &str) -> (&str, &str) {
+    let (domain, path) = target.split_once('/').unwrap_or((target, ""));
+    (domain, path.trim_end_matches('/'))
 }
 
 fn edit_plist(backup: &Backup, db: &Connection, out: &Path, e: &BackupFileEntry, edits: &[&KeyEdit]) -> Result<()> {
