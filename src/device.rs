@@ -41,11 +41,7 @@ pub async fn devices(query: bool) -> Result<()> {
 
 /// Full encrypted backup into `root/<UDID>/`. Returns that folder.
 /// `new_password` runs only if the device has backup encryption off.
-pub async fn backup(
-    udid: Option<&str>,
-    root: &Path,
-    new_password: Option<Box<dyn FnOnce() -> Result<String>>>,
-) -> Result<PathBuf> {
+pub async fn backup(udid: Option<&str>, root: &Path, new_password: fn() -> Result<String>) -> Result<PathBuf> {
     let provider = provider(udid).await?;
     let s = State::read(&provider).await?;
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
@@ -53,15 +49,10 @@ pub async fn backup(
 
     let delegate = Progress::new();
     let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
-    if s.will_encrypt == Some(true) {
-        if new_password.is_some() {
-            println!("encryption is already on; the device keeps its existing password");
-        }
-    } else {
+    if s.will_encrypt != Some(true) {
         // Unencrypted backups drop Keychain, Health and Wi-Fi passwords, and repack needs keys.
-        let get = new_password
-            .context("backup encryption is off; pass --set-password")?;
-        let pw = get()?;
+        println!("backup encryption is off on {}; turning it on", s.name);
+        let pw = new_password()?;
         mb.change_password_from_path(root, None, Some(&pw), &delegate).await?;
         println!("encryption turned on; keep this password, it protects every future backup");
     }

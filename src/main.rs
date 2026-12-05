@@ -59,15 +59,12 @@ enum Cmd {
         #[arg(long)]
         query: bool,
     },
-    /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed).
+    /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed). If encryption is
+    /// off, turns it on with IBT_PASSWORD, IBT_PASSWORD_FILE, or a prompt (asked twice).
     Backup {
         root: PathBuf,
         #[arg(long)]
         udid: Option<String>,
-        /// If encryption is off, turn it on with the password from IBT_PASSWORD,
-        /// IBT_PASSWORD_FILE, or a prompt (asked twice).
-        #[arg(long)]
-        set_password: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -114,12 +111,8 @@ fn main() -> Result<()> {
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
         Cmd::Devices { query } => return rt()?.block_on(device::devices(*query)),
-        Cmd::Backup { root, udid, set_password } => {
-            let new_pw: Option<Box<dyn FnOnce() -> Result<String>>> = match set_password {
-                true => Some(Box::new(new_password)),
-                false => None,
-            };
-            let dir = rt()?.block_on(device::backup(udid.as_deref(), root, new_pw))?;
+        Cmd::Backup { root, udid } => {
+            let dir = rt()?.block_on(device::backup(udid.as_deref(), root, new_password))?;
             // Catch a wrong or forgotten password now, not halfway through a restore.
             match stored_password() {
                 Some(pw) => {

@@ -169,11 +169,7 @@ ibt devices --query                       # B0: name, iOS, encryption, Find My s
   ```sh
   ibt backup "$BK"                        # writes $BK/$UDID
   ```
-  `backup` only makes encrypted backups. If encryption is off on the device, it stops. Then run it with `--set-password`:
-  ```sh
-  ibt backup "$BK" --set-password         # uses IBT_PASSWORD, IBT_PASSWORD_FILE, or a prompt (asked twice)
-  ```
-  If encryption is already on, the device keeps its old password and `ibt` ignores the option.
+  `backup` only makes encrypted backups. If encryption is off on the device, `backup` turns it on. It uses `IBT_PASSWORD`, then `IBT_PASSWORD_FILE`, then a prompt that asks twice. If encryption is already on, the device keeps its old password.
   When the backup finishes, `ibt` opens it with your password and runs `check-repack`. A wrong password fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.
