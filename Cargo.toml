@@ -3,6 +3,7 @@ name = "ibt"
 version = "0.1.0"
 edition = "2024"
 description = "Decrypt, export, clean and repack encrypted iOS backups"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 aes-kw = "0.3.1"
@@ -10,6 +11,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crabapple = "0.4.8"
 idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2"] }
+libc = "0.2.191"
 memchr = "2.8.3"
 plist = "1.10"
 rpassword = "7.5.5"
