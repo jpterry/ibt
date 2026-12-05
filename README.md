@@ -108,7 +108,7 @@ ibt -b "$B" scan mybloxx myxxdev                 # search file contents; plists 
 
 # Device commands (no -b). Pure Rust over the macOS usbmuxd service; no Finder or libimobiledevice.
 ibt devices --query                              # name, iOS, encryption, Find My state
-ibt backup <folder> [--set-password | --generate-password]
+ibt backup <folder> [--set-password]
 ibt restore "$B.clean"                           # erases the device; Find My must be off
 ```
 

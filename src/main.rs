@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -66,12 +66,8 @@ enum Cmd {
         udid: Option<String>,
         /// If encryption is off, turn it on with the password from IBT_PASSWORD,
         /// IBT_PASSWORD_FILE, or a prompt (asked twice).
-        #[arg(long, conflicts_with = "generate_password")]
-        set_password: bool,
-        /// If encryption is off, turn it on with a random password saved to
-        /// IBT_PASSWORD_FILE (must not exist yet; put it on an encrypted volume).
         #[arg(long)]
-        generate_password: bool,
+        set_password: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -118,10 +114,9 @@ fn main() -> Result<()> {
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
         Cmd::Devices { query } => return rt()?.block_on(device::devices(*query)),
-        Cmd::Backup { root, udid, set_password, generate_password } => {
-            let generate = *generate_password;
-            let new_pw: Option<Box<dyn FnOnce() -> Result<String>>> = match set_password | generate {
-                true => Some(Box::new(move || new_password(generate))),
+        Cmd::Backup { root, udid, set_password } => {
+            let new_pw: Option<Box<dyn FnOnce() -> Result<String>>> = match set_password {
+                true => Some(Box::new(new_password)),
                 false => None,
             };
             let dir = rt()?.block_on(device::backup(udid.as_deref(), root, new_pw))?;
@@ -303,24 +298,8 @@ fn stored_password() -> Option<Result<String>> {
     Some(fs::read_to_string(f).map(|s| s.trim_end_matches('\n').to_string()).map_err(Into::into))
 }
 
-/// Password for turning encryption on. Generated ones go to IBT_PASSWORD_FILE first,
-/// so the password exists on disk before the device starts using it.
-fn new_password(generate: bool) -> Result<String> {
-    if generate {
-        let path = std::env::var("IBT_PASSWORD_FILE").context("--generate-password needs IBT_PASSWORD_FILE")?;
-        let mut raw = [0u8; 24];
-        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut raw)?;
-        let pw: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true) // never overwrite a password that may protect older backups
-            .mode(0o600)
-            .open(&path)
-            .with_context(|| format!("create {path}"))?;
-        f.write_all(pw.as_bytes())?;
-        println!("saved new backup password to {path}");
-        return Ok(pw);
-    }
+/// Password for turning encryption on.
+fn new_password() -> Result<String> {
     if let Some(p) = stored_password() {
         return p;
     }

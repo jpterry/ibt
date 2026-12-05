@@ -60,7 +60,7 @@ pub async fn backup(
     } else {
         // Unencrypted backups drop Keychain, Health and Wi-Fi passwords, and repack needs keys.
         let get = new_password
-            .context("backup encryption is off; pass --set-password or --generate-password")?;
+            .context("backup encryption is off; pass --set-password")?;
         let pw = get()?;
         mb.change_password_from_path(root, None, Some(&pw), &delegate).await?;
         println!("encryption turned on; keep this password, it protects every future backup");
