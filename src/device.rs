@@ -28,11 +28,16 @@ pub async fn devices(query: bool) -> Result<()> {
     }
     let speeds = link_speeds().unwrap_or_default();
     for d in devs {
+        let provider = d.to_provider(UsbmuxdAddr::default(), "ibt");
         let speed = speeds.get(&d.device_id).map_or(String::new(), |bps| format!(" {}", speed_label(*bps)));
-        println!("{} {:?}{speed}", d.udid, d.connection_type);
+        // DeviceName needs no paired session. A busy or locked device just shows "?".
+        let name = match LockdownClient::connect(&provider).await {
+            Ok(mut ld) => ld.get_value(Some("DeviceName"), None).await.ok().and_then(|v| v.into_string()),
+            Err(_) => None,
+        };
+        println!("{} {} {:?}{speed}", d.udid, name.as_deref().unwrap_or("?"), d.connection_type);
         if query {
-            let s = State::read(&d.to_provider(UsbmuxdAddr::default(), "ibt")).await?;
-            println!("  name:        {}", s.name);
+            let s = State::read(&provider).await?;
             println!("  iOS:         {}", s.version);
             println!("  encrypted:   {:?}", s.will_encrypt);
             println!("  Find My on:  {:?}", s.find_my);
