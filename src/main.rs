@@ -7,8 +7,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, Subcommand};
-use crabapple::{Authentication, Backup, backup::crypto::aes_encrypt_cbc_with_padding};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use crabapple::{
+    Authentication, Backup,
+    backup::{crypto::aes_encrypt_cbc_with_padding, models::file::BackupFileEntry},
+};
 
 mod apfs;
 mod detect;
@@ -36,11 +39,21 @@ struct Cli {
 enum Cmd {
     /// Print device info and entry counts.
     Info,
-    /// List entries. Filter matches domain or path (substring).
-    Ls { filter: Option<String> },
-    /// Decrypt everything into OUT/<domain>/<path>, plus OUT/index.tsv.
+    /// List entries as DOMAIN/PATH (pipe into `extract --list -`).
+    Ls {
+        #[command(flatten)]
+        filter: Filter,
+        /// Also show kind and size.
+        #[arg(short, long)]
+        long: bool,
+    },
+    /// Decrypt entries into OUT/<domain>/<path>, plus OUT/index.tsv. No filter = everything.
     /// Point OUT inside an encrypted disk image: output is plaintext.
-    Extract { out: PathBuf, filter: Option<String> },
+    Extract {
+        out: PathBuf,
+        #[command(flatten)]
+        filter: Filter,
+    },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.
     #[command(alias = "roundtrip")]
@@ -103,18 +116,20 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    // crabapple writes the decrypted Manifest.db to temp_dir(). Keep that plaintext
-    // off the system disk: --tmp, else inside the extract output.
-    let tmp = match (&cli.tmp, &cli.cmd) {
-        (Some(t), _) => Some(t.clone()),
-        (None, Cmd::Extract { out, .. }) => Some(out.join(".ibt-tmp")),
-        _ => None,
+    // crabapple writes the decrypted Manifest.db to temp_dir() under a fixed name, so two
+    // ibt processes (e.g. `ls | extract --list -`) would share it. Give each process its
+    // own folder, under --tmp, else inside the extract output, else the system temp dir.
+    // ponytail: a killed process (Ctrl-C) leaves its folder behind.
+    let base = match (&cli.tmp, &cli.cmd) {
+        (Some(t), _) => t.clone(),
+        (None, Cmd::Extract { out, .. }) => out.join(".ibt-tmp"),
+        _ => std::env::temp_dir(),
     };
-    if let Some(t) = tmp {
-        fs::create_dir_all(&t)?;
-        // SAFETY: single-threaded; nothing else reads the environment yet.
-        unsafe { std::env::set_var("TMPDIR", &t) };
-    }
+    let tmp = base.join(format!("ibt-{}", std::process::id()));
+    fs::create_dir_all(&tmp)?;
+    // SAFETY: single-threaded; nothing else reads the environment yet.
+    unsafe { std::env::set_var("TMPDIR", &tmp) };
+    let _cleanup = RemoveDirOnDrop(tmp);
     // Device commands don't open a backup with crabapple.
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
@@ -153,12 +168,15 @@ fn main() -> Result<()> {
             println!("entries:   {}", backup.entries()?.len());
             println!("domain types: {}", backup.query_all_domains()?.len());
         }
-        Cmd::Ls { filter } => {
-            for e in matching(&backup, filter.as_deref())? {
-                println!("{} {} {}/{}", e.file_id, e.flags, e.domain, e.relative_path);
+        Cmd::Ls { filter, long } => {
+            for e in filter.apply(backup.entries()?)? {
+                match long {
+                    true => println!("{:4} {:>12} {}/{}", kind(e.flags), e.metadata.size, e.domain, e.relative_path),
+                    false => println!("{}/{}", e.domain, e.relative_path),
+                }
             }
         }
-        Cmd::Extract { out, filter } => extract(&backup, &out, filter.as_deref())?,
+        Cmd::Extract { out, filter } => extract(&backup, &out, filter.apply(backup.entries()?)?)?,
         Cmd::Scan { patterns, domain, max_size } => scan::scan(&backup, &patterns, domain.as_deref(), max_size)?,
         Cmd::Detect { rules } => {
             let plan = detect::detect(&backup, &rules)?;
@@ -202,6 +220,16 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Deletes the per-process temp folder, plaintext Manifest.db copies included, on every
+/// return path.
+struct RemoveDirOnDrop(PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Outcome of writing one file entry.
 enum Written {
     Exact,
@@ -211,8 +239,7 @@ enum Written {
     NotLocal,
 }
 
-fn extract(backup: &Backup, out: &Path, filter: Option<&str>) -> Result<()> {
-    let entries = matching(backup, filter)?;
+fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result<()> {
     let mut index = io::BufWriter::new(fs::File::create(out.join("index.tsv"))?);
     writeln!(index, "status\tkind\tsize\tactual\tmtime\tmode\tfile_id\tdomain\tpath")?;
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
@@ -220,11 +247,7 @@ fn extract(backup: &Backup, out: &Path, filter: Option<&str>) -> Result<()> {
     for (i, e) in entries.iter().enumerate() {
         let m = &e.metadata;
         let dest = out.join(&e.domain).join(&e.relative_path);
-        let kind = match e.flags {
-            FLAG_FILE => "file",
-            FLAG_DIR => "dir",
-            _ => "link", // crabapple doesn't expose link targets; recorded in index only
-        };
+        let kind = kind(e.flags);
         let result = match e.flags {
             FLAG_FILE => write_file(backup, e, &dest),
             FLAG_DIR => fs::create_dir_all(&dest).map(|_| Written::Exact).map_err(Into::into),
@@ -253,11 +276,7 @@ fn extract(backup: &Backup, out: &Path, filter: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn write_file(
-    backup: &Backup,
-    e: &crabapple::backup::models::file::BackupFileEntry,
-    dest: &Path,
-) -> Result<Written> {
+fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Written> {
     // An empty blob can't hold even one padded AES block. iOS records evicted
     // iCloud files this way, with Size 0 in the manifest too.
     if fs::metadata(backup.backup_path.join(e.source()))?.len() == 0 {
@@ -307,16 +326,104 @@ fn stored_password() -> Option<Result<String>> {
     Some(fs::read_to_string(f).map(|s| s.trim_end_matches('\n').to_string()).map_err(Into::into))
 }
 
-fn matching(
-    backup: &Backup,
-    filter: Option<&str>,
-) -> Result<Vec<crabapple::backup::models::file::BackupFileEntry>> {
-    let all = backup.entries()?;
-    Ok(match filter {
-        None => all,
-        Some(f) => all
+fn kind(flags: u32) -> &'static str {
+    match flags {
+        FLAG_FILE => "file",
+        FLAG_DIR => "dir",
+        _ => "link", // crabapple doesn't expose link targets
+    }
+}
+
+/// Entry selection shared by `ls` and `extract`. All given options must match.
+#[derive(Args)]
+struct Filter {
+    /// Match DOMAIN/PATH. With * or ? it is a glob over the whole name (* crosses /);
+    /// otherwise a substring. Several patterns: any may match.
+    patterns: Vec<String>,
+    /// Domain name, exact or glob (e.g. 'AppDomain-*').
+    #[arg(long)]
+    domain: Option<String>,
+    #[arg(long, value_enum)]
+    kind: Option<Kind>,
+    /// File of exact DOMAIN/PATH names, one per line ("-" = stdin), e.g. saved `ls` output.
+    #[arg(long)]
+    list: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Kind {
+    File,
+    Dir,
+    Link,
+}
+
+impl Filter {
+    fn apply(&self, all: Vec<BackupFileEntry>) -> Result<Vec<BackupFileEntry>> {
+        let list: Option<std::collections::HashSet<String>> = match &self.list {
+            None => None,
+            Some(p) => {
+                let text = match p.to_str() {
+                    Some("-") => io::read_to_string(io::stdin())?,
+                    _ => fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
+                };
+                Some(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+            }
+        };
+        let pat = |p: &str, s: &str| if p.contains(['*', '?']) { glob(p, s) } else { s.contains(p) };
+        Ok(all
             .into_iter()
-            .filter(|e| e.domain.contains(f) || e.relative_path.contains(f))
-            .collect(),
-    })
+            .filter(|e| {
+                let name = format!("{}/{}", e.domain, e.relative_path);
+                let by_name = match (&list, self.patterns.is_empty()) {
+                    (None, true) => true,
+                    (l, _) => {
+                        l.as_ref().is_some_and(|l| l.contains(&name)) || self.patterns.iter().any(|p| pat(p, &name))
+                    }
+                };
+                by_name
+                    && self.domain.as_deref().is_none_or(|d| if d.contains(['*', '?']) { glob(d, &e.domain) } else { d == e.domain })
+                    && self.kind.is_none_or(|k| {
+                        kind(e.flags) == match k { Kind::File => "file", Kind::Dir => "dir", Kind::Link => "link" }
+                    })
+            })
+            .collect())
+    }
+}
+
+/// `*` matches any run of characters (including '/'), `?` one character.
+/// ponytail: no [classes] or {alternatives}; add a glob crate if those are ever needed.
+fn glob(pat: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (pat.chars().collect(), s.chars().collect());
+    let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = si;
+            pi += 1;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn glob() {
+        use super::glob as g;
+        assert!(g("*.plist", "HomeDomain/Library/Preferences/a.plist"));
+        assert!(g("HomeDomain/*/SMS/sms.db", "HomeDomain/Library/SMS/sms.db"));
+        assert!(g("AppDomain-*", "AppDomain-com.x"));
+        assert!(g("a?c", "abc") && !g("a?c", "ac"));
+        assert!(!g("*.plist", "a.plist.bak"));
+        assert!(g("*", "") && g("**", "x/y"));
+    }
 }

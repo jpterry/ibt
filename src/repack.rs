@@ -49,11 +49,9 @@ impl KeyEdit {
 pub fn repack(backup: &Backup, out: &Path, plan: &Plan) -> Result<()> {
     crate::apfs::clone(&backup.backup_path, out)?;
 
-    // main points TMPDIR at IBT_TMPDIR when set.
+    // main gives each process its own TMPDIR and deletes it on exit, errors included.
     let db_path = std::env::temp_dir().join("repack-Manifest.db");
     fs::copy(backup.manifest_db_path(), &db_path)?;
-    // Plaintext index: delete it on every exit path, errors included.
-    let _cleanup = RemoveOnDrop(&db_path);
     let db = Connection::open(&db_path)?;
 
     for target in &plan.deletes {
@@ -78,14 +76,6 @@ pub fn repack(backup: &Backup, out: &Path, plan: &Plan) -> Result<()> {
     fs::write(out.join("Manifest.db"), aes_encrypt_cbc_with_padding(&fs::read(&db_path)?, &key.into())?)?;
     println!("wrote {}", out.display());
     Ok(())
-}
-
-struct RemoveOnDrop<'a>(&'a Path);
-
-impl Drop for RemoveOnDrop<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0);
-    }
 }
 
 /// Reopen the output with the source's key and confirm every planned change is present.

@@ -82,9 +82,26 @@ diskutil image create blank --format ASIF --encrypt --fs APFS --size 500G \
   --volumeName ibt-vault "/Volumes/External/ibt-vault.asif"
 
 diskutil image attach "/Volumes/External/ibt-vault.asif"   # mounts /Volumes/ibt-vault
-ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date> [filter]
+ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date>       # everything
 diskutil eject /Volumes/ibt-vault
 ```
+
+### List and pick files
+
+`ls` and `extract` take the same filter. With no filter, they cover every entry.
+
+```sh
+ibt -b "$B" ls '*.plist' --domain HomeDomain          # glob over DOMAIN/PATH; * crosses /
+ibt -b "$B" ls --domain 'AppDomain-*' --kind file     # domain exact or glob; kind file|dir|link
+ibt -b "$B" ls -l 'HomeDomain/Library/SMS/sms.db*'    # -l adds kind and size
+ibt -b "$B" extract OUT 'HomeDomain/Library/SMS/*'    # extract only what matches
+
+# Save a list, edit it, then extract exactly those files:
+ibt -b "$B" ls 'HomeDomain/Library/SMS/*' > list.txt
+ibt -b "$B" extract OUT --list list.txt               # or pipe: ... ls ... | ibt ... extract OUT --list -
+```
+
+A pattern with `*` or `?` is a glob over the whole `DOMAIN/PATH`. A pattern without them matches any part of the name. Several patterns and `--list` combine with "or". `--domain` and `--kind` must also match.
 
 To browse the vault without changes, attach it with `--readOnly`. Then Finder cannot add `.DS_Store` files.
 
@@ -95,7 +112,7 @@ To browse the vault without changes, attach it with `--readOnly`. Then Finder ca
 - `not-local`: an evicted iCloud file. The backup has no bytes for it.
 - `fail`: the file did not decrypt.
 
-`extract` puts its temp copy of `Manifest.db` in `OUT/.ibt-tmp/`, inside the vault.
+`extract` puts its temp copy of `Manifest.db` in `OUT/.ibt-tmp/`, inside the vault, unless `IBT_TMPDIR` is set. Each `ibt` process uses its own temp folder and deletes it when it ends. A process that you kill with Ctrl-C leaves its folder behind.
 
 Known gap: symlinks appear only in `index.tsv`, because crabapple does not expose their targets.
 
@@ -103,7 +120,7 @@ Known gap: symlinks appear only in `index.tsv`, because crabapple does not expos
 
 ```sh
 ibt -b "$B" info                                 # device, iOS version, entry and domain counts
-ibt -b "$B" ls [filter]                          # list entries
+ibt -b "$B" ls [PATTERN...] [--domain D] [--kind K] [-l]   # list entries (see "List and pick files")
 ibt -b "$B" scan mybloxx myxxdev                 # search file contents; plists show key paths
 
 # Device commands (no -b). Pure Rust over the macOS usbmuxd service; no Finder or libimobiledevice.
