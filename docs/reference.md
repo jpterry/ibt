@@ -202,7 +202,7 @@ ibt -b "$B" verify
 `verify` checks that the backup is complete. A backup stores each file as `xx/<fileID>`. Folders and symlinks exist only as rows in `Manifest.db`. `verify` compares the two:
 
 - `missing`: a file that the manifest lists, but that is not on disk. `verify` fails. Do not restore this backup.
-- `extra`: a file on disk that the manifest does not list, for example a `.DS_Store` from Finder. `verify` warns. A restore ignores these files.
+- `extra`: a file on disk that the manifest does not list, for example a `.DS_Store` from Finder. `verify` warns. Remove them before a restore.
 
 Then it runs the `check-repack` test. It reads no file contents, so it takes seconds.
 
