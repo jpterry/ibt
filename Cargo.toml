@@ -16,6 +16,11 @@ memchr = "2.8.3"
 plist = "1.10"
 rpassword = "7.5.5"
 rusqlite = { version = "0.41", features = ["bundled"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+# The same versions crabapple uses, to build test backups the way iOS does.
+pbkdf2 = "0.13"
+sha1 = "0.11"

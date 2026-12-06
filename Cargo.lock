@@ -697,10 +697,12 @@ dependencies = [
  "idevice",
  "libc",
  "memchr",
+ "pbkdf2",
  "plist",
  "rpassword",
  "rusqlite",
- "sha2 0.10.9",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "tokio",
  "tracing-subscriber",
 ]

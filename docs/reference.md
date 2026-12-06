@@ -244,6 +244,10 @@ ibt -b "$B" info                                 # device, iOS version, entry co
 
 `RUST_LOG=idevice::services=debug ibt ...` prints the device protocol messages. `ibt` always caps the top-level `idevice` log at `info`, because at `debug` it prints whole requests, and a restore request contains the backup password.
 
+## Tests
+
+`cargo test` runs the unit tests and `tests/e2e.rs`. The end-to-end tests build a small fake encrypted backup the way iOS does: keybag, encrypted Manifest.db and encrypted files. Then they run the `ibt` binary on it: `info`, `ls`, `verify`, `extract`, `audit` and `repack`. They check the output files, not only the exit codes. The fake backup has no real data. Tests for backup and restore on a real device are not automated yet.
+
 ## Known gaps
 
 - Symlinks appear only in `index.tsv`. crabapple does not expose their targets.
