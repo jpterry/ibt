@@ -192,6 +192,8 @@ ibt -b "$B" audit                                # findings
 ibt -b "$B" audit --all                          # everything: every network service, app, domain and disabled service
 ```
 
+`-b` can also name an `extract` output folder. Then `audit` reads the decrypted files and needs no password. It skips the orphan check there, because an export has no `Manifest.plist`.
+
 | Area | What it reports | warn when |
 |---|---|---|
 | `proxy` | Proxies and PAC files in network settings | a proxy is on |

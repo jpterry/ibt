@@ -168,6 +168,8 @@ fn main() -> Result<()> {
             let b = Backup::open(&dir, &Authentication::Password(password()?)).context("open new backup")?;
             return check_repack(&b, &dir);
         }
+        // An `extract` output folder: audit the decrypted files, no password needed.
+        Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => return audit::audit_export(&cli.backup, *all),
         Cmd::Restore { dir, udid } => {
             let pw = password()?;
             return rt()?.block_on(device::restore(udid.as_deref(), dir, pw));

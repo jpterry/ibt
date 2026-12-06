@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
-use crabapple::{Backup, backup::models::file::BackupFileEntry};
+use crabapple::Backup;
 use plist::Value;
 
 use crate::FLAG_FILE;
@@ -66,9 +66,19 @@ const JAILBREAK_PATHS: [&str; 4] = ["MobileSubstrate", "/var/jb", "TweakInject",
 /// launchd services a jailbreak or "OTA blocker" disables to stop iOS updates.
 const UPDATE_SERVICES: [&str; 4] = ["softwareupdate", "OTATaskingAgent", "mobileassetd", "SoftwareUpdate"];
 
+/// One backup entry, from a backup's manifest or an export's index.tsv.
+struct Entry {
+    domain: String,
+    path: String,
+    file: bool,
+    size: u64,
+}
+
+/// Returns the bytes of a DOMAIN/PATH, decrypted.
+type Reader<'a> = Box<dyn Fn(&str) -> Option<Vec<u8>> + 'a>;
+
 struct Audit<'a> {
-    backup: &'a Backup,
-    by_name: HashMap<String, &'a BackupFileEntry>,
+    read: Reader<'a>,
     count: [usize; 2],
 }
 
@@ -82,34 +92,67 @@ impl Audit<'_> {
         println!("info  {area:<10} {target}\n      {}", detail.as_ref());
     }
     fn read(&self, name: &str) -> Option<Vec<u8>> {
-        self.by_name.get(name).and_then(|e| self.backup.decrypt_entry(e).ok())
+        (self.read)(name)
     }
     fn plist(&self, name: &str) -> Option<Value> {
         plist::from_bytes(&self.read(name)?).ok()
     }
 }
 
+/// Audit a backup.
 pub fn audit(backup: &Backup, dir: &Path, all: bool) -> Result<()> {
-    let entries = backup.entries()?;
-    let by_name = entries.iter().map(|e| (format!("{}/{}", e.domain, e.relative_path), e)).collect();
-    let mut a = Audit { backup, by_name, count: [0, 0] };
+    let raw = backup.entries()?;
+    let entries = raw
+        .iter()
+        .map(|e| Entry { domain: e.domain.clone(), path: e.relative_path.clone(), file: e.flags == FLAG_FILE, size: e.metadata.size })
+        .collect::<Vec<_>>();
+    let by_name: HashMap<String, _> = raw.iter().map(|e| (format!("{}/{}", e.domain, e.relative_path), e)).collect();
+    let read = move |name: &str| by_name.get(name).and_then(|e| backup.decrypt_entry(e).ok());
+    run(Audit { read: Box::new(read), count: [0, 0] }, &entries, Some(dir), all)
+}
 
-    network(&mut a, all);
-    managed(&mut a, &entries);
-    profiles(&mut a, &entries);
-    certificates(&mut a)?;
-    jailbreak(&mut a, &entries);
-    launchd(&mut a, all);
-    apps(&mut a, &entries, dir, all);
+/// Audit an `extract` output folder: the same files, already decrypted, listed in index.tsv.
+/// It has no Manifest.plist, so the orphan app check is skipped.
+pub fn audit_export(dir: &Path, all: bool) -> Result<()> {
+    let index = std::fs::read_to_string(dir.join("index.tsv"))?;
+    let entries = index
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            // status kind size actual mtime mode file_id domain path
+            let f: Vec<&str> = l.splitn(9, '\t').collect();
+            (f.len() == 9).then(|| Entry {
+                domain: f[7].into(),
+                path: f[8].into(),
+                file: f[1] == "file",
+                size: f[2].parse().unwrap_or(0),
+            })
+        })
+        .collect::<Vec<_>>();
+    let read = |name: &str| std::fs::read(dir.join(name)).ok();
+    run(Audit { read: Box::new(read), count: [0, 0] }, &entries, None, all)
+}
+
+fn run(mut a: Audit, entries: &[Entry], dir: Option<&Path>, all: bool) -> Result<()> {
+    let a = &mut a;
+    network(a, entries, all);
+    managed(a, entries);
+    profiles(a, entries);
+    certificates(a)?;
+    jailbreak(a, entries);
+    launchd(a, all);
+    if let Some(dir) = dir {
+        apps(a, entries, dir, all);
+    }
     if all {
-        inventory(&mut a, &entries);
+        inventory(a, entries);
     }
     println!("\n{} warnings, {} notes{}", a.count[0], a.count[1], if all { "" } else { ". --all lists everything." });
     Ok(())
 }
 
 /// Proxies, VPN services, NetworkExtension configs (VPN, DNS, content filter, relay).
-fn network(a: &mut Audit, all: bool) {
+fn network(a: &mut Audit, entries: &[Entry], all: bool) {
     if let Some(Value::Dictionary(p)) = a.plist(SYSCONFIG) {
         let services = p.get("NetworkServices").and_then(Value::as_dictionary).cloned().unwrap_or_default();
         for (id, s) in &services {
@@ -140,7 +183,7 @@ fn network(a: &mut Audit, all: bool) {
         }
     }
     // A settings file per device model this backup was migrated through.
-    for name in a.by_name.keys().cloned().collect::<Vec<_>>() {
+    for name in entries.iter().map(|e| format!("{}/{}", e.domain, e.path)) {
         if let Some(model) = name
             .strip_prefix("SystemPreferencesDomain/SystemConfiguration/preferences-")
             .and_then(|m| m.strip_suffix(".plist"))
@@ -185,9 +228,9 @@ fn network(a: &mut Audit, all: bool) {
 }
 
 /// Managed Preferences come from profiles or Screen Time and survive restores.
-fn managed(a: &mut Audit, entries: &[BackupFileEntry]) {
-    for e in entries.iter().filter(|e| e.domain == "ManagedPreferencesDomain" && e.flags == FLAG_FILE) {
-        let name = format!("{}/{}", e.domain, e.relative_path);
+fn managed(a: &mut Audit, entries: &[Entry]) {
+    for e in entries.iter().filter(|e| e.domain == "ManagedPreferencesDomain" && e.file) {
+        let name = format!("{}/{}", e.domain, e.path);
         let Some(Value::Dictionary(d)) = a.plist(&name) else {
             a.info("managed", &name, "managed settings (not a readable plist)");
             continue;
@@ -215,9 +258,9 @@ fn managed(a: &mut Audit, entries: &[BackupFileEntry]) {
 }
 
 /// Installed configuration profiles, and the supervision flag.
-fn profiles(a: &mut Audit, entries: &[BackupFileEntry]) {
-    for e in entries.iter().filter(|e| e.flags == FLAG_FILE) {
-        let name = format!("{}/{}", e.domain, e.relative_path);
+fn profiles(a: &mut Audit, entries: &[Entry]) {
+    for e in entries.iter().filter(|e| e.file) {
+        let name = format!("{}/{}", e.domain, e.path);
         let Some(file) = name.strip_prefix(PROFILES) else { continue };
         if file == "CloudConfigurationDetails.plist" {
             let Some(Value::Dictionary(d)) = a.plist(&name) else { continue };
@@ -286,19 +329,19 @@ fn certificates(a: &mut Audit) -> Result<()> {
     Ok(())
 }
 
-fn jailbreak(a: &mut Audit, entries: &[BackupFileEntry]) {
+fn jailbreak(a: &mut Audit, entries: &[Entry]) {
     let mut seen = HashSet::new();
     for e in entries {
         let id = e.domain.split_once('-').map_or("", |(_, id)| id).to_ascii_lowercase();
-        let file = e.relative_path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
-        let pref = e.relative_path.starts_with("Library/Preferences/");
+        let file = e.path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+        let pref = e.path.starts_with("Library/Preferences/");
         let in_domain = JAILBREAK.iter().find(|p| id.starts_with(*p));
         let in_file = JAILBREAK.iter().find(|p| pref && file.starts_with(*p));
-        let in_path = JAILBREAK_PATHS.iter().find(|p| e.relative_path.contains(*p));
+        let in_path = JAILBREAK_PATHS.iter().find(|p| e.path.contains(*p));
         // Report a whole app domain once, not every file in it.
         let (target, why) = match (in_domain, in_file.or(in_path)) {
             (Some(p), _) => (e.domain.clone(), p),
-            (None, Some(p)) => (format!("{}/{}", e.domain, e.relative_path), p),
+            (None, Some(p)) => (format!("{}/{}", e.domain, e.path), p),
             (None, None) => continue,
         };
         if seen.insert(target.clone()) {
@@ -324,7 +367,7 @@ fn launchd(a: &mut Audit, all: bool) {
 
 /// App data for apps that the backup's app list (Manifest.plist) does not have. iOS can't
 /// download those apps again, so their data just takes space.
-fn apps(a: &mut Audit, entries: &[BackupFileEntry], dir: &Path, all: bool) {
+fn apps(a: &mut Audit, entries: &[Entry], dir: &Path, all: bool) {
     let installed: HashSet<String> = plist::from_file::<_, Value>(dir.join("Manifest.plist"))
         .ok()
         .and_then(|v| Some(v.as_dictionary()?.get("Applications")?.as_dictionary()?.keys().cloned().collect()))
@@ -334,7 +377,7 @@ fn apps(a: &mut Audit, entries: &[BackupFileEntry], dir: &Path, all: bool) {
     }
     let mut size: BTreeMap<&str, u64> = BTreeMap::new();
     for e in entries.iter().filter(|e| e.domain.starts_with("AppDomain-")) {
-        *size.entry(&e.domain).or_default() += e.metadata.size;
+        *size.entry(&e.domain).or_default() += e.size;
     }
     for (domain, bytes) in size {
         let id = &domain["AppDomain-".len()..];
@@ -347,12 +390,12 @@ fn apps(a: &mut Audit, entries: &[BackupFileEntry], dir: &Path, all: bool) {
 }
 
 /// --all: every domain with its file count and size.
-fn inventory(a: &mut Audit, entries: &[BackupFileEntry]) {
+fn inventory(a: &mut Audit, entries: &[Entry]) {
     let mut doms: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for e in entries.iter().filter(|e| e.flags == FLAG_FILE) {
+    for e in entries.iter().filter(|e| e.file) {
         let d = doms.entry(&e.domain).or_default();
         d.0 += 1;
-        d.1 += e.metadata.size;
+        d.1 += e.size;
     }
     for (d, (n, bytes)) in doms {
         a.info("domain", d, format!("{n} files, {}", mb(bytes)));
