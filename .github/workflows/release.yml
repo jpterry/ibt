@@ -84,15 +84,27 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: v${{ needs.build.outputs.version }}
     steps:
+      # The notes need the history and the tags.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           name: dist
       - name: Release
         run: |
-          # Notes list the commits since the previous release (all, for the first one).
+          # Notes list the commits since the previous release (all, for the first one),
+          # newest first. --generate-notes lists merged PRs only, and we push to main.
+          # A hand-pushed tag has no release yet, so prev is still the one before it.
           prev=$(gh release list --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName')
+          {
+            git log --format='- %s (%h)' "${prev:+$prev..}$GITHUB_SHA"
+            if [ -n "$prev" ]; then
+              echo
+              echo "**Full Changelog**: $GITHUB_SERVER_URL/$GH_REPO/compare/$prev...$TAG"
+            fi
+          } > notes.md
           # For a push to main, this also makes the tag. A tag made with GITHUB_TOKEN
           # starts no new workflow run, so nothing builds twice.
           gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
-            --target "$GITHUB_SHA" --title "$TAG" --generate-notes \
-            ${prev:+--notes-start-tag "$prev"}
+            --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
