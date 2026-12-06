@@ -1,0 +1,7 @@
+[advisories]
+ignore = [
+    # rsa 0.9 (Marvin attack): a timing leak in RSA decryption that an attacker must measure
+    # over many tries. idevice uses rsa only to make and sign the pairing certificate on this
+    # Mac, never to decrypt data from others. No fix until idevice moves to rsa 0.10.
+    "RUSTSEC-2023-0071",
+]
