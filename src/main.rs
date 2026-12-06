@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::Digest;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use crabapple::{
     Authentication, Backup,
@@ -462,7 +463,8 @@ fn check_repack(backup: &Backup, dir: &Path) -> Result<()> {
     let ours = aes_encrypt_cbc_with_padding(&fs::read(backup.manifest_db_path())?, &key)?;
     let orig = fs::read(dir.join("Manifest.db"))?;
     ensure!(ours == orig, "re-encrypted Manifest.db differs from the original");
-    println!("OK: ibt can rewrite this backup (re-encrypted Manifest.db is byte-identical, {} bytes)", orig.len());
+    let sha: String = sha2::Sha256::digest(&orig).iter().map(|b| format!("{b:02x}")).collect();
+    println!("OK: ibt can rewrite this backup (re-encrypted Manifest.db is byte-identical, SHA-256 {sha})");
     Ok(())
 }
 
