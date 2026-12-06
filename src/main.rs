@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, IsTerminal, Write},
-    os::unix::fs::PermissionsExt,
+    os::{darwin::fs::FileTimesExt, unix::fs::PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -295,6 +295,7 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
     let mut index = io::BufWriter::new(fs::File::create(out.join("index.tsv"))?);
     writeln!(index, "status\tkind\tsize\tactual\tmtime\tmode\tfile_id\tdomain\tpath")?;
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    let mut dirs = vec![];
 
     for (i, e) in entries.iter().enumerate() {
         let m = &e.metadata;
@@ -302,7 +303,10 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
         let kind = kind(e.flags);
         let result = match e.flags {
             FLAG_FILE => write_file(backup, e, &dest),
-            FLAG_DIR => fs::create_dir_all(&dest).map(|_| Written::Exact).map_err(Into::into),
+            FLAG_DIR => {
+                dirs.push((dest.clone(), times(m)));
+                fs::create_dir_all(&dest).map(|_| Written::Exact).map_err(Into::into)
+            }
             _ => Ok(Written::Exact),
         };
         let (status, actual) = match &result {
@@ -327,6 +331,12 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
         )?;
         if i % 1000 == 0 {
             eprintln!("{i}/{}", entries.len());
+        }
+    }
+    // Folder dates last: writing a file into a folder changes the folder's modified date.
+    for (dir, t) in &dirs {
+        if let Err(err) = fs::File::open(dir).and_then(|f| f.set_times(*t)) {
+            eprintln!("dates of {}: {err}", dir.display());
         }
     }
     println!("done -> {}: {counts:?}", out.display());
@@ -356,6 +366,13 @@ pub fn tsv_unescape(s: &str) -> String {
     out
 }
 
+/// Modified and created dates from the manifest. A created date of 0 means iOS did not record one.
+fn times(m: &crabapple::backup::models::file::MBFile) -> fs::FileTimes {
+    let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+    let t = fs::FileTimes::new().set_modified(at(m.last_modified));
+    if m.birth > 0 { t.set_created(at(m.birth)) } else { t }
+}
+
 fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Written> {
     // An empty blob can't hold even one padded AES block. iOS records evicted
     // iCloud files this way, with Size 0 in the manifest too.
@@ -366,7 +383,7 @@ fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Writt
     let mut src = backup.decrypt_entry_stream(e)?;
     let mut f = fs::File::create(dest)?;
     let n = io::copy(&mut src, &mut f)?;
-    f.set_modified(UNIX_EPOCH + Duration::from_secs(e.metadata.last_modified))?;
+    f.set_times(times(&e.metadata))?;
     // Owner-only bits: phone uid/gid are meaningless here, and we must keep read access.
     let mode = (e.metadata.mode as u32 & 0o700) | 0o600;
     f.set_permissions(fs::Permissions::from_mode(mode))?;
