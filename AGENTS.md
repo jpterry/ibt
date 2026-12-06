@@ -1,0 +1,48 @@
+# AGENTS.md
+
+`ibt`: Rust CLI (macOS only) for encrypted iOS backups. Decrypt, export, audit, clean and repack. Back up and restore over USB in pure Rust. GPL-3.0-or-later. Public repo `jpterry/ibt`.
+
+## Hard rules
+
+- No real backup data, UDIDs, device or drive names, or passwords in the repo, commits, issues or logs. `.gitignore` blocks the common files. Check new files anyway.
+- Never write to a source backup. `repack` writes an APFS clone (`src/apfs.rs`) to a new folder.
+- Never log the backup password. `main` caps the `idevice` log at info because debug dumps the restore request.
+- No external executables for device work. Use the `idevice` crate.
+- Decrypted output is plaintext. Keep it in the encrypted vault image or `IBT_TMPDIR`, never in the repo.
+- Commit when the work is done. Push only when the user says "push". Every push to `main` makes a patch release.
+- Don't touch a device while the user runs a restore.
+
+## Map
+
+- `src/main.rs`: CLI (clap), per-process `TMPDIR`, `extract`, `verify`, `check_repack`.
+- `src/repack.rs`: delete entries and edit plists, re-encrypt Manifest.db, reopen and verify.
+- `src/detect/`: rules that add fixes to a repack `Plan`. One module per rule.
+- `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
+- `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
+- `src/scan.rs`: content search.
+- `tests/e2e.rs`: builds a fake encrypted backup, then runs the binary from decrypt to repack.
+- Docs: `README.md` (short), `docs/reference.md` (every command), `docs/clean-restore.md`, `docs/export.md`.
+
+## Format facts
+
+- Backup: `xx/<fileID>` blobs, `fileID = sha1("<domain>-<path>")`. Folders and symlinks are Manifest.db rows only. Top level: Manifest.db, Manifest.plist, Info.plist, Status.plist.
+- Crypto (crabapple 0.4.8): password → PBKDF2-SHA256(DPSL, DPIC) → PBKDF2-SHA1(SALT, ITER) → unwraps the class keys in the keybag. Per-file key is AES-KW wrapped in MBFile `EncryptionKey` (class u32 LE + 40 bytes). AES-256-CBC with zero IV, so output is deterministic: `check_repack` relies on that.
+- MBFile is an NSKeyedArchiver plist. After a plist edit, its `Size` must match the new bytes.
+- Empty blob plus Size 0 means an iCloud file that is not on the device.
+- crabapple writes the decrypted Manifest.db to `temp_dir()/crabapple-Manifest.db`. `main` gives each process its own TMPDIR. Two `Backup`s in one process collide.
+- Keychain item header: u32 version, u32 class. Classes 9-12 are this-device-only (tied to the UID, which survives an erase). Class 12 and Secure Enclave keys are never backed up.
+- Restore error 208 at class 1 files means the device has a passcode. That is why restore erases first.
+
+## Work
+
+- Build and test: `cargo test`. `IBT_REAL_BACKUP=… cargo test generator_matches_real_backup -- --nocapture` compares the fake backup with a real one.
+- Format: `cargo fmt -- --config max_width=120,use_small_heuristics=Max`. Plain `cargo fmt` rewrites everything.
+- Password: `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else a prompt.
+- Style: minimal code (reuse, std, existing deps first). Comments say why. Docs and user replies use plain, short STE-style sentences.
+- Release: `.github/workflows/release.yml`. MAJOR.MINOR come from Cargo.toml. The patch number is the highest tag + 1.
+
+## Open threads
+
+- Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
+- Ideas, not requested: a `pack` command that builds a backup from an export, symlink targets in `extract`, an audit of `mis.db` provisioning profiles, keychain owner names for classes 6-8.
+- SMS and other app databases: a separate future project. See `imessage-exporter` (macOS mode plus `-r`) on `extract` output.
