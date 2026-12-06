@@ -405,3 +405,130 @@ fn repack_edit_and_refusals() {
     assert!(!ibt(&b, &["repack", bad.to_str().unwrap(), "--delete", "NoSuchDomain/x"]).status.success());
     assert!(!bad.exists(), "a failed repack must remove its output");
 }
+
+/// Structure facts of an extracted backup, by category. Names and types only, never values,
+/// so the test output holds no private data.
+fn shape(ex: &Path) -> std::collections::BTreeMap<&'static str, std::collections::BTreeSet<String>> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let kind = |v: &Value| format!("{v:?}").split('(').next().unwrap().to_string();
+    let keys = |v: &Value| -> BTreeSet<String> {
+        v.as_dictionary().map(|d| d.iter().map(|(k, v)| format!("{k}: {}", kind(v))).collect()).unwrap_or_default()
+    };
+    let mut s: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+
+    let m: Value = plist::from_file(ex.join("Manifest.plist")).unwrap();
+    let md = m.as_dictionary().unwrap();
+    s.insert("Manifest.plist keys", keys(&m));
+    s.insert("Lockdown keys", keys(&md["Lockdown"]));
+    let mk = md["ManifestKey"].as_data().unwrap();
+    s.insert("ManifestKey", [format!("class {}, {} bytes", u32::from_le_bytes(mk[..4].try_into().unwrap()), mk.len())].into());
+
+    // Keybag: header tags, then for each class record its tags and WRAP value.
+    let bag = md["BackupKeyBag"].as_data().unwrap();
+    let (mut i, mut class_seen, mut rec) = (0, false, vec![]);
+    let (mut head, mut classes) = (BTreeSet::new(), BTreeSet::new());
+    while i + 8 <= bag.len() {
+        let tag = String::from_utf8_lossy(&bag[i..i + 4]).into_owned();
+        let len = u32::from_be_bytes(bag[i + 4..i + 8].try_into().unwrap()) as usize;
+        let val = &bag[i + 8..i + 8 + len];
+        i += 8 + len;
+        // The first UUID belongs to the bag. Each later UUID starts a class record.
+        if tag == "UUID" && head.iter().any(|h: &String| h.starts_with("UUID")) {
+            class_seen = true;
+        }
+        if !class_seen {
+            head.insert(format!("{tag} ({len} bytes)"));
+            continue;
+        }
+        rec.push(match tag.as_str() {
+            "CLAS" | "WRAP" | "KTYP" => format!("{tag}={}", u32::from_be_bytes(val.try_into().unwrap())),
+            _ => format!("{tag} ({len} bytes)"),
+        });
+        if tag == "WPKY" || tag == "PBKY" {
+            // Only the classes the fake backup has: 1-4.
+            if rec.iter().any(|r| ["CLAS=1", "CLAS=2", "CLAS=3", "CLAS=4"].contains(&r.as_str())) {
+                classes.insert(rec.join(" "));
+            }
+            rec.clear();
+        }
+    }
+    s.insert("keybag header", head);
+    s.insert("keybag classes 1-4", classes);
+
+    let db = rusqlite::Connection::open(ex.join("Manifest.db")).unwrap();
+    let cols = |t: &str| -> BTreeSet<String> {
+        let mut q = db.prepare(&format!("PRAGMA table_info({t})")).unwrap();
+        q.query_map([], |r| Ok(format!("{t}.{} {}", r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    s.insert("Manifest.db columns", cols("Files").union(&cols("Properties")).cloned().collect());
+
+    // MBFile records: the keys of the root object, for one file and one folder.
+    for (flags, name) in [(1, "MBFile keys (file)"), (2, "MBFile keys (folder)")] {
+        let blob: Vec<u8> = db.query_row("SELECT file FROM Files WHERE flags = ?1 LIMIT 1", [flags], |r| r.get(0)).unwrap();
+        let v: Value = plist::from_bytes(&blob).unwrap();
+        let mut k = keys(&v);
+        let objs = v.as_dictionary().unwrap()["$objects"].as_array().unwrap();
+        k.extend(keys(&objs[1]).into_iter().map(|x| format!("root.{x}")));
+        if let Some(Value::Uid(u)) = objs[1].as_dictionary().unwrap().get("EncryptionKey") {
+            let data = objs[u.get() as usize].as_dictionary().unwrap()["NS.data"].as_data().unwrap();
+            k.insert(format!("EncryptionKey.NS.data ({} bytes)", data.len()));
+        }
+        s.insert(name, k);
+    }
+
+    // Keychain: table names, item keys, and header version numbers.
+    let kc: Value = plist::from_file(ex.join("files").join(KEYCHAIN)).unwrap();
+    let mut items = BTreeSet::new();
+    for (t, arr) in kc.as_dictionary().unwrap() {
+        items.insert(format!("table {t}"));
+        for it in arr.as_array().into_iter().flatten() {
+            let d = it.as_dictionary().unwrap();
+            if let Some(v) = d.get("v_Data").and_then(Value::as_data) {
+                items.insert(format!("version {}", u32::from_le_bytes(v[..4].try_into().unwrap())));
+            }
+        }
+    }
+    s.insert("keychain", items);
+    s
+}
+
+/// The fake backup must look like a real one. Point IBT_REAL_BACKUP at a real backup
+/// (and set IBT_PASSWORD or IBT_PASSWORD_FILE) to run it. The decrypted Manifest.db and
+/// keychain go to IBT_TMPDIR if set, else the system temp folder, and are deleted after.
+#[test]
+fn generator_matches_real_backup() {
+    let Some(real) = std::env::var_os("IBT_REAL_BACKUP") else {
+        eprintln!("skipped: set IBT_REAL_BACKUP to compare the fake backup with a real one");
+        return;
+    };
+    let base = std::env::var_os("IBT_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let t = Tmp(base.join(format!("ibt-e2e-{}-real", std::process::id())));
+    fs::create_dir_all(&t.0).unwrap();
+    let real_ex = t.0.join("real");
+    let out = Command::new(env!("CARGO_BIN_EXE_ibt"))
+        .arg("-b")
+        .arg(&real)
+        .args(["extract", real_ex.to_str().unwrap(), KEYCHAIN])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "extract of the real backup failed: {}", String::from_utf8_lossy(&out.stderr));
+
+    let b = fixture(&t);
+    let fake_ex = t.0.join("fake");
+    ok(&b, &["extract", fake_ex.to_str().unwrap(), KEYCHAIN]);
+
+    let (real, fake) = (shape(&real_ex), shape(&fake_ex));
+    let mut bad = vec![];
+    for (cat, facts) in &fake {
+        for f in facts.difference(&real[cat]) {
+            bad.push(format!("{cat}: fake has \"{f}\", real does not"));
+        }
+        for f in real[cat].difference(facts) {
+            eprintln!("note  {cat}: real has \"{f}\", fake does not");
+        }
+    }
+    assert!(bad.is_empty(), "the fake backup differs from the real one:\n{}", bad.join("\n"));
+}

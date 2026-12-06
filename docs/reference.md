@@ -246,7 +246,15 @@ ibt -b "$B" info                                 # device, iOS version, entry co
 
 ## Tests
 
-`cargo test` runs the unit tests and `tests/e2e.rs`. The end-to-end tests build a small fake encrypted backup the way iOS does: keybag, encrypted Manifest.db and encrypted files. Then they run the `ibt` binary on it: `info`, `ls`, `verify`, `extract`, `audit` and `repack`. They check the output files, not only the exit codes. The fake backup has no real data. Tests for backup and restore on a real device are not automated yet.
+`cargo test` runs the unit tests and `tests/e2e.rs`. The end-to-end tests build a small fake encrypted backup the way iOS does: keybag, encrypted Manifest.db and encrypted files. Then they run the `ibt` binary on it: `info`, `ls`, `verify`, `extract`, `audit` and `repack`. They check the output files, not only the exit codes. The fake backup has no real data. The generated backup is not checked in: it takes less than a second to build, and the code shows what is in it.
+
+One test compares the fake backup with a real one. It checks names, sizes and types only: Manifest.plist keys, keybag tags, Manifest.db columns, MBFile keys and keychain item versions. It prints no values. It runs only when `IBT_REAL_BACKUP` is set:
+
+```
+IBT_REAL_BACKUP=~/path/to/<UDID> IBT_TMPDIR=/Volumes/ibt-vault/tmp cargo test generator_matches_real_backup -- --nocapture
+```
+
+It decrypts Manifest.db and the keychain file into `IBT_TMPDIR` and deletes them at the end. `note` lines show what the real backup has and the fake one does not. Those are not failures. Tests for backup and restore on a real device are not automated yet.
 
 ## Known gaps
 
