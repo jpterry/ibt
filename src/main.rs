@@ -442,11 +442,15 @@ fn verify(backup: &Backup, dir: &Path) -> Result<()> {
         missing.len(),
         extra.len()
     );
-    // ponytail: extra files don't stop a restore, but they mean something else wrote here.
     ensure!(missing.is_empty(), "{} files from the manifest are missing; this backup is incomplete", missing.len());
     if !extra.is_empty() {
         eprintln!("warning: {} files that the manifest does not list", extra.len());
     }
+    if !backup.manifest.manifest_data.is_encrypted {
+        println!("encrypted: no. The backup leaves out saved passwords, Wi-Fi, Health and more. repack needs encryption.");
+        return Ok(());
+    }
+    println!("encrypted: yes");
     check_repack(backup, dir)
 }
 
