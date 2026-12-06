@@ -25,7 +25,7 @@ Both paths use the same `ibt detect` and `ibt repack` step in the middle.
 
 ### Backup password
 
-`check-repack`, `detect`, `repack` and `restore` all need the backup password. `ibt` reads it from the first source that is set:
+Every command that opens a backup needs the backup password. `restore` needs it too. `ibt` reads it from the first source that is set:
 
 1. `IBT_PASSWORD`, an environment variable.
 2. `IBT_PASSWORD_FILE`, the path of a file that holds the password.
@@ -170,6 +170,7 @@ ibt doctor "$BK"                          # B0: Find My, encryption, link speed,
   ibt backup "$BK"                        # writes $BK/$UDID
   ```
   `backup` only makes encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data and more, so a restore from it loses them. If encryption is off on the device, `backup` stops. Turn encryption on in Finder first (see A2). To make an unencrypted backup anyway, add `--allow-unencrypted`.
+
   When the backup finishes, `ibt` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.
@@ -178,6 +179,7 @@ ibt doctor "$BK"                          # B0: Find My, encryption, link speed,
   ```sh
   ibt restore "$BK/$UDID.clean"          # asks for the backup password, then for the device name
   ```
-  `restore` erases the device, waits until it restarts in Setup, then sends the backup. The device reboots when it finishes. Keep it plugged in.
+  `restore` runs `verify` on the backup first. A wrong password or a missing file stops it before the erase. Then it erases the device, waits until it restarts in Setup, and sends the backup. The device reboots when it finishes. Keep it plugged in.
+
   After the reboot, sign in to **Settings → [your name] → Media & Purchases**. Until you do, iOS does not download your apps. If apps still do not download, get them from **App Store → account picture → Purchased → Not on this iPhone**. Each app gets its restored data when it installs.
 - B7 and B8. Do the same as in A7 and A8.

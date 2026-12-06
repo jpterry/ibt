@@ -2,9 +2,9 @@
 
 Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 
-- **Clean a backup.** Remove files and settings that survive every restore, such as old jailbreak proxies, then restore a clean copy.
-- **Export a backup.** Decrypt your messages, photos and app data into normal files.
-- **Back up and restore over USB.** Write backups straight to an external drive, without Finder.
+- Clean a backup: remove files and settings that survive every restore, such as old jailbreak proxies. Then restore the clean copy.
+- Export a backup: decrypt your messages, photos and app data into normal files.
+- Back up and restore over USB: write backups straight to an external drive, without Finder.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
 

@@ -103,19 +103,11 @@ ibt -b "$B" scan mybloxx myxxdev                 # plists print exact key paths 
 
 Use this to keep your data as files that you can browse and back up: messages, photos, app data and settings. For a step-by-step setup, see [export.md](export.md).
 
-The export is plaintext and holds all of your private data. Put it inside an encrypted vault. An encrypted ASIF image (Apple Sparse Image Format) works well. It is one file that grows as it fills. If a backup tool copies the vault incrementally, use a sparsebundle instead, so the tool copies only the parts that changed.
+The export is plaintext and holds all of your private data. Put it inside an encrypted disk image (the vault). [export.md](export.md) shows how to create the vault, keep temp files in it, and browse it read-only.
 
 ```sh
-# Create once. macOS asks for the image password in a dialog.
-diskutil image create blank --format ASIF --encrypt --fs APFS --size 500G \
-  --volumeName ibt-vault "/Volumes/External/ibt-vault.asif"
-
-diskutil image attach "/Volumes/External/ibt-vault.asif"   # mounts /Volumes/ibt-vault
 ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date>       # everything
-diskutil eject /Volumes/ibt-vault
 ```
-
-To browse the vault without changes, attach it with `--readOnly`. Then Finder cannot add `.DS_Store` files.
 
 ### List and pick files
 
@@ -181,9 +173,9 @@ If the backup folder already exists, the device updates it in place (an incremen
 - If a run is interrupted, `.prev` stays. The next `backup` refuses to start until you check it.
 - A failed first backup deletes its incomplete folder.
 
-`restore` asks for the backup password, then asks you to type the device name. Find My must be off. Then it does what Finder does:
+`restore` asks for the backup password. Then it runs `verify` on the backup. A wrong password or a missing file stops `restore` here, before it touches the device. Next, `restore` asks you to type the device name. Find My must be off. Then it does what Finder does:
 
-1. It erases the device. A device with a passcode cannot take a restore: iOS guards its most protected files (protection class 1, shown as `p1` by `ls -l`) with the passcode, and the restore stops with error 208 ("setting protection class (device locked?)"). An erased device has no passcode.
+1. It erases the device. A device with a passcode cannot take a restore. iOS guards its most protected files (protection class 1, shown as `p1` by `ls -l`) with the passcode. The restore then stops with error 208 ("setting protection class (device locked?)"). An erased device has no passcode.
 2. It waits until the device restarts in Setup, and pairs with it again. The erase deletes the "Trust This Computer" pairing.
 3. It sends the backup, and tells the device to remove files that are not in the backup. The device reboots when it finishes.
 
@@ -215,7 +207,7 @@ ibt -b "$B" audit                                # findings
 ibt -b "$B" audit --all                          # everything: every network service, app, domain and disabled service
 ```
 
-`-b` can also name an `extract` output folder. Then `audit` reads the decrypted files and needs no password. It skips the orphan check there, because an export has no `Manifest.plist`.
+`-b` can also name an `extract` output folder. Then `audit` reads the decrypted files and needs no password. It runs the orphan check only if the folder has `Manifest.plist`. Exports from older `ibt` versions do not have it.
 
 | Area | What it reports | warn when |
 |---|---|---|
@@ -234,11 +226,26 @@ A `warn` is not always bad. A work VPN or a profile from your employer is real. 
 
 Not covered yet: provisioning profiles of sideloaded apps (`MobileDeviceDomain/ProvisioningProfiles/mis.db`).
 
+## Search file contents
+
+`scan` decrypts each file in memory and searches it. It writes nothing to disk. The search ignores case and also finds UTF-16 text.
+
+```sh
+ibt -b "$B" scan mybloxx myxxdev                       # any pattern can match
+ibt -b "$B" scan proxy --domain Managed                # only domains that contain "Managed"
+ibt -b "$B" scan proxy --max-size 1000000              # skip files over 1 MB (default 16 MiB)
+```
+
+A match in a plist prints `DOMAIN/PATH:KEY/PATH = value [fileID]`. You can paste the part before ` = ` into `repack --edit`, unless the key path contains `<data>` (a plist inside a data value). A match in any other file prints `(binary match)`. `--domain` here matches any part of the domain name. In `ls` and `extract`, `--domain` must match the whole name or a glob.
+
 ## Other commands
 
 ```sh
 ibt -b "$B" info                                 # device, iOS version, entry count, domain types
+ibt -b "$B" check-repack                         # the repack test only (alias: roundtrip)
 ```
+
+`--tmp DIR` sets the temp folder for one command. It has the same effect as `IBT_TMPDIR`.
 
 ## Debugging
 
@@ -246,7 +253,9 @@ ibt -b "$B" info                                 # device, iOS version, entry co
 
 ## Tests
 
-`cargo test` runs the unit tests and `tests/e2e.rs`. The end-to-end tests build a small fake encrypted backup the way iOS does: keybag, encrypted Manifest.db and encrypted files. Then they run the `ibt` binary on it: `info`, `ls`, `verify`, `extract`, `audit` and `repack`. They check the output files, not only the exit codes. The fake backup has no real data. The generated backup is not checked in: it takes less than a second to build, and the code shows what is in it.
+`cargo test` runs the unit tests and `tests/e2e.rs`. The end-to-end tests build a small fake encrypted backup the way iOS does: keybag, encrypted Manifest.db and encrypted files.
+
+The tests then run the `ibt` binary on it: `info`, `ls`, `verify`, `extract`, `audit` and `repack`. They check the output files, not only the exit codes. The fake backup has no real data. The generated backup is not checked in: it takes less than a second to build, and the code shows what is in it.
 
 One test compares the fake backup with a real one. It checks names, sizes and types only: Manifest.plist keys, keybag tags, Manifest.db columns, MBFile keys and keychain item versions. It prints no values. It runs only when `IBT_REAL_BACKUP` is set:
 
