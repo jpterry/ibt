@@ -112,7 +112,6 @@ pub fn audit(backup: &Backup, dir: &Path, all: bool) -> Result<()> {
 }
 
 /// Audit an `extract` output folder: the same files, already decrypted, listed in index.tsv.
-/// It has no Manifest.plist, so the orphan app check is skipped.
 pub fn audit_export(dir: &Path, all: bool) -> Result<()> {
     let index = std::fs::read_to_string(dir.join("index.tsv"))?;
     let entries = index
@@ -123,14 +122,17 @@ pub fn audit_export(dir: &Path, all: bool) -> Result<()> {
             let f: Vec<&str> = l.splitn(9, '\t').collect();
             (f.len() == 9).then(|| Entry {
                 domain: f[7].into(),
-                path: f[8].into(),
+                path: crate::tsv_unescape(f[8]),
                 file: f[1] == "file",
                 size: f[2].parse().unwrap_or(0),
             })
         })
         .collect::<Vec<_>>();
-    let read = |name: &str| std::fs::read(dir.join(name)).ok();
-    run(Audit { read: Box::new(read), count: [0, 0] }, &entries, None, all)
+    // Older exports have the domains at the top level, without `files/`.
+    let root = if dir.join("files").is_dir() { dir.join("files") } else { dir.to_path_buf() };
+    let read = move |name: &str| std::fs::read(root.join(name)).ok();
+    let manifest = dir.join("Manifest.plist").exists().then_some(dir);
+    run(Audit { read: Box::new(read), count: [0, 0] }, &entries, manifest, all)
 }
 
 fn run(mut a: Audit, entries: &[Entry], dir: Option<&Path>, all: bool) -> Result<()> {

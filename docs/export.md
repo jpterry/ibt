@@ -77,6 +77,8 @@ grep '^fail' "$O/index.tsv"
 | `not-local` | An iCloud Drive file that was only in the cloud. The backup has no bytes for it. Download it from iCloud Drive if you want it. |
 | `fail` | The file did not decrypt. `extract` prints the reason. If it repeats, open an issue. |
 
+To audit the export for proxies, VPNs, profiles and root certificates, run `ibt -b "$O" audit`. It needs no password.
+
 ## 7. Browse without changing anything
 
 Remount the vault read-only. Then Finder cannot add `.DS_Store` files.
@@ -88,7 +90,7 @@ diskutil image attach --readOnly "/Volumes/External/ibt-vault.asif"
 
 Some places to start:
 
-| Data | Path in the export |
+| Data | Path in the export (inside `files/`) |
 |---|---|
 | Messages | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` |
 | Photos | `CameraRollDomain/Media/DCIM` |

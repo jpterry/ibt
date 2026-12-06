@@ -277,15 +277,24 @@ enum Written {
     NotLocal,
 }
 
+/// Write the decrypted files to OUT/files/<domain>/<path>, and keep everything about the
+/// export (index.tsv, the backup's own plists) beside that folder, not mixed into it.
 fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result<()> {
     fs::create_dir_all(out).with_context(|| format!("create {}", out.display()))?;
+    // Unencrypted plists that describe the backup: device, app list, backup date.
+    for f in ["Manifest.plist", "Info.plist", "Status.plist"] {
+        if backup.backup_path.join(f).exists() {
+            fs::copy(backup.backup_path.join(f), out.join(f))?;
+        }
+    }
+    let files = out.join("files");
     let mut index = io::BufWriter::new(fs::File::create(out.join("index.tsv"))?);
     writeln!(index, "status\tkind\tsize\tactual\tmtime\tmode\tfile_id\tdomain\tpath")?;
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
 
     for (i, e) in entries.iter().enumerate() {
         let m = &e.metadata;
-        let dest = out.join(&e.domain).join(&e.relative_path);
+        let dest = files.join(&e.domain).join(&e.relative_path);
         let kind = kind(e.flags);
         let result = match e.flags {
             FLAG_FILE => write_file(backup, e, &dest),
@@ -305,7 +314,12 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
         writeln!(
             index,
             "{status}\t{kind}\t{}\t{actual}\t{}\t{:o}\t{}\t{}\t{}",
-            m.size, m.last_modified, m.mode, e.file_id, e.domain, e.relative_path
+            m.size,
+            m.last_modified,
+            m.mode,
+            e.file_id,
+            e.domain,
+            tsv_escape(&e.relative_path)
         )?;
         if i % 1000 == 0 {
             eprintln!("{i}/{}", entries.len());
@@ -313,6 +327,29 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
     }
     println!("done -> {}: {counts:?}", out.display());
     Ok(())
+}
+
+/// A few iOS file names contain tabs or line breaks, which would break a TSV row.
+pub fn tsv_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n").replace('\r', "\\r")
+}
+
+pub fn tsv_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        out.push(match (c, c == '\\') {
+            (_, true) => match it.next() {
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some(o) => o,
+                None => '\\',
+            },
+            (c, false) => c,
+        });
+    }
+    out
 }
 
 fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Written> {
@@ -455,6 +492,13 @@ fn glob(pat: &str, s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tsv_round_trip() {
+        let name = "a\tb\nc\\d\re";
+        assert!(!super::tsv_escape(name).contains(['\t', '\n', '\r']));
+        assert_eq!(super::tsv_unescape(&super::tsv_escape(name)), name);
+    }
+
     #[test]
     fn glob() {
         use super::glob as g;

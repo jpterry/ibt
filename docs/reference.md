@@ -138,7 +138,16 @@ ibt -b "$B" extract OUT --list list.txt               # or pipe: ... ls ... | ib
 
 ### What extract writes
 
-`extract` writes each file to `OUT/<domain>/<path>` with its original date. It also writes `OUT/index.tsv`, which lists every entry with one of these statuses:
+`extract` keeps the data apart from the files that describe it:
+
+```
+OUT/
+  files/<domain>/<path>                      the decrypted files, with their original dates
+  index.tsv                                  every entry, with its status
+  Manifest.plist, Info.plist, Status.plist   copied from the backup: app list, device, backup date
+```
+
+In `index.tsv`, a tab, line break or backslash in a file name is written as `\t`, `\n` or `\\`. Each entry has one of these statuses:
 
 - `ok`: the file decrypted, and its size matches the manifest.
 - `size-diff`: a live SQLite file changed after iOS recorded its size. The content is fine.
