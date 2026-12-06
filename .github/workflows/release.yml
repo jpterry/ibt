@@ -1,9 +1,9 @@
 name: Release
 
-# Push to main: rolling prerelease tagged `latest`. If Cargo.toml has a version
-# with no v<version> tag yet, also tag that commit and make a normal release.
-# So a release is: bump `version` in Cargo.toml, push to main.
-# Push of tag v*: normal release (for a tag made by hand).
+# Every push to main is a patch release. Cargo.toml holds MAJOR.MINOR.0; the
+# patch number is one more than the highest vMAJOR.MINOR.* tag (0 if none).
+# To start a new minor or major series, change the version in Cargo.toml.
+# A v* tag pushed by hand also makes a release, with that exact version.
 on:
   push:
     branches: [main]
@@ -12,9 +12,9 @@ on:
 permissions:
   contents: read
 
-# Serialize so two quick pushes to main can't race on the `latest` tag.
+# Serialize so two quick pushes can't pick the same patch number.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -35,7 +35,23 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - id: version
-        run: echo "version=$(cargo pkgid | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
+        name: Pick the version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v=${GITHUB_REF_NAME#v}
+          else
+            base=$(cargo pkgid | sed 's/.*[#@]//')   # e.g. 0.1.0
+            mm=${base%.*}
+            last=$(git ls-remote --tags origin "refs/tags/v$mm.*" | sed 's/.*\///' \
+              | grep -E "^v$mm\.[0-9]+$" | sed 's/.*\.//' | sort -n | tail -1)
+            v="$mm.$(( ${last:--1} + 1 ))"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "version $v"
+          # Stamp it into this build only, so `ibt --version` matches the tag.
+          # Cargo.lock too, or --locked refuses the build.
+          perl -0pi -e 's/^version = "[^"]*"/version = "'"$v"'"/m' Cargo.toml
+          perl -0pi -e 's/(name = "ibt"\nversion = )"[^"]*"/$1"'"$v"'"/' Cargo.lock
       # Gate: a failing test must never publish a release.
       - run: cargo test --release --locked --target aarch64-apple-darwin
       - run: cargo build --release --locked --target aarch64-apple-darwin
@@ -66,38 +82,17 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.build.outputs.version }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: dist
-      - name: Rolling prerelease
-        if: github.ref == 'refs/heads/main'
+      - name: Release
         run: |
-          gh release delete latest --cleanup-tag --yes || true
-          # A leftover tag would make `create` ignore --target.
-          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/latest" || true
-          gh release create latest "$ASSET" "$ASSET.sha256" \
-            --target "$GITHUB_SHA" --prerelease \
-            --title "latest (main)" \
-            --notes "Built from main at $GITHUB_SHA. Unsigned and not notarized."
-      - name: Versioned release on a version bump
-        if: github.ref == 'refs/heads/main'
-        env:
-          TAG: v${{ needs.build.outputs.version }}
-        run: |
-          if gh api "repos/$GH_REPO/git/refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "$TAG exists; no new release"
-            exit 0
-          fi
-          # A tag made with GITHUB_TOKEN starts no new workflow run, so release here.
-          # Notes list the commits since the last versioned release (all, for the first one).
+          # Notes list the commits since the previous release (all, for the first one).
           prev=$(gh release list --exclude-pre-releases --limit 1 --json tagName -q '.[0].tagName')
+          # For a push to main, this also makes the tag. A tag made with GITHUB_TOKEN
+          # starts no new workflow run, so nothing builds twice.
           gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
             --target "$GITHUB_SHA" --title "$TAG" --generate-notes \
             ${prev:+--notes-start-tag "$prev"}
-      - name: Tagged release
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
-            --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes "Built from $GITHUB_SHA. Unsigned and not notarized."

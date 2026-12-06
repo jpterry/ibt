@@ -18,7 +18,7 @@ Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 macOS only (Apple silicon and Intel).
 
 ```sh
-base=https://github.com/jpterry/ibt/releases/download/latest
+base=https://github.com/jpterry/ibt/releases/latest/download
 curl -LO "$base/ibt-macos-universal.tar.gz" -LO "$base/ibt-macos-universal.tar.gz.sha256"
 shasum -a 256 -c ibt-macos-universal.tar.gz.sha256
 tar -xzf ibt-macos-universal.tar.gz

@@ -24,6 +24,7 @@ const FLAG_FILE: u32 = 1;
 const FLAG_DIR: u32 = 2;
 
 #[derive(Parser)]
+#[command(version)]
 struct Cli {
     /// Backup folder (the one named by the device UDID).
     #[arg(short, long, default_value = ".")]
