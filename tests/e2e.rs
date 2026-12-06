@@ -291,7 +291,25 @@ fn open_and_list() {
     let b = fixture(&t);
     let info = ok(&b, &["info"]);
     assert!(info.contains("Test Phone") && info.contains("encrypted: true"), "{info}");
-    let ls = ok(&b, &["ls"]);
+    // -b also works after the command, and a wrong folder fails before any password is read.
+    let ls = String::from_utf8_lossy(
+        &Command::new(env!("CARGO_BIN_EXE_ibt"))
+            .args(["ls", "-b"])
+            .arg(&b)
+            .env("IBT_PASSWORD", PASSWORD)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .into_owned();
+    let not = Command::new(env!("CARGO_BIN_EXE_ibt"))
+        .args(["info", "-b"])
+        .arg(&t.0)
+        .env_remove("IBT_PASSWORD")
+        .env("IBT_PASSWORD_FILE", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&not.stderr).contains("is not a backup folder"), "{not:?}");
     assert!(ls.contains(APP_DOC) && ls.contains(KEYCHAIN));
 
     let wrong =

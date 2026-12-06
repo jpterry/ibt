@@ -36,6 +36,8 @@ B="$HOME/Library/Application Support/MobileSync/Backup/<UDID>"
 ibt doctor "$B"                                  # check device and disk before you start
 ```
 
+Commands that read a backup take `-b DIR`, before or after the command name. To skip `-b`, run `export IBT_BACKUP="$B"`, or `cd` into the backup folder.
+
 Clean a backup:
 
 ```sh

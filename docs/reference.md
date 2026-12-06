@@ -25,6 +25,16 @@ ibt doctor "$HOME/Library/Application Support/MobileSync/Backup"
 | The folder is not on APFS, or a test clone fails | error: `repack` and backup snapshots need APFS clones |
 | Free space is less than the device data + 10% | warning |
 
+### Pick the backup
+
+Commands that read a backup (`info`, `ls`, `extract`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
+
+1. `-b DIR`. It can go before or after the command name: `ibt -b "$B" verify` and `ibt verify -b "$B"` do the same thing.
+2. `IBT_BACKUP`, an environment variable.
+3. The current folder.
+
+DIR is the folder named by the device UDID, the one that holds `Manifest.plist`. Finder keeps these folders in `~/Library/Application Support/MobileSync/Backup/`. `ibt` checks for `Manifest.plist` before it asks for the password.
+
 ### Backup password
 
 Every command that opens a backup needs its password. `ibt` takes it from the first of these that is set:

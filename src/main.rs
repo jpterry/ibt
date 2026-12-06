@@ -29,7 +29,7 @@ const FLAG_DIR: u32 = 2;
 #[command(version)]
 struct Cli {
     /// Backup folder (the one named by the device UDID). `audit` also takes an `extract` folder.
-    #[arg(short, long, default_value = ".")]
+    #[arg(short, long, env = "IBT_BACKUP", default_value = ".", global = true)]
     backup: PathBuf,
     /// Where crabapple puts the decrypted Manifest.db. Keep it inside the vault.
     #[arg(long, env = "IBT_TMPDIR", global = true)]
@@ -175,6 +175,7 @@ fn main() -> Result<()> {
         // An `extract` output folder: audit the decrypted files, no password needed.
         Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => return audit::audit_export(&cli.backup, *all),
         Cmd::Restore { dir, udid } => {
+            require_backup(dir)?;
             let pw = password()?;
             // The device is erased before the restore starts. Catch a wrong password or an
             // incomplete backup now, while the device still holds its data.
@@ -410,8 +411,20 @@ fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Writt
     Ok(if n == e.metadata.size { Written::Exact } else { Written::SizeDiff(n) })
 }
 
-fn open(path: &PathBuf) -> Result<Backup> {
+fn open(path: &Path) -> Result<Backup> {
+    require_backup(path)?;
     Backup::open(path, &Authentication::Password(password()?)).context("open backup")
+}
+
+/// Check the folder before the password prompt: a wrong folder is the common mistake.
+fn require_backup(path: &Path) -> Result<()> {
+    ensure!(
+        path.join("Manifest.plist").is_file(),
+        "{} is not a backup folder (no Manifest.plist). Pass -b DIR or set IBT_BACKUP. A backup folder \
+         is named by the device UDID, for example ~/Library/Application Support/MobileSync/Backup/<UDID>.",
+        path.display()
+    );
+    Ok(())
 }
 
 /// Compare the backup folder with its manifest. A backup keeps each file as `xx/<fileID>`,
