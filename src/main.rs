@@ -28,7 +28,7 @@ const FLAG_DIR: u32 = 2;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Backup folder (the one named by the device UDID).
+    /// Backup folder (the one named by the device UDID). `audit` also takes an `extract` folder.
     #[arg(short, long, default_value = ".")]
     backup: PathBuf,
     /// Where crabapple puts the decrypted Manifest.db. Keep it inside the vault.
@@ -50,7 +50,7 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
-    /// Decrypt entries into OUT/<domain>/<path>, plus OUT/index.tsv. No filter = everything.
+    /// Decrypt entries into OUT/files/<domain>/<path>, plus OUT/index.tsv. No filter = everything.
     /// Point OUT inside an encrypted disk image: output is plaintext.
     Extract {
         out: PathBuf,
@@ -176,6 +176,9 @@ fn main() -> Result<()> {
         Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => return audit::audit_export(&cli.backup, *all),
         Cmd::Restore { dir, udid } => {
             let pw = password()?;
+            // The device is erased before the restore starts. Catch a wrong password or an
+            // incomplete backup now, while the device still holds its data.
+            verify(&Backup::open(dir, &Authentication::Password(pw.clone())).context("open backup")?, dir)?;
             return rt()?.block_on(device::restore(udid.as_deref(), dir, pw));
         }
         _ => {}
@@ -229,6 +232,9 @@ fn main() -> Result<()> {
                 plan.deletes.extend(found.deletes);
                 plan.edits.extend(found.edits);
             }
+            // A rule and a manual --delete can name the same entry. The second delete would find no rows.
+            plan.deletes.sort();
+            plan.deletes.dedup();
             if plan.deletes.is_empty() && plan.edits.is_empty() {
                 bail!("nothing to change");
             }
@@ -493,6 +499,11 @@ fn stored_password() -> Option<Result<String>> {
     Some(fs::read_to_string(f).map(|s| s.trim_end_matches('\n').to_string()).map_err(Into::into))
 }
 
+/// DOMAIN/PATH: the name that `ls` prints and that `--delete`, `--edit` and `--list` take.
+pub fn name(e: &BackupFileEntry) -> String {
+    format!("{}/{}", e.domain, e.relative_path)
+}
+
 fn kind(flags: u32) -> &'static str {
     match flags {
         FLAG_FILE => "file",
@@ -540,7 +551,7 @@ impl Filter {
         Ok(all
             .into_iter()
             .filter(|e| {
-                let name = format!("{}/{}", e.domain, e.relative_path);
+                let name = name(e);
                 let by_name = match (&list, self.patterns.is_empty()) {
                     (None, true) => true,
                     (l, _) => {
@@ -552,14 +563,7 @@ impl Filter {
                         .domain
                         .as_deref()
                         .is_none_or(|d| if d.contains(['*', '?']) { glob(d, &e.domain) } else { d == e.domain })
-                    && self.kind.is_none_or(|k| {
-                        kind(e.flags)
-                            == match k {
-                                Kind::File => "file",
-                                Kind::Dir => "dir",
-                                Kind::Link => "link",
-                            }
-                    })
+                    && self.kind.is_none_or(|k| k.to_possible_value().is_some_and(|v| v.get_name() == kind(e.flags)))
             })
             .collect())
     }

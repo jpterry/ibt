@@ -16,7 +16,7 @@ const MARKERS: [&str; 3] = ["mybloxx", "myxxdev", "speedyads"];
 
 pub fn detect(backup: &Backup, entries: &[BackupFileEntry], plan: &mut Plan) -> Result<()> {
     for e in entries {
-        let name = format!("{}/{}", e.domain, e.relative_path);
+        let name = crate::name(e);
         let read = || backup.decrypt_entry(e).ok();
 
         if name == MANAGED_SYSCONFIG || name == MANAGED_WEBFILTER {
@@ -25,7 +25,9 @@ pub fn detect(backup: &Backup, entries: &[BackupFileEntry], plan: &mut Plan) -> 
             let marked = MARKERS.iter().any(|m| text.contains(m));
             println!("{} {name}", if marked { "FOUND" } else { "seen " });
             if let Ok(v) = plist::from_bytes::<Value>(&data) {
-                print_proxy_keys(&v, "");
+                for hit in crate::audit::proxy_keys(&v) {
+                    println!("        {hit}");
+                }
             }
             // Only delete when it's clearly MYbloXX: real MDM profiles write here too.
             if marked {
@@ -49,16 +51,4 @@ pub fn detect(backup: &Backup, entries: &[BackupFileEntry], plan: &mut Plan) -> 
         }
     }
     Ok(())
-}
-
-fn print_proxy_keys(v: &Value, path: &str) {
-    if let Value::Dictionary(d) = v {
-        for (k, child) in d {
-            let kp = if path.is_empty() { k.clone() } else { format!("{path}/{k}") };
-            if k.contains("Proxy") || k.contains("PAC") {
-                println!("        {kp} = {child:?}");
-            }
-            print_proxy_keys(child, &kp);
-        }
-    }
 }

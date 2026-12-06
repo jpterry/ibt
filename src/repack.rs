@@ -16,6 +16,7 @@ use rusqlite::{Connection, params};
 
 use crate::FLAG_FILE;
 
+#[derive(Default)]
 pub struct Plan {
     /// `domain/relative/path` entries to delete. A directory takes its children with it.
     pub deletes: Vec<String>,
@@ -67,10 +68,7 @@ pub fn repack(backup: &Backup, out: &Path, plan: &Plan) -> Result<()> {
     }
     let entries = backup.entries()?;
     for (file, edits) in by_file {
-        let e = entries
-            .iter()
-            .find(|e| format!("{}/{}", e.domain, e.relative_path) == file)
-            .with_context(|| format!("no entry {file}"))?;
+        let e = entries.iter().find(|e| crate::name(e) == file).with_context(|| format!("no entry {file}"))?;
         edit_plist(backup, &db, out, e, &edits)?;
     }
 
@@ -85,7 +83,7 @@ pub fn repack(backup: &Backup, out: &Path, plan: &Plan) -> Result<()> {
 pub fn verify(out: &Path, derived_key_hex: String, plan: &Plan) -> Result<()> {
     let b = Backup::open(out, &Authentication::DerivedKey(derived_key_hex)).context("reopen output")?;
     let entries = b.entries()?;
-    let find = |s: &str| entries.iter().find(|e| format!("{}/{}", e.domain, e.relative_path) == s);
+    let find = |s: &str| entries.iter().find(|e| crate::name(e) == s);
     for d in &plan.deletes {
         let (domain, path) = split_target(d);
         let left = entries

@@ -297,6 +297,11 @@ fn open_and_list() {
     let wrong =
         Command::new(env!("CARGO_BIN_EXE_ibt")).arg("-b").arg(&b).arg("info").env("IBT_PASSWORD", "nope").output();
     assert!(!wrong.unwrap().status.success(), "a wrong password must fail");
+
+    // restore opens the backup before it looks for a device, so a wrong password stops it before the erase.
+    let r =
+        Command::new(env!("CARGO_BIN_EXE_ibt")).arg("restore").arg(&b).env("IBT_PASSWORD", "nope").output().unwrap();
+    assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("open backup"));
 }
 
 #[test]
@@ -369,7 +374,9 @@ fn repack_with_detect_then_reread() {
     let t = Tmp::new("repack");
     let b = fixture(&t);
     let clean = t.0.join("clean");
-    let out = ok(&b, &["repack", clean.to_str().unwrap(), "--detect", "mybloxx", "--delete", ORPHAN]);
+    // TWEAK is also on the mybloxx rule's list: an overlap must not fail.
+    let out =
+        ok(&b, &["repack", clean.to_str().unwrap(), "--detect", "mybloxx", "--delete", ORPHAN, "--delete", TWEAK]);
     assert!(out.contains("verified:"), "{out}");
 
     // The output is a complete backup in its own right.

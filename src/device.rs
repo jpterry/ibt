@@ -39,7 +39,14 @@ pub async fn devices(query: bool) -> Result<()> {
         };
         println!("{} {} {:?}{speed}", d.udid, name.as_deref().unwrap_or("?"), d.connection_type);
         if query {
-            let s = State::read(&provider).await?;
+            // One locked or untrusted device must not hide the others.
+            let s = match State::read(&provider).await {
+                Ok(s) => s,
+                Err(e) => {
+                    println!("  state:       unknown ({e}); unlock it and tap Trust");
+                    continue;
+                }
+            };
             println!("  iOS:         {}", s.version);
             println!("  encrypted:   {:?}", s.will_encrypt);
             println!("  Find My on:  {:?}", s.find_my);
@@ -323,7 +330,8 @@ fn link_speeds() -> Result<std::collections::HashMap<u32, u64>> {
     sock.write_all(&req)?;
     let mut hdr = [0u8; 16];
     sock.read_exact(&mut hdr)?;
-    let mut body = vec![0u8; u32::from_le_bytes(hdr[..4].try_into()?) as usize - 16];
+    let len = (u32::from_le_bytes(hdr[..4].try_into()?) as usize).checked_sub(16).context("bad usbmuxd header")?;
+    let mut body = vec![0u8; len];
     sock.read_exact(&mut body)?;
     let v: Value = plist::from_bytes(&body)?;
     let list = v.as_dictionary().and_then(|d| d.get("DeviceList")?.as_array()).context("no DeviceList")?;
@@ -340,10 +348,10 @@ fn link_speeds() -> Result<std::collections::HashMap<u32, u64>> {
 
 fn speed_label(bps: u64) -> String {
     let usb = match bps {
-        0..=12_000_000 => "USB 1.1",
-        ..=480_000_000 => "USB 2",
-        ..=5_000_000_000 => "USB 3 (5 Gb/s)",
-        ..=10_000_000_000 => "USB 3 (10 Gb/s)",
+        ..=12_000_000 => "USB 1.1",
+        12_000_001..=480_000_000 => "USB 2",
+        480_000_001..=5_000_000_000 => "USB 3 (5 Gb/s)",
+        5_000_000_001..=10_000_000_000 => "USB 3 (10 Gb/s)",
         _ => "USB 3/4",
     };
     format!("{usb}, {} Mb/s", bps / 1_000_000)

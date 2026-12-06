@@ -10,7 +10,7 @@ use anyhow::Result;
 use crabapple::Backup;
 use plist::Value;
 
-use crate::FLAG_FILE;
+use crate::{FLAG_FILE, scan::short};
 
 const SYSCONFIG: &str = "SystemPreferencesDomain/SystemConfiguration/preferences.plist";
 const NETEXT: &str = "SystemPreferencesDomain/com.apple.networkextension.plist";
@@ -66,7 +66,8 @@ const JAILBREAK: [&str; 24] = [
 const JAILBREAK_PATHS: [&str; 4] = ["MobileSubstrate", "/var/jb", "TweakInject", "ElleKit"];
 
 /// launchd services a jailbreak or "OTA blocker" disables to stop iOS updates.
-const UPDATE_SERVICES: [&str; 4] = ["softwareupdate", "OTATaskingAgent", "mobileassetd", "SoftwareUpdate"];
+/// Lowercase: matched against the lowercased service name.
+const UPDATE_SERVICES: [&str; 3] = ["softwareupdate", "otataskingagent", "mobileassetd"];
 
 /// One backup entry, from a backup's manifest or an export's index.tsv.
 struct Entry {
@@ -113,7 +114,7 @@ pub fn audit(backup: &Backup, dir: &Path, all: bool) -> Result<()> {
             size: e.metadata.size,
         })
         .collect::<Vec<_>>();
-    let by_name: HashMap<String, _> = raw.iter().map(|e| (format!("{}/{}", e.domain, e.relative_path), e)).collect();
+    let by_name: HashMap<String, _> = raw.iter().map(|e| (crate::name(e), e)).collect();
     let read = move |name: &str| by_name.get(name).and_then(|e| backup.decrypt_entry(e).ok());
     run(Audit { read: Box::new(read), count: [0, 0] }, &entries, Some(dir), all)
 }
@@ -147,7 +148,10 @@ fn run(mut a: Audit, entries: &[Entry], dir: Option<&Path>, all: bool) -> Result
     network(a, entries, all);
     managed(a, entries);
     profiles(a, entries);
-    certificates(a)?;
+    // A trust store in an unknown format must not stop the rest of the report.
+    if let Err(e) = certificates(a) {
+        a.info("cert", "", format!("cannot read the trust store: {e:#}"));
+    }
     keychain(a, all);
     jailbreak(a, entries);
     launchd(a, all);
@@ -248,13 +252,7 @@ fn managed(a: &mut Audit, entries: &[Entry]) {
             a.info("managed", &name, "managed settings (not a readable plist)");
             continue;
         };
-        let mut hits = vec![];
-        keys_matching(&Value::Dictionary(d.clone()), "", &mut |kp, v| {
-            let k = kp.rsplit('/').next().unwrap_or(kp);
-            if k.contains("Proxy") || k.contains("PAC") {
-                hits.push(format!("{kp} = {}", short(v)));
-            }
-        });
+        let mut hits = proxy_keys(&Value::Dictionary(d.clone()));
         if name.ends_with("com.apple.webcontentfilter.plist") {
             for k in ["restrictWeb", "useContentFilter", "limitWebProxies", "whitelistEnabled"] {
                 if d.get(k).is_some_and(truthy) {
@@ -439,7 +437,7 @@ fn launchd(a: &mut Audit, all: bool) {
             continue;
         }
         let target = format!("{LAUNCHD_DISABLED}:{svc}");
-        if UPDATE_SERVICES.iter().any(|u| svc.contains(u)) {
+        if UPDATE_SERVICES.iter().any(|u| svc.to_ascii_lowercase().contains(u)) {
             a.warn("launchd", &target, "system service disabled; this blocks iOS updates");
         } else if all {
             a.info("launchd", &target, "system service disabled");
@@ -501,6 +499,18 @@ fn printable(der: &[u8]) -> String {
         .join(", ")
 }
 
+/// Every key named like a proxy or PAC setting, as "KEY/PATH = value".
+pub fn proxy_keys(v: &Value) -> Vec<String> {
+    let mut hits = vec![];
+    keys_matching(v, "", &mut |kp, v| {
+        let k = kp.rsplit('/').next().unwrap_or(kp);
+        if k.contains("Proxy") || k.contains("PAC") {
+            hits.push(format!("{kp} = {}", short(v)));
+        }
+    });
+    hits
+}
+
 fn keys_matching(v: &Value, path: &str, hit: &mut dyn FnMut(&str, &Value)) {
     if let Value::Dictionary(d) = v {
         for (k, child) in d {
@@ -508,15 +518,6 @@ fn keys_matching(v: &Value, path: &str, hit: &mut dyn FnMut(&str, &Value)) {
             hit(&kp, child);
             keys_matching(child, &kp, hit);
         }
-    }
-}
-
-fn short(v: &Value) -> String {
-    match v {
-        Value::Dictionary(d) => format!("<dict {} keys>", d.len()),
-        Value::Array(x) => format!("<array {}>", x.len()),
-        Value::String(s) => format!("{s:?}"),
-        other => format!("{other:?}"),
     }
 }
 

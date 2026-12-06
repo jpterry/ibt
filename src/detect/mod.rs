@@ -18,7 +18,7 @@ pub enum Rule {
 
 pub fn detect(backup: &Backup, rules: &[Rule]) -> Result<Plan> {
     let entries = backup.entries()?;
-    let mut plan = Plan { deletes: vec![], edits: vec![] };
+    let mut plan = Plan::default();
     for rule in rules {
         println!("== {rule:?}");
         match rule {
