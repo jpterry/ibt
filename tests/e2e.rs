@@ -323,6 +323,17 @@ fn open_and_list() {
 }
 
 #[test]
+fn scan_needs_a_pattern() {
+    let t = Tmp::new("scan");
+    let b = fixture(&t);
+    // No pattern, or an empty one, would decrypt every file for nothing.
+    for args in [&["scan"][..], &["scan", ""]] {
+        assert!(!ibt(&b, args).status.success(), "{args:?} must fail");
+    }
+    assert!(ok(&b, &["scan", "mybloxx"]).contains(MANAGED));
+}
+
+#[test]
 fn verify_finds_missing_and_extra() {
     let t = Tmp::new("verify");
     let b = fixture(&t);
