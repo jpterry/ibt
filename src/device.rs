@@ -13,7 +13,9 @@ use anyhow::{Context, Result, bail, ensure};
 use idevice::{
     IdeviceError, IdeviceService,
     lockdown::LockdownClient,
-    mobilebackup2::{BackupDelegate, BackupProgress, DirEntryInfo, FsBackupDelegate, MobileBackup2Client, RestoreOptions},
+    mobilebackup2::{
+        BackupDelegate, BackupProgress, DirEntryInfo, FsBackupDelegate, MobileBackup2Client, RestoreOptions,
+    },
     provider::{IdeviceProvider, UsbmuxdProvider},
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
 };
@@ -71,7 +73,9 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
         let n = &s.name;
         println!("--    {n} (iOS {}) {}", s.version, d.udid);
         match s.find_my {
-            Some(true) => println!("warn  {n}: Find My is on (Activation Lock). Restore refuses; erase asks for the Apple ID."),
+            Some(true) => {
+                println!("warn  {n}: Find My is on (Activation Lock). Restore refuses; erase asks for the Apple ID.")
+            }
             Some(false) => println!("ok    {n}: Find My is off"),
             None => println!("warn  {n}: Find My state unknown"),
         }
@@ -96,7 +100,10 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
     let Some(path) = path else { return Ok(ok) };
     let dir = if path.exists() { path } else { path.parent().unwrap_or(path) };
     if let Err(e) = std::fs::read_dir(dir) {
-        println!("FAIL  cannot read {}: {e}. For Finder's backup folder, give Terminal Full Disk Access.", dir.display());
+        println!(
+            "FAIL  cannot read {}: {e}. For Finder's backup folder, give Terminal Full Disk Access.",
+            dir.display()
+        );
         return Ok(false);
     }
     let (fs, free) = crate::apfs::volume(dir)?;
@@ -197,7 +204,11 @@ pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) ->
 pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) -> Result<()> {
     let provider = provider(udid).await?;
     let s = State::read(&provider).await?;
-    ensure!(s.find_my != Some(true), "turn off Find My on {} first; the device refuses restores while it is on", s.name);
+    ensure!(
+        s.find_my != Some(true),
+        "turn off Find My on {} first; the device refuses restores while it is on",
+        s.name
+    );
 
     let root = backup_dir.parent().context("backup dir has no parent")?;
     // Restoring from a folder not named after this device's UDID (e.g. a repacked copy) is
@@ -295,12 +306,15 @@ async fn ready(p: UsbmuxdProvider) -> Result<Option<UsbmuxdProvider>> {
 fn link_speeds() -> Result<std::collections::HashMap<u32, u64>> {
     use std::{io::Read, os::unix::net::UnixStream};
     let mut req = Vec::new();
-    plist::to_writer_xml(&mut req, &plist::Value::Dictionary(plist::Dictionary::from_iter([
-        ("MessageType".to_string(), Value::from("ListDevices")),
-        ("ClientVersionString".to_string(), Value::from("ibt")),
-        ("ProgName".to_string(), Value::from("ibt")),
-        ("kLibUSBMuxVersion".to_string(), Value::from(3)),
-    ])))?;
+    plist::to_writer_xml(
+        &mut req,
+        &plist::Value::Dictionary(plist::Dictionary::from_iter([
+            ("MessageType".to_string(), Value::from("ListDevices")),
+            ("ClientVersionString".to_string(), Value::from("ibt")),
+            ("ProgName".to_string(), Value::from("ibt")),
+            ("kLibUSBMuxVersion".to_string(), Value::from(3)),
+        ])),
+    )?;
     // Header: total length, version 1, message type 8 (plist), tag. All u32 little-endian.
     let mut sock = UnixStream::connect("/var/run/usbmuxd")?;
     for n in [16 + req.len() as u32, 1, 8, 1] {

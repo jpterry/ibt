@@ -35,11 +35,14 @@ impl KeyEdit {
         let (file, rest) = spec.split_once(':').context("expected FILE:KEY[=VALUE]")?;
         let (key, value) = match rest.split_once('=') {
             None => (rest, None),
-            Some((k, v)) => (k, Some(match v {
-                "true" => Value::Boolean(true),
-                "false" => Value::Boolean(false),
-                _ => v.parse::<i64>().map_or_else(|_| Value::String(v.into()), |n| Value::Integer(n.into())),
-            })),
+            Some((k, v)) => (
+                k,
+                Some(match v {
+                    "true" => Value::Boolean(true),
+                    "false" => Value::Boolean(false),
+                    _ => v.parse::<i64>().map_or_else(|_| Value::String(v.into()), |n| Value::Integer(n.into())),
+                }),
+            ),
         };
         Ok(KeyEdit { file: file.into(), key: key.into(), value })
     }
@@ -243,10 +246,7 @@ fn lookup<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 pub fn manifest_key(backup: &Backup) -> Result<Vec<u8>> {
     // Not backup.decryption_key(): that is the password-derived key, not Manifest.db's key.
     let hex = backup.manifest_db.decryption_key.as_ref().context("backup is not encrypted")?;
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(Into::into))
-        .collect()
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(Into::into)).collect()
 }
 
 #[cfg(test)]

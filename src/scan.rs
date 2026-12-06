@@ -32,9 +32,7 @@ pub fn scan(backup: &Backup, patterns: &[String], domain: Option<&str>, max_size
         let name = format!("{}/{}", e.domain, e.relative_path);
         match plist::from_bytes::<Value>(&data) {
             // Plists: print the exact key path, ready to paste into `repack --edit`.
-            Ok(v) => walk(&v, String::new(), &pats, &mut |kp, val| {
-                println!("{name}:{kp}\t= {val}\t[{}]", e.file_id)
-            }),
+            Ok(v) => walk(&v, String::new(), &pats, &mut |kp, val| println!("{name}:{kp}\t= {val}\t[{}]", e.file_id)),
             Err(_) => println!("{name}\t(binary match)\t[{}]", e.file_id),
         }
     }

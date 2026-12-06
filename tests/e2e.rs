@@ -294,7 +294,8 @@ fn open_and_list() {
     let ls = ok(&b, &["ls"]);
     assert!(ls.contains(APP_DOC) && ls.contains(KEYCHAIN));
 
-    let wrong = Command::new(env!("CARGO_BIN_EXE_ibt")).arg("-b").arg(&b).arg("info").env("IBT_PASSWORD", "nope").output();
+    let wrong =
+        Command::new(env!("CARGO_BIN_EXE_ibt")).arg("-b").arg(&b).arg("info").env("IBT_PASSWORD", "nope").output();
     assert!(!wrong.unwrap().status.success(), "a wrong password must fail");
 }
 
@@ -392,7 +393,10 @@ fn repack_edit_and_refusals() {
     let t = Tmp::new("edit");
     let b = fixture(&t);
     let out = t.0.join("out");
-    ok(&b, &["repack", out.to_str().unwrap(), "--edit", &format!("{PREFS}:Added=42"), "--edit", &format!("{PREFS}:Keep")]);
+    ok(
+        &b,
+        &["repack", out.to_str().unwrap(), "--edit", &format!("{PREFS}:Added=42"), "--edit", &format!("{PREFS}:Keep")],
+    );
     let ex = t.0.join("ex");
     ok(&out, &["extract", ex.to_str().unwrap()]);
     let v: Value = plist::from_file(ex.join("files").join(PREFS)).unwrap();
@@ -421,7 +425,10 @@ fn shape(ex: &Path) -> std::collections::BTreeMap<&'static str, std::collections
     s.insert("Manifest.plist keys", keys(&m));
     s.insert("Lockdown keys", keys(&md["Lockdown"]));
     let mk = md["ManifestKey"].as_data().unwrap();
-    s.insert("ManifestKey", [format!("class {}, {} bytes", u32::from_le_bytes(mk[..4].try_into().unwrap()), mk.len())].into());
+    s.insert(
+        "ManifestKey",
+        [format!("class {}, {} bytes", u32::from_le_bytes(mk[..4].try_into().unwrap()), mk.len())].into(),
+    );
 
     // Keybag: header tags, then for each class record its tags and WRAP value.
     let bag = md["BackupKeyBag"].as_data().unwrap();
@@ -467,7 +474,8 @@ fn shape(ex: &Path) -> std::collections::BTreeMap<&'static str, std::collections
 
     // MBFile records: the keys of the root object, for one file and one folder.
     for (flags, name) in [(1, "MBFile keys (file)"), (2, "MBFile keys (folder)")] {
-        let blob: Vec<u8> = db.query_row("SELECT file FROM Files WHERE flags = ?1 LIMIT 1", [flags], |r| r.get(0)).unwrap();
+        let blob: Vec<u8> =
+            db.query_row("SELECT file FROM Files WHERE flags = ?1 LIMIT 1", [flags], |r| r.get(0)).unwrap();
         let v: Value = plist::from_bytes(&blob).unwrap();
         let mut k = keys(&v);
         let objs = v.as_dictionary().unwrap()["$objects"].as_array().unwrap();

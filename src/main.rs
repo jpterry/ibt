@@ -7,12 +7,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use sha2::Digest;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use crabapple::{
     Authentication, Backup,
     backup::{crypto::aes_encrypt_cbc_with_padding, models::file::BackupFileEntry},
 };
+use sha2::Digest;
 
 mod apfs;
 mod audit;
@@ -196,7 +196,14 @@ fn main() -> Result<()> {
                     // pN: the iOS data protection class (1 = complete, 3 = after first unlock, 4 = none).
                     true => {
                         let m = &e.metadata;
-                        println!("{:4} p{} {:>12} {}/{}", kind(e.flags), m.protection_class, m.size, e.domain, e.relative_path)
+                        println!(
+                            "{:4} p{} {:>12} {}/{}",
+                            kind(e.flags),
+                            m.protection_class,
+                            m.size,
+                            e.domain,
+                            e.relative_path
+                        )
                     }
                     false => println!("{}/{}", e.domain, e.relative_path),
                 }
@@ -448,7 +455,9 @@ fn verify(backup: &Backup, dir: &Path) -> Result<()> {
         eprintln!("warning: {} files that the manifest does not list", extra.len());
     }
     if !backup.manifest.manifest_data.is_encrypted {
-        println!("encrypted: no. The backup leaves out saved passwords, Wi-Fi, Health and more. repack needs encryption.");
+        println!(
+            "encrypted: no. The backup leaves out saved passwords, Wi-Fi, Health and more. repack needs encryption."
+        );
         return Ok(());
     }
     println!("encrypted: yes");
@@ -539,9 +548,17 @@ impl Filter {
                     }
                 };
                 by_name
-                    && self.domain.as_deref().is_none_or(|d| if d.contains(['*', '?']) { glob(d, &e.domain) } else { d == e.domain })
+                    && self
+                        .domain
+                        .as_deref()
+                        .is_none_or(|d| if d.contains(['*', '?']) { glob(d, &e.domain) } else { d == e.domain })
                     && self.kind.is_none_or(|k| {
-                        kind(e.flags) == match k { Kind::File => "file", Kind::Dir => "dir", Kind::Link => "link" }
+                        kind(e.flags)
+                            == match k {
+                                Kind::File => "file",
+                                Kind::Dir => "dir",
+                                Kind::Link => "link",
+                            }
                     })
             })
             .collect())

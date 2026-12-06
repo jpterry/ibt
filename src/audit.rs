@@ -14,7 +14,8 @@ use crate::FLAG_FILE;
 
 const SYSCONFIG: &str = "SystemPreferencesDomain/SystemConfiguration/preferences.plist";
 const NETEXT: &str = "SystemPreferencesDomain/com.apple.networkextension.plist";
-const PROFILES: &str = "SysSharedContainerDomain-systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/";
+const PROFILES: &str =
+    "SysSharedContainerDomain-systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/";
 const KEYCHAIN: &str = "KeychainDomain/keychain-backup.plist";
 const LAUNCHD_DISABLED: &str = "DatabaseDomain/com.apple.xpc.launchd/disabled.plist";
 const TRUST_STORES: [&str; 2] =
@@ -105,7 +106,12 @@ pub fn audit(backup: &Backup, dir: &Path, all: bool) -> Result<()> {
     let raw = backup.entries()?;
     let entries = raw
         .iter()
-        .map(|e| Entry { domain: e.domain.clone(), path: e.relative_path.clone(), file: e.flags == FLAG_FILE, size: e.metadata.size })
+        .map(|e| Entry {
+            domain: e.domain.clone(),
+            path: e.relative_path.clone(),
+            file: e.flags == FLAG_FILE,
+            size: e.metadata.size,
+        })
         .collect::<Vec<_>>();
     let by_name: HashMap<String, _> = raw.iter().map(|e| (format!("{}/{}", e.domain, e.relative_path), e)).collect();
     let read = move |name: &str| by_name.get(name).and_then(|e| backup.decrypt_entry(e).ok());
@@ -164,11 +170,8 @@ fn network(a: &mut Audit, entries: &[Entry], all: bool) {
             let name = s.get("UserDefinedName").and_then(Value::as_string).unwrap_or("?");
             let inactive = if s.contains_key("__INACTIVE__") { " (inactive)" } else { "" };
             if let Some(px) = s.get("Proxies").and_then(Value::as_dictionary) {
-                let on: Vec<&str> = px
-                    .iter()
-                    .filter(|(k, v)| k.ends_with("Enable") && truthy(v))
-                    .map(|(k, _)| k.as_str())
-                    .collect();
+                let on: Vec<&str> =
+                    px.iter().filter(|(k, v)| k.ends_with("Enable") && truthy(v)).map(|(k, _)| k.as_str()).collect();
                 if !on.is_empty() || px.contains_key("ProxyAutoConfigURLString") {
                     let pac = px.get("ProxyAutoConfigURLString").and_then(Value::as_string).unwrap_or("");
                     a.warn(
@@ -179,7 +182,11 @@ fn network(a: &mut Audit, entries: &[Entry], all: bool) {
                 }
             }
             if s.contains_key("VPN") {
-                a.info("vpn", &format!("{SYSCONFIG}:NetworkServices/{id}"), format!("VPN service \"{name}\"{inactive}"));
+                a.info(
+                    "vpn",
+                    &format!("{SYSCONFIG}:NetworkServices/{id}"),
+                    format!("VPN service \"{name}\"{inactive}"),
+                );
             } else if all {
                 let kind = s.get("Interface").and_then(|i| i.as_dictionary()?.get("Type")?.as_string()).unwrap_or("?");
                 a.info("network", &format!("{SYSCONFIG}:NetworkServices/{id}"), format!("{kind} service \"{name}\""));
@@ -215,12 +222,14 @@ fn network(a: &mut Audit, entries: &[Entry], all: bool) {
             continue;
         }
         let app = o.get("Application").map(get).and_then(|v| v.into_string()).filter(|s| s != "$null");
-        let kinds: Vec<&str> = ["VPN", "AppVPN", "AlwaysOnVPN", "DNSSettings", "DNSProxy", "ContentFilter", "RelayConfiguration"]
-            .into_iter()
-            .filter(|k| set(o.get(k)))
-            .collect();
+        let kinds: Vec<&str> =
+            ["VPN", "AppVPN", "AlwaysOnVPN", "DNSSettings", "DNSProxy", "ContentFilter", "RelayConfiguration"]
+                .into_iter()
+                .filter(|k| set(o.get(k)))
+                .collect();
         let detail = format!("\"{name}\" from {}: {}", app.as_deref().unwrap_or("iOS"), kinds.join(", "));
-        let intercepts = kinds.iter().any(|k| ["DNSSettings", "DNSProxy", "ContentFilter", "RelayConfiguration"].contains(k));
+        let intercepts =
+            kinds.iter().any(|k| ["DNSSettings", "DNSProxy", "ContentFilter", "RelayConfiguration"].contains(k));
         if intercepts {
             a.warn("netext", NETEXT, detail);
         } else if !kinds.is_empty() {
@@ -269,7 +278,11 @@ fn profiles(a: &mut Audit, entries: &[Entry]) {
         if file == "CloudConfigurationDetails.plist" {
             let Some(Value::Dictionary(d)) = a.plist(&name) else { continue };
             if d.get("IsSupervised").is_some_and(truthy) {
-                a.warn("supervised", &format!("{name}:IsSupervised"), "the device says it is supervised (managed by an organization)");
+                a.warn(
+                    "supervised",
+                    &format!("{name}:IsSupervised"),
+                    "the device says it is supervised (managed by an organization)",
+                );
             }
         } else if file.starts_with("profile-") && file.ends_with(".stub") {
             let Some(Value::Dictionary(d)) = a.plist(&name) else { continue };
@@ -281,10 +294,22 @@ fn profiles(a: &mut Audit, entries: &[Entry]) {
                 .flatten()
                 .filter_map(|p| Some(p.as_dictionary()?.get("PayloadType")?.as_string()?.to_string()))
                 .collect();
-            let date = d.get("InstallDate").and_then(Value::as_date).map(|t| format!(", installed {}", t.to_xml_format())).unwrap_or_default();
-            let detail = format!("profile \"{}\" by {} ({}){date}: {}", s("PayloadDisplayName"), s("PayloadOrganization"), s("PayloadIdentifier"), payloads.join(", "));
+            let date = d
+                .get("InstallDate")
+                .and_then(Value::as_date)
+                .map(|t| format!(", installed {}", t.to_xml_format()))
+                .unwrap_or_default();
+            let detail = format!(
+                "profile \"{}\" by {} ({}){date}: {}",
+                s("PayloadDisplayName"),
+                s("PayloadOrganization"),
+                s("PayloadIdentifier"),
+                payloads.join(", ")
+            );
             // Carrier profiles from iOS itself are com.apple.<carrier>.
-            if payloads.iter().any(|p| RISKY_PAYLOADS.contains(&p.as_str())) || !s("PayloadIdentifier").starts_with("com.apple.") {
+            if payloads.iter().any(|p| RISKY_PAYLOADS.contains(&p.as_str()))
+                || !s("PayloadIdentifier").starts_with("com.apple.")
+            {
                 a.warn("profile", &name, detail);
             } else {
                 a.info("profile", &name, detail);
@@ -341,7 +366,8 @@ fn keychain(a: &mut Audit, all: bool) {
     let Some(Value::Dictionary(kc)) = a.plist(KEYCHAIN) else { return };
     // Item header: u32 version, u32 class (little-endian).
     let mut by_class: BTreeMap<u32, BTreeMap<&str, usize>> = BTreeMap::new();
-    for (table, kind) in [("genp", "passwords"), ("inet", "web passwords"), ("cert", "certificates"), ("keys", "keys")] {
+    for (table, kind) in [("genp", "passwords"), ("inet", "web passwords"), ("cert", "certificates"), ("keys", "keys")]
+    {
         for item in kc.get(table).and_then(Value::as_array).into_iter().flatten() {
             let Some(d) = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data) else { continue };
             let Some(c) = d.get(4..8) else { continue };
