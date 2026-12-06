@@ -335,8 +335,8 @@ fn certificates(a: &mut Audit) -> Result<()> {
 
 /// Count keychain items by protection class. The class is in plain text at the start of each
 /// item, so no key is needed. Items marked "this device only" have class keys locked to the
-/// old device's hardware: nobody can read them from the backup, and a restore to another
-/// device drops them. That is why some apps ask for a new login after such a restore.
+/// device's UID, which an erase does not change: they restore to the same device only, and a
+/// restore to another device drops them. That is why some apps ask for a new login after such a restore.
 fn keychain(a: &mut Audit, all: bool) {
     let Some(Value::Dictionary(kc)) = a.plist(KEYCHAIN) else { return };
     // Item header: u32 version, u32 class (little-endian).
@@ -354,7 +354,10 @@ fn keychain(a: &mut Audit, all: bool) {
     a.info(
         "keychain",
         KEYCHAIN,
-        format!("{all_items} items. {only} are \"this device only\": unreadable here, and lost on a restore to another device."),
+        format!(
+            "{all_items} items. {only} are \"this device only\": they come back only on this same device, erased or not. \
+             Class 12 items and Secure Enclave keys are never in a backup."
+        ),
     );
     if all {
         for (class, kinds) in &by_class {
