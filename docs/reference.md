@@ -224,6 +224,7 @@ ibt -b "$B" audit --all                          # everything: every network ser
 | `managed` | Managed Preferences from profiles or Screen Time | proxy keys, or web filter settings on |
 | `profile`, `supervised` | Installed configuration profiles, and the supervision flag | a profile not from iOS, or with device management, root certificate, proxy, VPN, DNS or filter payloads |
 | `cert` | Certificates in the trust store | a certificate is a trusted root: its owner can read HTTPS traffic |
+| `keychain` | Keychain item count by protection class. "This device only" items cannot be read from the backup, and a restore to another device drops them. `--all` shows each class. | never |
 | `jailbreak` | Data of jailbreak tools, package managers, sideloaders and known tweaks | always |
 | `launchd` | System services that are turned off | a service for iOS updates is off |
 | `orphan` | Data of apps that the backup does not list as installed | (note only) |

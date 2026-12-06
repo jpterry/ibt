@@ -1,6 +1,6 @@
 //! Report settings and files that change how the device behaves and survive a restore:
 //! proxies, VPN and DNS configs, content filters, profiles, supervision, trusted root
-//! certificates, jailbreak traces, disabled system services and orphan app data.
+//! certificates, keychain item classes, jailbreak traces, disabled system services and orphan app data.
 //! Read only. Each finding names the DOMAIN/PATH (and key path) to pass to `repack`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,6 +15,7 @@ use crate::FLAG_FILE;
 const SYSCONFIG: &str = "SystemPreferencesDomain/SystemConfiguration/preferences.plist";
 const NETEXT: &str = "SystemPreferencesDomain/com.apple.networkextension.plist";
 const PROFILES: &str = "SysSharedContainerDomain-systemgroup.com.apple.configurationprofiles/Library/ConfigurationProfiles/";
+const KEYCHAIN: &str = "KeychainDomain/keychain-backup.plist";
 const LAUNCHD_DISABLED: &str = "DatabaseDomain/com.apple.xpc.launchd/disabled.plist";
 const TRUST_STORES: [&str; 2] =
     ["KeychainDomain/TrustStore.sqlite3", "ProtectedDomain/trustd/private/TrustStore.sqlite3"];
@@ -141,6 +142,7 @@ fn run(mut a: Audit, entries: &[Entry], dir: Option<&Path>, all: bool) -> Result
     managed(a, entries);
     profiles(a, entries);
     certificates(a)?;
+    keychain(a, all);
     jailbreak(a, entries);
     launchd(a, all);
     if let Some(dir) = dir {
@@ -329,6 +331,55 @@ fn certificates(a: &mut Audit) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Count keychain items by protection class. The class is in plain text at the start of each
+/// item, so no key is needed. Items marked "this device only" have class keys locked to the
+/// old device's hardware: nobody can read them from the backup, and a restore to another
+/// device drops them. That is why some apps ask for a new login after such a restore.
+fn keychain(a: &mut Audit, all: bool) {
+    let Some(Value::Dictionary(kc)) = a.plist(KEYCHAIN) else { return };
+    // Item header: u32 version, u32 class (little-endian).
+    let mut by_class: BTreeMap<u32, BTreeMap<&str, usize>> = BTreeMap::new();
+    for (table, kind) in [("genp", "passwords"), ("inet", "web passwords"), ("cert", "certificates"), ("keys", "keys")] {
+        for item in kc.get(table).and_then(Value::as_array).into_iter().flatten() {
+            let Some(d) = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data) else { continue };
+            let Some(c) = d.get(4..8) else { continue };
+            *by_class.entry(u32::from_le_bytes(c.try_into().unwrap())).or_default().entry(kind).or_default() += 1;
+        }
+    }
+    let total = |c: &BTreeMap<&str, usize>| c.values().sum::<usize>();
+    let only: usize = by_class.iter().filter(|(c, _)| device_only(**c)).map(|(_, m)| total(m)).sum();
+    let all_items: usize = by_class.values().map(total).sum();
+    a.info(
+        "keychain",
+        KEYCHAIN,
+        format!("{all_items} items. {only} are \"this device only\": unreadable here, and lost on a restore to another device."),
+    );
+    if all {
+        for (class, kinds) in &by_class {
+            let list = kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
+            a.info("keychain", KEYCHAIN, format!("class {class} ({}): {list}", class_name(*class)));
+        }
+    }
+}
+
+// Keychain class numbers from Apple's keystore: 6-8 move to a new device, 9-12 do not.
+fn device_only(class: u32) -> bool {
+    (9..=12).contains(&class)
+}
+
+fn class_name(class: u32) -> &'static str {
+    match class {
+        6 => "when unlocked",
+        7 => "after first unlock",
+        8 => "always",
+        9 => "when unlocked, this device only",
+        10 => "after first unlock, this device only",
+        11 => "always, this device only",
+        12 => "when passcode set, this device only",
+        _ => "unknown",
+    }
 }
 
 fn jailbreak(a: &mut Audit, entries: &[Entry]) {
