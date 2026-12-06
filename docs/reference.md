@@ -4,7 +4,7 @@ Details for each job. For the short version, see the [README](../README.md). For
 
 ## Install details
 
-Every push to `main` rebuilds the `latest` prerelease. Tags named `v*` make versioned releases. The binary is universal and not signed or notarized, so a browser download needs `xattr -d com.apple.quarantine ibt`. To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
+Every push to `main` rebuilds the `latest` prerelease. To make a versioned release, change `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and push to `main`. The release workflow tags the commit `v<version>` and publishes the release, with notes that list the commits since the last release. The binary is universal and not signed or notarized, so a browser download needs `xattr -d com.apple.quarantine ibt`. To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
 
 ## Setup
 
