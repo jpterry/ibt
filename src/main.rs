@@ -60,6 +60,9 @@ enum Cmd {
     /// the original. Run it before `repack`. It also confirms the password.
     #[command(alias = "roundtrip")]
     CheckRepack,
+    /// Check that the backup is complete: every file in the manifest is on disk, and nothing
+    /// else is. Then run the check-repack test.
+    Verify,
     /// Search decrypted file contents (case-insensitive). Plists print exact key paths.
     Scan {
         patterns: Vec<String>,
@@ -166,7 +169,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let b = Backup::open(&dir, &Authentication::Password(password()?)).context("open new backup")?;
-            return check_repack(&b, &dir);
+            return verify(&b, &dir);
         }
         // An `extract` output folder: audit the decrypted files, no password needed.
         Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => return audit::audit_export(&cli.backup, *all),
@@ -239,6 +242,7 @@ fn main() -> Result<()> {
             unreachable!("handled above")
         }
         Cmd::CheckRepack => check_repack(&backup, &cli.backup)?,
+        Cmd::Verify => verify(&backup, &cli.backup)?,
     }
     Ok(())
 }
@@ -394,6 +398,56 @@ fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Writt
 
 fn open(path: &PathBuf) -> Result<Backup> {
     Backup::open(path, &Authentication::Password(password()?)).context("open backup")
+}
+
+/// Compare the backup folder with its manifest. A backup keeps each file as `xx/<fileID>`,
+/// where xx is the first two hex digits. Folders and symlinks exist only in the manifest.
+fn verify(backup: &Backup, dir: &Path) -> Result<()> {
+    let entries = backup.entries()?;
+    let mut want: std::collections::HashSet<&str> =
+        entries.iter().filter(|e| e.flags == FLAG_FILE).map(|e| e.file_id.as_str()).collect();
+    let files = want.len();
+    let (mut extra, mut empty) = (vec![], 0usize);
+    for top in fs::read_dir(dir)? {
+        let top = top?;
+        let name = top.file_name().to_string_lossy().into_owned();
+        let blob_dir = name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()) && top.file_type()?.is_dir();
+        if !blob_dir {
+            if !["Manifest.db", "Manifest.plist", "Info.plist", "Status.plist"].contains(&name.as_str()) {
+                extra.push(name);
+            }
+            continue;
+        }
+        for f in fs::read_dir(top.path())? {
+            let f = f?;
+            let id = f.file_name().to_string_lossy().into_owned();
+            if f.file_type()?.is_file() && id.starts_with(&name) && want.remove(id.as_str()) {
+                empty += (f.metadata()?.len() == 0) as usize;
+            } else {
+                extra.push(format!("{name}/{id}"));
+            }
+        }
+    }
+    let missing: Vec<&str> = want.into_iter().collect();
+    for m in &missing {
+        println!("missing  {m}");
+    }
+    for x in &extra {
+        println!("extra    {x}");
+    }
+    println!(
+        "{} entries: {} files on disk ({empty} iCloud-only, no data), {} missing, {} extra",
+        entries.len(),
+        files - missing.len(),
+        missing.len(),
+        extra.len()
+    );
+    // ponytail: extra files don't stop a restore, but they mean something else wrote here.
+    ensure!(missing.is_empty(), "{} files from the manifest are missing; this backup is incomplete", missing.len());
+    if !extra.is_empty() {
+        eprintln!("warning: {} files that the manifest does not list", extra.len());
+    }
+    check_repack(backup, dir)
 }
 
 /// Re-encrypt the decrypted Manifest.db and require byte-identical output.

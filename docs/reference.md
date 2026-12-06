@@ -56,7 +56,7 @@ The full steps, from backup to restore, are in [clean-restore.md](clean-restore.
 ```sh
 B="$HOME/Library/Application Support/MobileSync/Backup/<UDID>"
 
-ibt -b "$B" check-repack                         # password right, and ibt can rewrite this backup
+ibt -b "$B" verify                               # backup complete, password right, ibt can rewrite it
 ibt -b "$B" detect mybloxx                       # report only (alias: myxxdev)
 ibt -b "$B" repack "$B.clean" --detect mybloxx   # write a clean copy, then verify it
 
@@ -78,7 +78,7 @@ To see what a target covers before you delete it, run `ibt -b "$B" ls TARGET`.
 
 ### How repack works
 
-1. `check-repack` decrypts `Manifest.db`, encrypts it again with the same key and compares the result with the original. The two must match byte for byte. A match proves that the password is right and that `ibt` encrypts the same way as iOS. Run it first.
+1. `check-repack` decrypts `Manifest.db`, encrypts it again with the same key and compares the result with the original. The two must match byte for byte. A match proves that the password is right and that `ibt` encrypts the same way as iOS. Run it first, or run `verify`, which also runs it.
 2. `repack` clones the backup with `clonefile`, an APFS feature. The clone copies no data, so it takes seconds and almost no space. OUT must be on the same volume as the backup.
 3. It changes only the targeted files and `Manifest.db`. An edited plist keeps its file key and its encoding, and `repack` updates the size that `Manifest.db` records for it. The edited files stay encrypted on disk.
 4. It reopens OUT and checks each change. If any step fails, it deletes OUT, so you cannot restore a half-written backup.
@@ -172,7 +172,7 @@ If several devices are connected, add `--udid`. The error message lists the UDID
 
 `backup` makes only encrypted backups. It does not need the password, because the device keeps it. If encryption is off, `backup` stops. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data, call history and website data. Turn encryption on in Finder, or pass `--allow-unencrypted`.
 
-When the backup ends, `backup` opens it with your password and runs `check-repack`. A wrong password fails here, before you erase anything.
+When the backup ends, `backup` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 
 If the backup folder already exists, the device updates it in place (an incremental backup). `backup` first clones the folder to `<UDID>.prev`:
 
@@ -192,6 +192,19 @@ If the device already waits in Setup after an erase, `restore` skips step 1. `ib
 After the restore, sign in to Settings → [your name] → Media & Purchases. Until you do, iOS does not download your apps. If they still do not download, get them from App Store → Purchased → "Not on this iPhone". Each app gets its restored data when it installs.
 
 `backup` and `restore` are new and not fully tested on real devices yet. Until they are, use Finder for a device that you care about.
+
+## Verify a backup
+
+```sh
+ibt -b "$B" verify
+```
+
+`verify` checks that the backup is complete. A backup stores each file as `xx/<fileID>`. Folders and symlinks exist only as rows in `Manifest.db`. `verify` compares the two:
+
+- `missing`: a file that the manifest lists, but that is not on disk. `verify` fails. Do not restore this backup.
+- `extra`: a file on disk that the manifest does not list, for example a `.DS_Store` from Finder. `verify` warns. A restore ignores these files.
+
+Then it runs the `check-repack` test. It reads no file contents, so it takes seconds.
 
 ## Audit a backup
 

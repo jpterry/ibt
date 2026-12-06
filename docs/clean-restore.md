@@ -100,7 +100,7 @@ If you forgot an old backup password, go to Settings → General → Transfer or
 ### A3. Detect and repack
 
 ```sh
-ibt -b "$BK/$UDID" check-repack                           # password right, and ibt can rewrite this backup
+ibt -b "$BK/$UDID" verify                                 # backup complete, password right, ibt can rewrite it
 ibt -b "$BK/$UDID" detect mybloxx                         # read-only report
 ibt -b "$BK/$UDID" repack "$BK/$UDID.clean" --detect mybloxx
 ```
@@ -170,7 +170,7 @@ ibt doctor "$BK"                          # B0: Find My, encryption, link speed,
   ibt backup "$BK"                        # writes $BK/$UDID
   ```
   `backup` only makes encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data and more, so a restore from it loses them. If encryption is off on the device, `backup` stops. Turn encryption on in Finder first (see A2). To make an unencrypted backup anyway, add `--allow-unencrypted`.
-  When the backup finishes, `ibt` opens it with your password and runs `check-repack`. A wrong password fails here, before you erase anything.
+  When the backup finishes, `ibt` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
 - B4. You do not need to swap folders. `restore` accepts any folder name.
 - B5. You do not need to erase the device yourself. `restore` erases it first, as Finder does.
