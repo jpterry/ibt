@@ -36,7 +36,7 @@
 ## Work
 
 - Build and test: `cargo test`. `IBT_REAL_BACKUP=… cargo test generator_matches_real_backup -- --nocapture` compares the fake backup with a real one.
-- Format: `cargo fmt -- --config max_width=120,use_small_heuristics=Max`. Plain `cargo fmt` rewrites everything.
+- Format: `cargo fmt` (`rustfmt.toml`). CI fails on unformatted code and runs `cargo audit`.
 - Password: `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else a prompt.
 - Style: minimal code (reuse, std, existing deps first). Comments say why. Docs and user replies use plain, short STE-style sentences.
 - Release: `.github/workflows/release.yml`. MAJOR.MINOR come from Cargo.toml. The patch number is the highest tag + 1.
