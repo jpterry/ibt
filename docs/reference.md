@@ -144,6 +144,7 @@ ibt -b "$B" extract OUT --list list.txt               # or pipe: ... ls ... | ib
 OUT/
   files/<domain>/<path>                      the decrypted files, with their original dates
   index.tsv                                  every entry, with its status
+  Manifest.db                                the backup's index, decrypted: metadata and wrapped keys of every entry
   Manifest.plist, Info.plist, Status.plist   copied from the backup: app list, device, backup date
 ```
 

@@ -287,6 +287,10 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
             fs::copy(backup.backup_path.join(f), out.join(f))?;
         }
     }
+    // The decrypted index of the whole backup: every entry's metadata and wrapped file key.
+    // With it, an export holds everything needed to rebuild the backup.
+    fs::copy(backup.manifest_db_path(), out.join("Manifest.db"))?;
+    fs::set_permissions(out.join("Manifest.db"), fs::Permissions::from_mode(0o600))?;
     let files = out.join("files");
     let mut index = io::BufWriter::new(fs::File::create(out.join("index.tsv"))?);
     writeln!(index, "status\tkind\tsize\tactual\tmtime\tmode\tfile_id\tdomain\tpath")?;
