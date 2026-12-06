@@ -66,6 +66,8 @@ enum Cmd {
     Verify,
     /// Search decrypted file contents (case-insensitive). Plists print exact key paths.
     Scan {
+        /// Text to find. Any pattern can match. An empty pattern would match every file.
+        #[arg(required = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         patterns: Vec<String>,
         /// Domain name, exact or glob (e.g. 'AppDomain-*').
         #[arg(long)]
