@@ -39,6 +39,7 @@ ibt doctor "$B"                                  # check device and disk before 
 Clean a backup:
 
 ```sh
+ibt -b "$B" audit                                # list proxies, VPNs, profiles, root certificates, jailbreak traces
 ibt -b "$B" detect mybloxx                       # find known leftovers
 ibt -b "$B" repack "$B.clean" --detect mybloxx   # write a clean, verified copy
 ibt -b "$B" repack "$B.clean" --delete AppDomain-com.example.app   # or remove anything by hand

@@ -14,6 +14,7 @@ use crabapple::{
 };
 
 mod apfs;
+mod audit;
 mod detect;
 mod device;
 mod repack;
@@ -93,6 +94,13 @@ enum Cmd {
         dir: PathBuf,
         #[arg(long)]
         udid: Option<String>,
+    },
+    /// Report proxies, VPN/DNS/filter configs, profiles, trusted root certificates, jailbreak
+    /// traces, disabled services and orphan app data. Read only.
+    Audit {
+        /// Also list everything else: every network service, app, domain and disabled service.
+        #[arg(long)]
+        all: bool,
     },
     /// Run detection rules and print the repack that would fix what they find.
     Detect {
@@ -190,6 +198,7 @@ fn main() -> Result<()> {
         }
         Cmd::Extract { out, filter } => extract(&backup, &out, filter.apply(backup.entries()?)?)?,
         Cmd::Scan { patterns, domain, max_size } => scan::scan(&backup, &patterns, domain.as_deref(), max_size)?,
+        Cmd::Audit { all } => audit::audit(&backup, &cli.backup, all)?,
         Cmd::Detect { rules } => {
             let plan = detect::detect(&backup, &rules)?;
             println!("plan: delete {:?}", plan.deletes);

@@ -183,6 +183,31 @@ After the restore, sign in to Settings → [your name] → Media & Purchases. Un
 
 `backup` and `restore` are new and not fully tested on real devices yet. Until they are, use Finder for a device that you care about.
 
+## Audit a backup
+
+`audit` lists the settings and files that change how a device behaves and survive a restore. It reads only. Each line names the `DOMAIN/PATH` (and the key path, after `:`) to pass to `repack --delete` or `--edit`.
+
+```sh
+ibt -b "$B" audit                                # findings
+ibt -b "$B" audit --all                          # everything: every network service, app, domain and disabled service
+```
+
+| Area | What it reports | warn when |
+|---|---|---|
+| `proxy` | Proxies and PAC files in network settings | a proxy is on |
+| `vpn`, `netext` | VPN services, and VPN, DNS, content filter and relay configs from apps | a config can see or redirect traffic (DNS, filter, relay) |
+| `managed` | Managed Preferences from profiles or Screen Time | proxy keys, or web filter settings on |
+| `profile`, `supervised` | Installed configuration profiles, and the supervision flag | a profile not from iOS, or with device management, root certificate, proxy, VPN, DNS or filter payloads |
+| `cert` | Certificates in the trust store | a certificate is a trusted root: its owner can read HTTPS traffic |
+| `jailbreak` | Data of jailbreak tools, package managers, sideloaders and known tweaks | always |
+| `launchd` | System services that are turned off | a service for iOS updates is off |
+| `orphan` | Data of apps that the backup does not list as installed | (note only) |
+| `cruft` | Network settings of older device models | (note only) |
+
+A `warn` is not always bad. A work VPN or a profile from your employer is real. Check each one before you remove it.
+
+Not covered yet: provisioning profiles of sideloaded apps (`MobileDeviceDomain/ProvisioningProfiles/mis.db`).
+
 ## Other commands
 
 ```sh
