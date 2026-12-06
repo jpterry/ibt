@@ -232,11 +232,11 @@ Not covered yet: provisioning profiles of sideloaded apps (`MobileDeviceDomain/P
 
 ```sh
 ibt -b "$B" scan mybloxx myxxdev                       # any pattern can match
-ibt -b "$B" scan proxy --domain Managed                # only domains that contain "Managed"
+ibt -b "$B" scan proxy --domain 'Managed*'             # domain exact or glob, as in ls
 ibt -b "$B" scan proxy --max-size 1000000              # skip files over 1 MB (default 16 MiB)
 ```
 
-A match in a plist prints `DOMAIN/PATH:KEY/PATH = value [fileID]`. You can paste the part before ` = ` into `repack --edit`, unless the key path contains `<data>` (a plist inside a data value). A match in any other file prints `(binary match)`. `--domain` here matches any part of the domain name. In `ls` and `extract`, `--domain` must match the whole name or a glob.
+A match in a plist prints `DOMAIN/PATH:KEY/PATH = value [fileID]`. You can paste the part before ` = ` into `repack --edit`, unless the key path contains `<data>` (a plist inside a data value). A match in any other file prints `(binary match)`.
 
 ## Other commands
 

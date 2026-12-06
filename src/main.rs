@@ -67,7 +67,7 @@ enum Cmd {
     /// Search decrypted file contents (case-insensitive). Plists print exact key paths.
     Scan {
         patterns: Vec<String>,
-        /// Only domains containing this text.
+        /// Domain name, exact or glob (e.g. 'AppDomain-*').
         #[arg(long)]
         domain: Option<String>,
         /// Skip files bigger than this (settings are small; photos are not).
@@ -559,14 +559,16 @@ impl Filter {
                     }
                 };
                 by_name
-                    && self
-                        .domain
-                        .as_deref()
-                        .is_none_or(|d| if d.contains(['*', '?']) { glob(d, &e.domain) } else { d == e.domain })
+                    && self.domain.as_deref().is_none_or(|d| domain_matches(d, &e.domain))
                     && self.kind.is_none_or(|k| k.to_possible_value().is_some_and(|v| v.get_name() == kind(e.flags)))
             })
             .collect())
     }
+}
+
+/// `--domain` in `ls`, `extract` and `scan`: an exact name, or a glob with * or ?.
+pub fn domain_matches(pat: &str, domain: &str) -> bool {
+    if pat.contains(['*', '?']) { glob(pat, domain) } else { pat == domain }
 }
 
 /// `*` matches any run of characters (including '/'), `?` one character.

@@ -13,7 +13,7 @@ pub fn scan(backup: &Backup, patterns: &[String], domain: Option<&str>, max_size
         .entries()?
         .into_iter()
         .filter(|e| e.flags == FLAG_FILE && e.metadata.size > 0 && e.metadata.size <= max_size)
-        .filter(|e| domain.is_none_or(|d| e.domain.contains(d)))
+        .filter(|e| domain.is_none_or(|d| crate::domain_matches(d, &e.domain)))
         .collect();
     eprintln!("scanning {} files <= {max_size} bytes", entries.len());
 
