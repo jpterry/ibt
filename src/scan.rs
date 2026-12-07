@@ -8,14 +8,16 @@ use crate::source::Source;
 
 pub fn scan(src: &Source, patterns: &[String], domain: Option<&str>, max_size: u64) -> Result<()> {
     let pats: Vec<String> = patterns.iter().map(|p| p.to_ascii_lowercase()).collect();
-    let in_domain: Vec<_> =
-        src.entries().iter().filter(|e| domain.is_none_or(|d| crate::domain_matches(d, &e.domain))).collect();
+    let in_domain: Vec<_> = src
+        .entries()
+        .iter()
+        .filter(|e| e.kind == "file" && domain.is_none_or(|d| crate::domain_matches(d, &e.domain)))
+        .collect();
     // Fail before any decrypt: a wrong --domain would otherwise scan nothing and look like "no match".
     if let Some(d) = domain {
-        ensure!(!in_domain.is_empty(), "no files to scan: --domain {d} matches no domain");
+        ensure!(!in_domain.is_empty(), "no files to scan: --domain {d} matches no files");
     }
-    let entries: Vec<_> =
-        in_domain.into_iter().filter(|e| e.kind == "file" && e.size > 0 && e.size <= max_size).collect();
+    let entries: Vec<_> = in_domain.into_iter().filter(|e| e.size > 0 && e.size <= max_size).collect();
     ensure!(!entries.is_empty(), "no files to scan: none under --max-size {max_size}");
     eprintln!("scanning {} files <= {max_size} bytes", entries.len());
 

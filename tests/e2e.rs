@@ -150,6 +150,7 @@ fn contents() -> Vec<(String, Item)> {
             ])),
         ),
         (p("AppDomain-com.example.app/Documents"), Item::Dir),
+        (p("CameraRollDomain/Media"), Item::Dir),
         (p(APP_DOC), Item::File(b"hello from the app".to_vec(), 1)),
         (p(ODD_NAME), Item::File(b"odd".to_vec(), 4)),
         (p(ICLOUD), Item::Evicted),
@@ -452,8 +453,15 @@ fn empty_selection_fails_fast() {
     assert_fails(&b, &["ls", "nomatch-xyz"], "no entries match");
     assert_fails(&b, &["extract", o, "nomatch-xyz"], "no entries match");
     assert!(!Path::new(o).exists(), "nothing is written");
-    assert_fails(&b, &["scan", "x", "--domain", "NoSuchDomain"], "--domain NoSuchDomain matches no domain");
+    assert_fails(&b, &["scan", "x", "--domain", "NoSuchDomain"], "--domain NoSuchDomain matches no files");
     assert_fails(&b, &["scan", "x", "--max-size", "1"], "none under --max-size 1");
+    // A domain that holds only folders has no files to scan: not the size filter's fault.
+    assert_fails(&b, &["scan", "x", "--domain", "CameraRollDomain"], "--domain CameraRollDomain matches no files");
+    // An OUT that already exists is not ours to remove.
+    let pre = t.0.join("pre");
+    fs::create_dir(&pre).unwrap();
+    assert_fails(&b, &["extract", pre.to_str().unwrap(), "nomatch-xyz"], "no entries match");
+    assert!(pre.is_dir() && fs::read_dir(&pre).unwrap().next().is_none(), "pre-existing OUT must stay, empty");
     // A real search with no hit is a result, not an error.
     assert!(ok(&b, &["scan", "nomatch-xyz"]).contains("0 files matched"));
 }

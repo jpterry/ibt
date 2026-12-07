@@ -148,6 +148,11 @@ fn main() -> Result<()> {
         (None, Cmd::Extract { out, .. }) => out.join(".ibt-tmp"),
         _ => std::env::temp_dir(),
     };
+    // Only what this run creates may be removed if `extract` finds nothing to do.
+    let made = match &cli.cmd {
+        Cmd::Extract { out, .. } => Some((!out.exists(), !base.exists())),
+        _ => None,
+    };
     fs::create_dir_all(&base)?;
     let tmp = mkdtemp(&base)?;
     // SAFETY: single-threaded; nothing else reads the environment yet.
@@ -242,9 +247,15 @@ fn main() -> Result<()> {
             let src = source::Source::backup(&backup)?;
             let sel = filter.apply(src.entries())?;
             if sel.is_empty() {
-                // `main` made OUT/.ibt-tmp to open the backup. Leave no OUT behind (remove_dir keeps a non-empty one).
-                let _ = fs::remove_dir_all(out.join(".ibt-tmp"));
-                let _ = fs::remove_dir(&out);
+                // `main` made OUT/.ibt-tmp to open the backup. Undo what this run made, nothing else.
+                if let Some((out_new, tmp_new)) = made {
+                    if tmp_new {
+                        let _ = fs::remove_dir_all(&base);
+                    }
+                    if out_new {
+                        let _ = fs::remove_dir(&out);
+                    }
+                }
                 bail!("no entries match");
             }
             let names: std::collections::HashSet<String> =
