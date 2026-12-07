@@ -202,21 +202,25 @@ fn main() -> Result<()> {
             None => source::Source::export(&cli.backup)?,
         };
         match cli.cmd {
-            Cmd::Info => match &backup {
-                Some(b) => {
-                    let l = b.lockdown();
-                    println!("device:    {} (iOS {})", l.device_name, l.product_version);
-                    println!("encrypted: {}", b.is_encrypted());
-                    println!("entries:   {}", src.entries().len());
-                    println!("domain types: {}", b.query_all_domains()?.len());
-                }
-                None => {
-                    let (name, ios) = export_device(&cli.backup);
-                    println!("device:    {name} (iOS {ios})");
-                    println!("encrypted: no (extract folder)");
-                    println!("entries:   {}", src.entries().len());
-                }
-            },
+            Cmd::Info => {
+                let (name, ios, encrypted) = match &backup {
+                    Some(b) => {
+                        let l = b.lockdown();
+                        (l.device_name.clone(), l.product_version.to_string(), b.is_encrypted().to_string())
+                    }
+                    None => {
+                        let (name, ios) = export_device(&cli.backup);
+                        (name, ios, "no (extract folder)".into())
+                    }
+                };
+                // Same count as crabapple's query_all_domains: the domain up to its first '-'.
+                let types: std::collections::HashSet<_> =
+                    src.entries().iter().map(|e| e.domain.split('-').next().unwrap_or_default()).collect();
+                println!("device:    {name} (iOS {ios})");
+                println!("encrypted: {encrypted}");
+                println!("entries:   {}", src.entries().len());
+                println!("domain types: {}", types.len());
+            }
             Cmd::Ls { filter, long } => {
                 let sel = filter.apply(src.entries())?;
                 ensure!(!sel.is_empty(), "no entries match");
