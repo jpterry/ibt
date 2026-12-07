@@ -59,6 +59,7 @@ Export app data as vCard and other open formats. [Details](docs/reference.md#exp
 ```sh
 ibt -b "$B" export /Volumes/vault/apps           # every data type the backup has
 ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
+ibt -b /Volumes/vault/out export /Volumes/vault/out/exports   # from an extract folder, beside it
 ```
 
 Back up and restore over USB:
@@ -74,7 +75,7 @@ ibt restore /Volumes/External/backups/<UDID>.clean
 ## Docs
 
 - [Clean a device and restore it](docs/clean-restore.md): the full walkthrough, with Finder or with `ibt`.
-- [Extract into an encrypted vault](docs/export.md): set up the disk image, export, check and browse.
+- [Extract into an encrypted vault](docs/export.md): set up the disk image, extract, check and browse.
 - [Reference](docs/reference.md): every command and option, the vault, passwords, detection rules and how `repack` works.
 
 ## Credits

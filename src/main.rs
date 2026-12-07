@@ -59,9 +59,10 @@ enum Cmd {
         #[command(flatten)]
         filter: Filter,
     },
-    /// Write app data as plain files into OUT/<data>: contacts as vCard. No DATA = every type.
-    /// Output is plaintext: point OUT inside an encrypted disk image. -b takes a backup or an
-    /// `extract` folder.
+    /// Write app data as plain files into OUT/<data>: contacts, messages, calendar, calls,
+    /// voicemail and notes. No DATA = every type. -b takes a backup or an extract folder.
+    /// OUT can be an extract folder or a folder in it, such as X/exports, but not its files
+    /// folder or a backup folder. Output is plaintext: point OUT inside an encrypted disk image.
     Export { out: PathBuf, data: Vec<export::Data> },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.

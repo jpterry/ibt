@@ -27,7 +27,7 @@ ibt doctor "$HOME/Library/Application Support/MobileSync/Backup"
 
 ### Pick the backup
 
-Commands that read a backup (`info`, `ls`, `extract`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
+Commands that read a backup (`info`, `ls`, `extract`, `export`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
 
 1. `-b DIR`. It can go before or after the command name: `ibt -b "$B" verify` and `ibt verify -b "$B"` do the same thing.
 2. `IBT_BACKUP`, an environment variable.
@@ -35,7 +35,7 @@ Commands that read a backup (`info`, `ls`, `extract`, `verify`, `check-repack`, 
 
 DIR is the folder named by the device UDID, the one that holds `Manifest.plist`. Finder keeps these folders in `~/Library/Application Support/MobileSync/Backup/`. `ibt` checks for `Manifest.plist` before it asks for the password.
 
-`info`, `ls`, `scan` and `audit` also take an `extract` folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
+`info`, `ls`, `scan`, `audit` and `export` also take an extract folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
 
 `ls`, `extract` and `scan` fail when nothing is selected. They print what matched nothing and write nothing.
 
@@ -117,7 +117,7 @@ ibt -b "$B" scan mybloxx myxxdev                 # plists print exact key paths 
 
 Use this to keep your data as files that you can browse and back up: messages, photos, app data and settings. For a step-by-step setup, see [export.md](export.md).
 
-The export is plaintext and holds all of your private data. Put it inside an encrypted disk image (the vault). [export.md](export.md) shows how to create the vault, keep temp files in it, and browse it read-only.
+The extract folder is plaintext and holds all of your private data. Put it inside an encrypted disk image (the vault). [export.md](export.md) shows how to create the vault, keep temp files in it, and browse it read-only.
 
 ```sh
 ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date>       # everything
@@ -152,7 +152,10 @@ OUT/
   index.tsv                                  every entry, with its status
   Manifest.db                                the backup's index, decrypted: metadata and wrapped keys of every entry
   Manifest.plist, Info.plist, Status.plist   copied from the backup: app list, device, backup date
+  exports/<data>/                            optional: app data from `ibt -b OUT export OUT/exports`
 ```
+
+OUT must not be a backup folder or a folder in one. `extract` refuses it and writes nothing. A later `extract` into the same OUT does not touch export folders.
 
 In `index.tsv`, a tab, line break or backslash in a file name is written as `\t`, `\n` or `\\`. Each entry has one of these statuses:
 
@@ -177,7 +180,15 @@ ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
 ```
 
-`-b` takes a backup or an `extract` folder. An `extract` folder needs no password. Both give byte-identical output.
+`-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
+
+OUT can be an extract folder or a folder in it. This is the usual way to keep exports beside an extract:
+
+```sh
+ibt -b "$O" export "$O/exports"
+```
+
+`export` never changes `index.tsv`, `Manifest.db`, the plists or `files/`. `ls`, `info` and `audit` on the extract folder give the same output after it. OUT must not be a backup folder, a folder in a backup, or a folder in the extract folder's `files/`. `export` refuses it and writes nothing.
 
 | Data | Source in the backup | Output |
 |---|---|---|
@@ -188,7 +199,7 @@ ibt -b "$B" export /Volumes/vault/apps notes
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
 
-Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
 ### contacts
 
@@ -227,17 +238,19 @@ Known limits:
 - An edited message shows its final text only. The edit history is not shown.
 - The page layout is built in. There is no flag to use your own templates.
 - Polls, app messages, link previews and stickers show only their text and attachments.
+- System rows, such as a group rename or a member change, show as empty messages.
 
 ### calendar
 
-Output: one iCalendar file per calendar that has events, `calendar/<title>-<id>.ics`. `<id>` is the calendar's row number, so two calendars with the same title do not collide. An event whose calendar row is missing goes to `calendar/Orphaned.ics`, and that file counts as a calendar. The summary line also counts events skipped because their start date is missing or not a date.
+Output: one iCalendar file per calendar that has events, `calendar/<title>-<id>.ics`. `<id>` is the calendar's row number, so two calendars with the same title do not collide. An event whose calendar row is missing goes to `calendar/Orphaned.ics`, and that file counts as a calendar. The summary line also counts skipped events: the start date is missing or not a date, or an all-day end date is out of range.
 
-Fields: UID, summary, description, location (with its address), URL, start and end, and the recurrence. Times are UTC. An all-day event gets dates, and its end is the day after the last day, as iCalendar wants. A moved occurrence of a repeating event is its own event with `RECURRENCE-ID` and the UID of the series. Hidden events are left out. Events are sorted by start. `DTSTAMP` is the start time, so the same backup always gives the same file.
+Fields: UID, summary, description, location (with its address), URL, start and end, and the recurrence. Times are UTC. An all-day event gets dates, and its end is the day after the last day, as iCalendar wants. A moved occurrence of a repeating event is its own event with `RECURRENCE-ID` and the UID of the series. For an all-day event, `RECURRENCE-ID` is a date. Hidden events are left out. Events are sorted by start. `DTSTAMP` is the start time, so the same backup always gives the same file.
 
 Known limits:
 
-- Recurrence rules keep the frequency, interval, count and end date. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
+- Recurrence rules keep the frequency, interval, and the count or the end date. If iOS stores both, the count is kept, because iCalendar allows only one. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
 - If an event has more than one recurrence rule, only the first is exported.
+- Deleted occurrences of a repeating event are not exported (no `EXDATE`). A cancelled occurrence comes back.
 - Alarms, attendees and Reminders are not exported.
 
 ### calls
@@ -256,7 +269,7 @@ date,direction,answered,duration_s,type,number,name
 - `number`: the phone number or email as the phone stored it.
 - `name`: the contact name for that number or email, else empty.
 
-Rows are sorted by date. A call with a missing or invalid date has an empty `date` field and comes last. The summary line counts these calls. A field with a comma, a quote or a line break is quoted, as CSV wants.
+Rows are sorted by date. A call with a missing or invalid date has an empty `date` field and comes last. The summary line counts these calls. With no calls, `calls.csv` holds the header only. A field with a comma, a quote or a line break is quoted, as CSV wants.
 
 Known limits:
 
@@ -299,7 +312,7 @@ notes/<folder>/<title>-<id>/attachments/<n>-<name>
 ```
 
 - `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first.
-- `<folder>`: the Notes folder name. A note with no folder, or whose folder is missing, goes to `notes/Notes`.
+- `<folder>`: the Notes folder name. A note with no folder, or whose folder is missing, goes to `notes/Notes`. Notes in Recently Deleted are exported too. They go to the folder named by that folder's title, like any other folder.
 - `<title>`: the note title. A note with no title is named `_-<id>`.
 - `<id>`: the note's row number. Two notes with the same title do not collide.
 - `<n>`: the attachment's position in the note. `<name>`: its file name.
@@ -318,7 +331,7 @@ The page keeps:
 
 The page's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the page keeps the time it was written.
 
-The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A table that cannot be read also counts as an attachment that failed, and the page shows `[table]` for it. The page shows `[missing: <type>]` for both. None of these stop the export.
+The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A missing or failed attachment shows `[missing: <type>]` on the page. A table that cannot be read also counts as a failed attachment, but the page shows `[table]` for it. None of these stop the export.
 
 Known limits:
 
@@ -326,6 +339,7 @@ Known limits:
 - Cell formatting in tables is not kept. A cell shows plain text.
 - A table that cannot be read shows `[table]`.
 - Indent is a margin. Nested lists are not nested.
+- A block quote is dropped on list items and monospaced text.
 - Fonts and highlight colors are not kept.
 - Locked notes are skipped. The backup holds them encrypted.
 - Unreadable notes are skipped.
@@ -389,7 +403,7 @@ ibt -b "$B" audit                                # findings
 ibt -b "$B" audit --all                          # everything: every network service, app, domain and disabled service
 ```
 
-`-b` can also name an `extract` output folder. Then `audit` reads the decrypted files and needs no password. It runs the orphan check only if the folder has `Manifest.plist`. Exports from older `ibt` versions do not have it.
+`-b` can also name an extract folder. Then `audit` reads the decrypted files and needs no password. It runs the orphan check only if the folder has `Manifest.plist`. Extract folders from older `ibt` versions do not have it.
 
 | Area | What it reports | warn when |
 |---|---|---|
@@ -450,5 +464,5 @@ It decrypts Manifest.db and the keychain file into `IBT_TMPDIR` and deletes them
 ## Known gaps
 
 - Symlinks appear only in `index.tsv`. crabapple does not expose their targets.
-- `repack` cannot rebuild a backup from an edited export. It works from the original backup and a list of changes.
+- `repack` cannot rebuild a backup from an edited extract folder. It works from the original backup and a list of changes.
 - Only one detection rule exists so far.

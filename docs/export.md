@@ -1,6 +1,6 @@
 # Extract a backup into an encrypted vault
 
-An export is every file from a backup, decrypted: messages, photos, app data and settings. It is plaintext, so it goes into an encrypted disk image (the vault). Unmounted, the vault is just an encrypted file.
+An extract folder holds every file from a backup, decrypted: messages, photos, app data and settings. It is plaintext, so it goes into an encrypted disk image (the vault). Unmounted, the vault is just an encrypted file.
 
 ## 1. Pick an image format
 
@@ -9,7 +9,7 @@ An export is every file from a backup, decrypted: messages, photos, app data and
 | ASIF (`.asif`) | The vault is an archive that you rarely copy. It is one file, and it is faster. |
 | Sparsebundle (`.sparsebundle`) | Time Machine or a cloud service backs up the vault. It is a folder of small parts, so a backup tool copies only the parts that changed. |
 
-Both grow as they fill. The size you give is a limit, not a reservation. Make the limit about 1.5 × the backup size, so later exports fit too.
+Both grow as they fill. The size you give is a limit, not a reservation. Make the limit about 1.5 × the backup size, so later extracts fit too.
 
 ## 2. Create the vault (once)
 
@@ -49,16 +49,16 @@ export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp              # decrypted Manifest.
 
 ## 5. Extract
 
-Use a new dated folder for each export:
+Use a new dated folder for each extract:
 
 ```sh
 B="$HOME/Library/Application Support/MobileSync/Backup/<UDID>"
 ibt -b "$B" extract "/Volumes/ibt-vault/<device>-$(date +%F)"
 ```
 
-`extract` prints progress every 1000 entries. Our test export of a 115 GB iPad backup on an external drive took about 20 minutes.
+`extract` prints progress every 1000 entries. Our test extract of a 115 GB iPad backup on an external drive took about 20 minutes.
 
-To export only part of the backup, add patterns. See [List and pick files](reference.md#list-and-pick-files).
+To extract only part of the backup, add patterns. See [List and pick files](reference.md#list-and-pick-files).
 
 ## 6. Check the result
 
@@ -77,7 +77,7 @@ grep '^fail' "$O/index.tsv"
 | `not-local` | An iCloud Drive file that was only in the cloud. The backup has no bytes for it. Download it from iCloud Drive if you want it. |
 | `fail` | The file did not decrypt. `extract` prints the reason. If it repeats, open an issue. |
 
-To audit the export for proxies, VPNs, profiles and root certificates, run `ibt -b "$O" audit`. It needs no password.
+To audit the extract folder for proxies, VPNs, profiles and root certificates, run `ibt -b "$O" audit`. It needs no password.
 
 ## 7. Browse without changing anything
 
@@ -90,14 +90,14 @@ diskutil image attach --readOnly "/Volumes/External/ibt-vault.asif"
 
 Some places to start:
 
-| Data | Path in the export (inside `files/`) |
+| Data | Path in the extract folder (inside `files/`) |
 |---|---|
 | Messages | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` |
 | Photos | `CameraRollDomain/Media/DCIM` |
 | Notes | `AppDomainGroup-group.com.apple.notes` |
 | An app's data | `AppDomain-<app id>` |
 
-To read messages as web pages, run `ibt -b "$O" export /Volumes/ibt-vault/apps messages`. It needs no password. It writes one HTML page per conversation, with the attachments beside it. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
+To read messages as web pages, run `ibt -b "$O" export "$O/exports" messages`. It needs no password. It writes one HTML page per conversation, with the attachments beside it, in `$O/exports/messages`. It does not change the extract. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
 
 ## 8. Eject when done
 
@@ -105,4 +105,4 @@ To read messages as web pages, run `ibt -b "$O" export /Volumes/ibt-vault/apps m
 diskutil eject /Volumes/ibt-vault
 ```
 
-To free space later, delete old dated export folders inside the vault. A sparsebundle may need `hdiutil compact` to give the space back to the drive.
+To free space later, delete old dated extract folders inside the vault. A sparsebundle may need `hdiutil compact` to give the space back to the drive.
