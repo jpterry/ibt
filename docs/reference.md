@@ -171,6 +171,7 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 ibt -b "$B" export /Volumes/vault/apps              # every data type the backup has
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
+ibt -b "$B" export /Volumes/vault/apps calendar
 ```
 
 `-b` takes a backup or an `extract` folder. An `extract` folder needs no password. Both give byte-identical output.
@@ -179,6 +180,7 @@ ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 |---|---|---|
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
 | `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
+| `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
 
 Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
@@ -219,6 +221,18 @@ Known limits:
 - An edited message shows its final text only. The edit history is not shown.
 - The page layout is built in. There is no flag to use your own templates.
 - Polls, app messages, link previews and stickers show only their text and attachments.
+
+### calendar
+
+Output: one iCalendar file per calendar that has events, `calendar/<title>-<id>.ics`. `<id>` is the calendar's row number, so two calendars with the same title do not collide. The summary line also counts events skipped because their start date is missing or not a date.
+
+Fields: UID, summary, description, location (with its address), URL, start and end, and the recurrence. Times are UTC. An all-day event gets dates, and its end is the day after the last day, as iCalendar wants. A moved occurrence of a repeating event is its own event with `RECURRENCE-ID` and the UID of the series. Hidden events are left out. Events are sorted by start. `DTSTAMP` is the start time, so the same backup always gives the same file.
+
+Known limits:
+
+- Recurrence rules keep the frequency, interval, count and end date. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
+- Alarms, attendees and Reminders are not exported.
+- An event whose calendar row is missing is not exported.
 
 ## Back up and restore over USB
 

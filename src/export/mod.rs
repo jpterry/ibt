@@ -9,6 +9,7 @@ use clap::ValueEnum;
 use crate::source::Source;
 pub use contacts::Names;
 
+pub mod calendar;
 pub mod contacts;
 pub mod messages;
 
@@ -18,6 +19,7 @@ pub enum Data {
     Contacts,
     #[value(alias = "sms")]
     Messages,
+    Calendar,
 }
 
 impl Data {
@@ -31,6 +33,7 @@ impl Data {
         match self {
             Data::Contacts => "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
             Data::Messages => "HomeDomain/Library/SMS/sms.db",
+            Data::Calendar => "HomeDomain/Library/Calendar/Calendar.sqlitedb",
         }
     }
 
@@ -38,6 +41,7 @@ impl Data {
         match self {
             Data::Contacts => contacts::export(src, out, names),
             Data::Messages => messages::export(src, out, names),
+            Data::Calendar => calendar::export(src, out, names),
         }
     }
 }
@@ -105,10 +109,13 @@ pub fn safe_name(s: &str) -> String {
     s
 }
 
-/// Cocoa time: seconds since 2001-01-01 UTC.
-pub fn cocoa(secs: f64) -> DateTime<Utc> {
+/// Cocoa time: seconds since 2001-01-01 UTC. None when the value is not a date (NaN, or past chrono's range).
+pub fn cocoa(secs: f64) -> Option<DateTime<Utc>> {
     let whole = secs.floor();
-    DateTime::from_timestamp(978_307_200 + whole as i64, ((secs - whole) * 1e9) as u32).unwrap_or_default()
+    if !secs.is_finite() || whole.abs() > 1e14 {
+        return None;
+    }
+    DateTime::from_timestamp(978_307_200 + whole as i64, ((secs - whole) * 1e9) as u32)
 }
 
 /// RFC 6350 and RFC 5545 TEXT escapes.
@@ -172,7 +179,9 @@ mod tests {
 
     #[test]
     fn cocoa_epoch() {
-        assert_eq!(cocoa(0.0).to_rfc3339(), "2001-01-01T00:00:00+00:00");
-        assert_eq!(cocoa(86400.5).to_rfc3339(), "2001-01-02T00:00:00.500+00:00");
+        assert_eq!(cocoa(0.0).unwrap().to_rfc3339(), "2001-01-01T00:00:00+00:00");
+        assert_eq!(cocoa(86400.5).unwrap().to_rfc3339(), "2001-01-02T00:00:00.500+00:00");
+        assert_eq!(cocoa(1e15), None);
+        assert_eq!(cocoa(f64::NAN), None);
     }
 }

@@ -201,8 +201,8 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
                 line(format!("{key}:{}", t(v)));
             }
         }
-        if let Ok(secs) = p.bday.parse::<f64>() {
-            line(format!("BDAY:{}", cocoa(secs).format("%Y-%m-%d")));
+        if let Some(d) = p.bday.parse().ok().and_then(cocoa) {
+            line(format!("BDAY:{}", d.format("%Y-%m-%d")));
         }
         for m in book.multi.get(&p.id).into_iter().flatten() {
             let ty =

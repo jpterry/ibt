@@ -196,6 +196,7 @@ fn sqlite_with_wal(sql: &str, wal_sql: &str) -> (Vec<u8>, Vec<u8>) {
     out
 }
 
+const CALENDAR_DB: &str = "HomeDomain/Library/Calendar/Calendar.sqlitedb";
 const SMS_DB: &str = "HomeDomain/Library/SMS/sms.db";
 const SMS_IMAGE: &str = "MediaDomain/Library/SMS/Attachments/ab/12/IMG_0001.JPG";
 const SMS_EVICTED: &str = "MediaDomain/Library/SMS/Attachments/cd/34/IMG_0002.HEIC";
@@ -276,6 +277,42 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
     sqlite_with_wal(&sql, &wal)
 }
 
+/// Cocoa seconds for a Unix time.
+fn cocoa_secs(unix: i64) -> i64 {
+    unix - 978_307_200
+}
+
+/// Calendar "Work" holds a weekly dentist visit (one occurrence moved), an all-day event, a hidden
+/// event and an event whose start date no calendar can hold. "Empty" has no events.
+fn calendar_db() -> Vec<u8> {
+    let (start, end, all_day_end) = (1_709_301_600, 1_709_305_200, 1_709_337_599);
+    let (all_day, moved, moved_from) = (1_709_251_200, 1_710_514_800, 1_710_511_200);
+    sqlite_bytes(&format!(
+        "CREATE TABLE Calendar (ROWID INTEGER PRIMARY KEY, title TEXT);
+         CREATE TABLE Location (ROWID INTEGER PRIMARY KEY, title TEXT, address TEXT);
+         CREATE TABLE CalendarItem (ROWID INTEGER PRIMARY KEY, summary TEXT, description TEXT, location_id INTEGER,
+            start_date REAL, end_date REAL, all_day INTEGER, calendar_id INTEGER, unique_identifier TEXT, url TEXT,
+            orig_item_id INTEGER, orig_date REAL, hidden INTEGER);
+         CREATE TABLE Recurrence (owner_id INTEGER, frequency INTEGER, interval INTEGER, count INTEGER, end_date REAL);
+         INSERT INTO Calendar VALUES (1, 'Work'), (2, 'Empty');
+         INSERT INTO Location VALUES (1, 'Clinic', '1 Main St');
+         INSERT INTO CalendarItem VALUES
+           (1, 'Dentist, 2pm', 'Bring forms', NULL, {s}, {e}, 0, 1, 'dentist-uid', 'https://example.com/d', 0, NULL, 0),
+           (2, 'Holiday', NULL, NULL, {a}, {ae}, 1, 1, 'holiday-uid', NULL, 0, NULL, 0),
+           (3, 'Dentist, 2pm', NULL, 1, {m}, {m} + 3600, 0, 1, 'moved-uid', NULL, 1, {mf}, 0),
+           (4, 'Secret', NULL, NULL, {s}, {e}, 0, 1, 'secret-uid', NULL, 0, NULL, 1),
+           (5, 'Far future', NULL, NULL, 1e15, 1e15, 0, 1, 'far-uid', NULL, 0, NULL, 0);
+         INSERT INTO Recurrence VALUES (1, 2, 1, 4, NULL), (2, 1, 2, 0, {u});",
+        s = cocoa_secs(start),
+        e = cocoa_secs(end),
+        a = cocoa_secs(all_day),
+        ae = cocoa_secs(all_day_end),
+        m = cocoa_secs(moved),
+        mf = cocoa_secs(moved_from),
+        u = cocoa_secs(1_710_028_800),
+    ))
+}
+
 fn contents() -> Vec<(String, Item)> {
     let p = |s: &str| s.to_string();
     let file = |v: &Value| Item::File(plist_bin(v), 3);
@@ -309,6 +346,8 @@ fn contents() -> Vec<(String, Item)> {
         (p("HomeDomain/Library/AddressBook"), Item::Dir),
         (p(ADDRESS_BOOK), Item::File(address_book(), 3)),
         (p(ADDRESS_IMAGES), Item::File(address_images(), 3)),
+        (p("HomeDomain/Library/Calendar"), Item::Dir),
+        (p(CALENDAR_DB), Item::File(calendar_db(), 3)),
         (p(SMS_DB), Item::File(sms.0, 3)),
         (format!("{SMS_DB}-wal"), Item::File(sms.1, 3)),
         (p(SMS_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
@@ -903,7 +942,7 @@ fn without_contacts() -> Vec<(String, Item)> {
 /// The standard entries without any app data that `export` reads.
 fn without_app_data() -> Vec<(String, Item)> {
     let mut c = without_contacts();
-    c.retain(|(n, _)| !n.contains("/SMS/"));
+    c.retain(|(n, _)| !n.contains("/SMS/") && !n.contains("/Calendar"));
     c
 }
 
@@ -942,6 +981,47 @@ fn export_contacts() {
 }
 
 #[test]
+fn export_calendar() {
+    let t = Tmp::new("export-calendar");
+    let out = export_both(&t, &["calendar"]);
+    assert_eq!(list(&out.join("calendar")), ["Work-1.ics"]);
+    let ics = fs::read_to_string(only_file(&out.join("calendar"))).unwrap();
+    assert!(ics.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
+    assert!(ics.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n"));
+    assert_eq!(ics.matches("BEGIN:VEVENT\r\n").count(), 3);
+    assert!(ics.contains("SUMMARY:Dentist\\, 2pm\r\n"));
+    assert!(ics.contains("UID:dentist-uid\r\n"));
+    assert!(ics.contains("DESCRIPTION:Bring forms\r\n"));
+    assert!(ics.contains("URL:https://example.com/d\r\n"));
+    assert!(ics.contains("DTSTART:20240301T140000Z\r\nDTEND:20240301T150000Z\r\n"));
+    assert!(ics.contains("RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4\r\n"));
+    // No COUNT when it is 0. UNTIL has the type of DTSTART.
+    assert!(ics.contains("RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20240310\r\n"), "{ics}");
+    // All-day: iOS stores the last day, iCalendar wants the day after.
+    assert!(ics.contains("DTSTART;VALUE=DATE:20240301\r\nDTEND;VALUE=DATE:20240302\r\n"));
+    // A moved occurrence keeps the parent's UID and says which occurrence it replaces.
+    assert!(ics.contains("UID:dentist-uid\r\nRECURRENCE-ID:20240315T140000Z\r\n"), "{ics}");
+    assert!(!ics.contains("moved-uid"));
+    assert!(ics.contains("LOCATION:Clinic\\, 1 Main St\r\n"));
+    // DTSTAMP is the start, not the export time, and is a date-time even for an all-day event.
+    assert!(ics.contains("DTSTAMP:20240301T140000Z\r\n"));
+    assert!(ics.contains("DTSTAMP:20240301T000000Z\r\n"));
+    assert!(!ics.contains("Secret"));
+    assert!(!ics.contains("Far future") && !ics.contains("1970"));
+    assert!(ics.find("DTSTART:20240301T140000Z") < ics.find("RECURRENCE-ID"));
+    // Sorted by start: the all-day event (midnight) comes before the 2pm visit.
+    assert!(ics.find("DTSTART;VALUE=DATE:20240301") < ics.find("DTSTART:20240301T140000Z"));
+}
+
+#[test]
+fn export_calendar_summary() {
+    let t = Tmp::new("export-calendar-summary");
+    let out = t.0.join("out");
+    let text = ok(&fixture(&t), &["export", out.to_str().unwrap(), "calendar"]);
+    assert!(text.contains("calendar: 1 calendars, 3 events, 1 skipped\n"), "{text}");
+}
+
+#[test]
 fn export_nothing_fails_fast() {
     let t = Tmp::new("export-nothing");
     let b = t.0.join("backup");
@@ -951,7 +1031,7 @@ fn export_nothing_fails_fast() {
     assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts\n");
     assert!(!out.exists(), "OUT must not be created");
     // No DATA means every data type, so the message names them all.
-    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages");
+    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages, calendar");
     assert!(!out.exists(), "OUT must not be created");
 }
 
@@ -976,15 +1056,31 @@ fn export_without_data_means_everything() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap()]);
-    for d in ["contacts", "messages"] {
+    for d in ["contacts", "messages", "calendar"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
-    assert_eq!(subdirs(&out), ["contacts", "messages"]);
+    assert_eq!(subdirs(&out), ["calendar", "contacts", "messages"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
-    for secret in ["Alice", "Bob", "555", "example.com", "Main St", "hi <b>", "hello", "book", "IMG_", "Audio"] {
+    assert!(text.contains("calendar: 1 calendars, 3 events, 1 skipped"), "{text}");
+    for secret in [
+        "Dentist",
+        "Clinic",
+        "Secret",
+        "Holiday",
+        "Alice",
+        "Bob",
+        "555",
+        "example.com",
+        "Main St",
+        "hi <b>",
+        "hello",
+        "book",
+        "IMG_",
+        "Audio",
+    ] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
 }
