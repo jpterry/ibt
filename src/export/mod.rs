@@ -14,6 +14,7 @@ pub mod calls;
 pub mod contacts;
 pub mod messages;
 pub mod notes;
+mod notes_table;
 pub mod voicemail;
 
 /// What `export` can write. Variant order is run order.

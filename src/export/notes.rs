@@ -8,7 +8,7 @@ use flate2::read::GzDecoder;
 use minijinja::{Environment, HtmlEscape, context};
 use rusqlite::Connection;
 
-use super::{Copies, Data, Names, cocoa, href, safe_name, write};
+use super::{Copies, Data, Names, cocoa, href, notes_table::table_html, safe_name, write};
 use crate::source::{Entry, Source};
 
 const DOMAIN: &str = "AppDomainGroup-group.com.apple.notes";
@@ -34,7 +34,7 @@ fn varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
 
 /// One protobuf field value, by wire type.
 #[derive(Debug, PartialEq)]
-enum Field<'a> {
+pub(super) enum Field<'a> {
     Varint(u64),
     Fixed64,
     Bytes(&'a [u8]),
@@ -43,7 +43,7 @@ enum Field<'a> {
 
 /// Every field of a protobuf message in order, repeated fields included.
 /// The walk ends at the first field that is cut short or has an unknown wire type.
-fn fields(buf: &[u8]) -> impl Iterator<Item = (u32, Field<'_>)> {
+pub(super) fn fields(buf: &[u8]) -> impl Iterator<Item = (u32, Field<'_>)> {
     let mut pos = 0;
     let take = move |pos: &mut usize, n: usize| {
         let end = pos.checked_add(n)?;
@@ -73,7 +73,7 @@ fn fields(buf: &[u8]) -> impl Iterator<Item = (u32, Field<'_>)> {
 }
 
 /// The body of the first length-delimited field `num`. None if it is absent or the message is cut short first.
-fn field(buf: &[u8], num: u32) -> Option<&[u8]> {
+pub(super) fn field(buf: &[u8], num: u32) -> Option<&[u8]> {
     fields(buf).find_map(|(n, f)| match f {
         Field::Bytes(b) if n == num => Some(b),
         _ => None,
@@ -188,7 +188,7 @@ fn decode(gzipped: &[u8]) -> Option<(String, Vec<Run>)> {
     Some((text, runs))
 }
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     HtmlEscape(s).to_string()
 }
 
@@ -326,13 +326,15 @@ fn render(text: &str, runs: &[Run], attach: &mut dyn FnMut(Option<&Attach>) -> S
     out
 }
 
-/// A note's attachment row: UTI, media UUID and file name, URL, and the text of an inline attachment.
+/// A note's attachment row: UTI, media UUID and file name, URL, the text of an inline attachment,
+/// and a table's gzipped CRDT data.
 struct Row {
     uti: Option<String>,
     media: Option<String>,
     filename: Option<String>,
     url: Option<String>,
     alt: Option<String>,
+    table: Option<Vec<u8>>,
 }
 
 // ponytail: UTIs are matched from short lists, not by UTI conformance. Upgrade path: more names here.
@@ -391,7 +393,13 @@ impl Attacher<'_, '_> {
             return esc(row.alt.as_deref().unwrap_or_default());
         }
         if u == "com.apple.notes.table" {
-            // ponytail: tables are a placeholder. Upgrade path: Task 10 decodes the table's CRDT.
+            if let Some(html) = row.table.as_deref().and_then(gunzip).and_then(|raw| table_html(&raw)) {
+                return html;
+            }
+            // Not a file, but it is lost content: count it with the attachments that cannot be read.
+            self.count += 1;
+            self.copies.failed += 1;
+            eprintln!("notes: note {pk} attachment {n}: table cannot be read");
             return "[table]".into();
         }
         if u == "public.url" {
@@ -447,8 +455,11 @@ fn rows(db: &Connection, cols: &[String]) -> Result<HashMap<String, Row>> {
         Some(_) => "a.ZMEDIA",
         None => "NULL",
     };
+    // Only tables: other attachments may hold large CRDT data that is not read.
+    let table = pick(cols, &["ZMERGEABLEDATA1", "ZMERGEABLEDATA"])
+        .map_or("NULL".into(), |c| format!("CASE WHEN {uti} = 'com.apple.notes.table' THEN a.{c} END"));
     let mut q = db.prepare(&format!(
-        "SELECT a.ZIDENTIFIER, {uti}, m.ZIDENTIFIER, {filename}, {url}, {alt}
+        "SELECT a.ZIDENTIFIER, {uti}, m.ZIDENTIFIER, {filename}, {url}, {alt}, {table}
          FROM ZICCLOUDSYNCINGOBJECT a LEFT JOIN ZICCLOUDSYNCINGOBJECT m ON m.Z_PK = {media}
          WHERE a.ZIDENTIFIER IS NOT NULL",
         filename = col("m", "ZFILENAME"),
@@ -460,7 +471,8 @@ fn rows(db: &Connection, cols: &[String]) -> Result<HashMap<String, Row>> {
     while let Some(r) = found.next()? {
         let s = |i| r.get::<_, Option<String>>(i).ok().flatten();
         let Some(id) = s(0) else { continue };
-        out.entry(id).or_insert(Row { uti: s(1), media: s(2), filename: s(3), url: s(4), alt: s(5) });
+        let table = r.get::<_, Option<Vec<u8>>>(6).ok().flatten();
+        out.entry(id).or_insert(Row { uti: s(1), media: s(2), filename: s(3), url: s(4), alt: s(5), table });
     }
     Ok(out)
 }

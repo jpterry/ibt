@@ -314,15 +314,17 @@ The page keeps:
 - Hashtags, mentions and inline links, as their text.
 - Images, audio, video, PDFs, scans and other files. They are copied as they are, without conversion.
 - Drawings, as the image that Notes saved with them.
+- Tables, as HTML tables. Cell text is kept. Line breaks in a cell are kept.
 
 The page's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the page keeps the time it was written.
 
-The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. The page shows `[missing: <type>]` for both. None of these stop the export.
+The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A table that cannot be read also counts as an attachment that failed, and the page shows `[table]` for it. The page shows `[missing: <type>]` for both. None of these stop the export.
 
 Known limits:
 
 - A drawing is exported as its saved image, not as strokes. A drawing with no saved image shows as missing.
-- Tables show `[table]`.
+- Cell formatting in tables is not kept. A cell shows plain text.
+- A table that cannot be read shows `[table]`.
 - Indent is a margin. Nested lists are not nested.
 - Fonts and highlight colors are not kept.
 - Locked notes are skipped. The backup holds them encrypted.

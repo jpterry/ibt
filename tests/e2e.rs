@@ -408,6 +408,41 @@ fn note_attach(id: &str, uti: &str) -> Vec<u8> {
     pb(12, &[pb(1, id.as_bytes()), pb(2, uti.as_bytes())].concat())
 }
 
+/// Gzipped table CRDT for ZMERGEABLEDATA1, `cells` by row. Keys: crRows, crColumns, cellColumns, UUIDIndex.
+fn table_blob(cells: &[&[&str]]) -> Vec<u8> {
+    let (nr, nc) = (cells.len(), cells[0].len());
+    let uuid = |i: usize| vec![i as u8; 16];
+    let el = |k: usize, v: usize| pb(1, &[pb(1, &pbv(6, k as u64)), pb(2, &pbv(6, v as u64))].concat());
+    let set = |from: usize, n: usize| {
+        let atts: Vec<u8> = (0..n).flat_map(|i| pb(2, &[pbv(1, i as u64), pb(2, &uuid(from + i))].concat())).collect();
+        let mut x = pb(1, &[pb(1, &[pb(1, &[pb(1, &[]), atts].concat()), pb(2, &[])].concat()), pb(2, &[])].concat());
+        // Field 16 needs a two-byte tag.
+        x.splice(0..1, [16 << 3 | 2, 1]);
+        x
+    };
+    // Entries: the row set, the column set, one UUID entry per row then column, the cell notes,
+    // one dictionary per column, cellColumns, the root.
+    let (uref, note) = (2, 2 + nr + nc);
+    let (cols_at, cell_cols) = (note + nr * nc, note + nr * nc + nc);
+    let mut e = vec![set(0, nr), set(nr, nc)];
+    e.extend(
+        (0..nr + nc).map(|u| pb(13, &[pbv(1, 1), pb(3, &[pbv(1, 3), pb(2, &pbv(2, u as u64))].concat())].concat())),
+    );
+    e.extend(cells.iter().flat_map(|row| row.iter().map(|t| pb(10, &pb(2, t.as_bytes())))));
+    e.extend((0..nc).map(|c| pb(6, &(0..nr).flat_map(|r| el(uref + r, note + r * nc + c)).collect::<Vec<u8>>())));
+    e.push(pb(6, &(0..nc).flat_map(|c| el(uref + nr + c, cols_at + c)).collect::<Vec<u8>>()));
+    let map = |k: u64, v: usize| pb(3, &[pbv(1, k), pb(2, &pbv(6, v as u64))].concat());
+    e.push(pb(13, &[pbv(1, 0), map(0, 0), map(1, 1), map(2, cell_cols)].concat()));
+    let data = [
+        e.iter().flat_map(|x| pb(3, x)).collect::<Vec<u8>>(),
+        ["crRows", "crColumns", "cellColumns", "UUIDIndex"].iter().flat_map(|k| pb(4, k.as_bytes())).collect(),
+        ["com.apple.notes.ICTable", "com.apple.CRDT.NSUUID"].iter().flat_map(|t| pb(5, t.as_bytes())).collect(),
+        (0..nr + nc).flat_map(|i| pb(6, &uuid(i))).collect(),
+    ]
+    .concat();
+    gzip(&pb(2, &[pbv(2, 1), pb(3, &data)].concat()))
+}
+
 const NOTES_MEDIA: &str = "AppDomainGroup-group.com.apple.notes/Accounts/LocalAccount/Media/M-IMG/1_GEN/photo.jpg";
 const NOTES_DRAWING: &str =
     "AppDomainGroup-group.com.apple.notes/Accounts/LocalAccount/FallbackImages/A-DRAW/GEN/FallbackImage.png";
@@ -417,12 +452,12 @@ const NOTES_MEDIA_DIR: &str = "AppDomainGroup-group.com.apple.notes/Accounts/Loc
 const NOTE_IMAGE: &[u8] = b"\xff\xd8note image";
 const NOTE_DRAWING: &[u8] = b"\x89PNG drawing";
 
-/// A formatted note: title, bold, a link, a done checklist item, then seven attachments:
+/// A formatted note: title, bold, a link, a done checklist item, then attachments:
 /// image, drawing, URL, hashtag, table, image whose file is gone, one with no row,
-/// then a scan, audio, video and another file.
+/// then a scan, audio, video, another file and a table whose data is garbage.
 fn rich_note_blob() -> Vec<u8> {
     let o = '\u{FFFC}';
-    let text = format!("Rich\nBold https\nItem\n{}\n", o.to_string().repeat(11));
+    let text = format!("Rich\nBold https\nItem\n{}\n", o.to_string().repeat(12));
     let style = |t: u64, extra: Vec<u8>| pb(2, &[pbv(1, t), extra].concat());
     let runs = [
         note_run(5, &[style(0, vec![])]),
@@ -442,6 +477,7 @@ fn rich_note_blob() -> Vec<u8> {
         note_run(1, &[note_attach("A-AUD", "com.apple.m4a-audio")]),
         note_run(1, &[note_attach("A-VID", "com.apple.quicktime-movie")]),
         note_run(1, &[note_attach("A-DOC", "org.openxmlformats.wordprocessingml.document")]),
+        note_run(1, &[note_attach("A-TBL2", "com.apple.notes.table")]),
         note_run(1, &[]),
     ];
     gzip(&pb(2, &pb(3, &[pb(2, text.as_bytes()), runs.concat()].concat())))
@@ -456,6 +492,7 @@ const RICH_ROWS: &str = "INSERT INTO ZICCLOUDSYNCINGOBJECT
     (22, 'A-URL', 'public.url', NULL, NULL, NULL, 'https://example.org/', NULL),
     (23, 'A-TAG', 'com.apple.notes.inlinetextattachment.hashtag', NULL, NULL, NULL, NULL, '#trip'),
     (24, 'A-TBL', 'com.apple.notes.table', NULL, NULL, NULL, NULL, NULL),
+    (35, 'A-TBL2', 'com.apple.notes.table', NULL, NULL, NULL, NULL, NULL),
     (25, 'A-GONE', 'public.png', NULL, 31, NULL, NULL, NULL),
     (26, 'A-SCAN', 'com.apple.paper.doc.scan', NULL, NULL, NULL, NULL, NULL),
     (27, 'A-AUD', 'com.apple.m4a-audio', NULL, 32, NULL, NULL, NULL),
@@ -476,7 +513,7 @@ fn notes_db_full(title: &str, modified: &str, rows: &[&str], blobs: &[(i64, Vec<
         "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, {title} TEXT, ZCREATIONDATE3 REAL,
             {modified} REAL, ZTITLE2 TEXT, ZFOLDER INTEGER, ZNOTEDATA INTEGER, ZISPASSWORDPROTECTED INTEGER,
             ZIDENTIFIER TEXT, ZTYPEUTI TEXT, ZTYPEUTI1 TEXT, ZMEDIA INTEGER, ZFILENAME TEXT, ZURLSTRING TEXT,
-            ZALTTEXT TEXT);
+            ZALTTEXT TEXT, ZMERGEABLEDATA1 BLOB);
          CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, ZDATA BLOB);
          INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, {title}, ZCREATIONDATE3, {modified}, ZTITLE2, ZFOLDER, ZNOTEDATA,
             ZISPASSWORDPROTECTED) VALUES {};
@@ -504,7 +541,11 @@ fn notes_db() -> Vec<u8> {
             &format!("(4, 'Rich', {m} - 100, {m} - 50, NULL, 1, 3, 0)"),
         ],
         &[(1, note_blob("Plan\nstep 1")), (2, b"encrypted".to_vec()), (3, rich_note_blob())],
-        RICH_ROWS,
+        &format!(
+            "{RICH_ROWS} UPDATE ZICCLOUDSYNCINGOBJECT SET ZMERGEABLEDATA1 = X'{}' WHERE Z_PK = 24;
+             UPDATE ZICCLOUDSYNCINGOBJECT SET ZMERGEABLEDATA1 = X'0102' WHERE Z_PK = 35;",
+            hex(&table_blob(&[&["Day", "<Plan>"], &["Mon", "gym\nrun"]]))
+        ),
     )
 }
 
@@ -1396,7 +1437,9 @@ fn export_without_data_means_everything() {
     for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
-    assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
+    // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
+    let done = text.lines().position(|l| l.starts_with("done -> ")).expect("a done line");
+    assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
     assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
@@ -1406,7 +1449,7 @@ fn export_without_data_means_everything() {
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
     assert!(
         text.contains(
-            "notes: 2 notes, 8 attachments (2 missing, 0 failed), 1 locked (skipped), 0 unreadable (skipped)"
+            "notes: 2 notes, 9 attachments (2 missing, 1 failed), 1 locked (skipped), 0 unreadable (skipped)"
         ),
         "{text}"
     );
@@ -1556,7 +1599,9 @@ fn export_notes() {
     let t = Tmp::new("export-notes");
     let out = export_both(&t, &["notes"]);
     let s = ok(&t.0.join("backup"), &["export", t.0.join("again").to_str().unwrap(), "notes"]);
-    assert!(s.contains("notes: 2 notes, 8 attachments (2 missing, 0 failed), 1 locked (skipped)"), "{s}");
+    // The table that cannot be read counts as a failed attachment, with its note's row number on stderr.
+    assert!(s.contains("notes: 2 notes, 9 attachments (2 missing, 1 failed), 1 locked (skipped)"), "{s}");
+    assert!(s.lines().any(|l| l == "notes: note 4 attachment 12: table cannot be read"), "{s}");
     let notes = out.join("notes");
     assert_eq!(subdirs(&notes), ["Work"]);
     assert_eq!(subdirs(&notes.join("Work")), ["Plan-2", "Rich-4"]);
@@ -1590,7 +1635,8 @@ fn export_notes_html() {
         "<img src=\"attachments/2-FallbackImage.png\" alt=\"drawing\">",
         "<a href=\"https:&#x2f;&#x2f;example.org&#x2f;\">https:&#x2f;&#x2f;example.org&#x2f;</a>",
         "#trip",
-        "[table]",
+        // Auto-escape and a line break in a cell.
+        "<table><tr><td>Day</td><td>&lt;Plan&gt;</td></tr><tr><td>Mon</td><td>gym<br>run</td></tr></table>",
         "[missing: public.png]",
         "[missing: com.adobe.pdf]",
         "<a href=\"attachments/8-FallbackPDF.pdf\">FallbackPDF.pdf</a>",
@@ -1600,6 +1646,9 @@ fn export_notes_html() {
     ] {
         assert!(page.contains(want), "{want} not in {page}");
     }
+    // Only the garbage table is a placeholder, after the file before it.
+    assert_eq!(page.matches("[table]").count(), 1, "{page}");
+    assert!(page.find("list.docx</a>").unwrap() < page.find("[table]").unwrap(), "{page}");
     assert_eq!(
         list(&dir.join("attachments")),
         ["1-photo.jpg", "10-clip.mov", "11-list.docx", "2-FallbackImage.png", "8-FallbackPDF.pdf", "9-memo.m4a"]
@@ -1620,7 +1669,7 @@ fn export_notes_attachment_failure_is_counted() {
     let r = ibt(&b, &["export", out.to_str().unwrap(), "notes"]);
     let (so, se) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
     assert!(r.status.success(), "one attachment must not fail the run: {se}");
-    assert!(so.contains("8 attachments (2 missing, 1 failed)"), "{so}");
+    assert!(so.contains("9 attachments (2 missing, 2 failed)"), "{so}");
     let line = se.lines().find(|l| l.starts_with("notes: note 4 attachment 1: ")).expect("a line for the attachment");
     assert!(!line.contains("photo") && !line.contains('/'), "{line}");
     let dir = out.join("notes/Work/Rich-4");
@@ -1757,6 +1806,31 @@ fn export_notes_older_column_names() {
     assert_eq!(subdirs(&out.join("notes/Notes")), ["Old-1"]);
     let f = out.join("notes/Notes/Old-1/index.html");
     assert_eq!(fs::metadata(&f).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
+}
+
+#[test]
+fn export_notes_table_in_older_data_column() {
+    let t = Tmp::new("export-notes-old-table");
+    let m = cocoa_secs(NOTE_MTIME as i64);
+    let note = gzip(&pb(2, &pb(3, &[pb(2, "\u{FFFC}".as_bytes()), note_run(1, &[note_attach("T", "")])].concat())));
+    let db = notes_db_full(
+        "ZTITLE1",
+        "ZMODIFICATIONDATE1",
+        &[&format!("(1, 'Old', NULL, {m}, NULL, NULL, 1, 0)")],
+        &[(1, note)],
+        &format!(
+            "ALTER TABLE ZICCLOUDSYNCINGOBJECT RENAME COLUMN ZMERGEABLEDATA1 TO ZMERGEABLEDATA;
+             INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, ZIDENTIFIER, ZTYPEUTI, ZMERGEABLEDATA)
+                VALUES (2, 'T', 'com.apple.notes.table', X'{}');",
+            hex(&table_blob(&[&["a"]]))
+        ),
+    );
+    let b = with_notes(&t, db);
+    let out = t.0.join("out");
+    let s = ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    assert!(s.contains("0 attachments (0 missing, 0 failed)"), "{s}");
+    let page = fs::read_to_string(out.join("notes/Notes/Old-1/index.html")).unwrap();
+    assert!(page.contains("<p><table><tr><td>a</td></tr></table></p>"), "{page}");
 }
 
 #[test]
