@@ -10,6 +10,7 @@ use crate::source::Source;
 pub use contacts::Names;
 
 pub mod calendar;
+pub mod calls;
 pub mod contacts;
 pub mod messages;
 
@@ -20,6 +21,7 @@ pub enum Data {
     #[value(alias = "sms")]
     Messages,
     Calendar,
+    Calls,
 }
 
 impl Data {
@@ -34,6 +36,7 @@ impl Data {
             Data::Contacts => "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
             Data::Messages => "HomeDomain/Library/SMS/sms.db",
             Data::Calendar => "HomeDomain/Library/Calendar/Calendar.sqlitedb",
+            Data::Calls => "HomeDomain/Library/CallHistoryDB/CallHistory.storedata",
         }
     }
 
@@ -42,6 +45,7 @@ impl Data {
             Data::Contacts => contacts::export(src, out, names),
             Data::Messages => messages::export(src, out, names),
             Data::Calendar => calendar::export(src, out, names),
+            Data::Calls => calls::export(src, out, names),
         }
     }
 }
@@ -118,6 +122,15 @@ pub fn cocoa(secs: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(978_307_200 + whole as i64, ((secs - whole) * 1e9) as u32)
 }
 
+/// One CSV line, no newline. A field with `,`, `"` or a line break is quoted, inner quotes doubled.
+pub fn csv_row(fields: &[&str]) -> String {
+    let quote = |f: &str| match f.contains([',', '"', '\n', '\r']) {
+        true => format!("\"{}\"", f.replace('"', "\"\"")),
+        false => f.to_string(),
+    };
+    fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(",")
+}
+
 /// RFC 6350 and RFC 5545 TEXT escapes.
 pub fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -175,6 +188,14 @@ mod tests {
         // Unfolding gives the line back.
         assert_eq!(f.replace("\r\n ", "").trim_end(), format!("NOTE:{}", "é".repeat(60)));
         assert_eq!(fold("short"), "short\r\n");
+    }
+
+    #[test]
+    fn csv_quoting() {
+        assert_eq!(csv_row(&["a", "b c", ""]), "a,b c,");
+        assert_eq!(csv_row(&["a,b"]), "\"a,b\"");
+        assert_eq!(csv_row(&["say \"hi\""]), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_row(&["x\ny", "z\rw"]), "\"x\ny\",\"z\rw\"");
     }
 
     #[test]

@@ -316,6 +316,26 @@ fn calendar_db() -> Vec<u8> {
     ))
 }
 
+const CALLS_DB: &str = "HomeDomain/Library/CallHistoryDB/CallHistory.storedata";
+
+/// Six calls, inserted out of date order: an answered outgoing phone call to Alice, a missed FaceTime
+/// audio call from Bob, a number that needs CSV quoting, a FaceTime video call whose address is a
+/// blob, an unknown type, and a call whose date no calendar can hold.
+fn calls_db() -> Vec<u8> {
+    let t = cocoa_secs(1_709_301_600);
+    sqlite_bytes(&format!(
+        "CREATE TABLE ZCALLRECORD (Z_PK INTEGER PRIMARY KEY, ZDATE REAL, ZDURATION REAL, ZORIGINATED INTEGER,
+            ZANSWERED INTEGER, ZCALLTYPE INTEGER, ZADDRESS BLOB);
+         INSERT INTO ZCALLRECORD VALUES
+           (1, {t} + 400, 3.7, 1, 1, 99, '+15550100099'),
+           (2, 1e15, 4, 0, 1, 1, '+15550100098'),
+           (3, {t} + 100, 61.4, 1, 1, 1, '+15550101234'),
+           (4, {t}, 0, 0, 0, 16, 'bob@example.com'),
+           (5, {t} + 300, 9, 0, 1, 8, X'2b3135353530313030303030'),
+           (6, {t} + 200, 5, 0, 1, 1, '+1 555 \"x\", y');"
+    ))
+}
+
 fn contents() -> Vec<(String, Item)> {
     let p = |s: &str| s.to_string();
     let file = |v: &Value| Item::File(plist_bin(v), 3);
@@ -351,6 +371,8 @@ fn contents() -> Vec<(String, Item)> {
         (p(ADDRESS_IMAGES), Item::File(address_images(), 3)),
         (p("HomeDomain/Library/Calendar"), Item::Dir),
         (p(CALENDAR_DB), Item::File(calendar_db(), 3)),
+        (p("HomeDomain/Library/CallHistoryDB"), Item::Dir),
+        (p(CALLS_DB), Item::File(calls_db(), 3)),
         (p(SMS_DB), Item::File(sms.0, 3)),
         (format!("{SMS_DB}-wal"), Item::File(sms.1, 3)),
         (p(SMS_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
@@ -945,7 +967,7 @@ fn without_contacts() -> Vec<(String, Item)> {
 /// The standard entries without any app data that `export` reads.
 fn without_app_data() -> Vec<(String, Item)> {
     let mut c = without_contacts();
-    c.retain(|(n, _)| !n.contains("/SMS/") && !n.contains("/Calendar"));
+    c.retain(|(n, _)| !n.contains("/SMS/") && !n.contains("/Calendar") && !n.contains("/CallHistoryDB"));
     c
 }
 
@@ -1033,6 +1055,26 @@ fn export_calendar_summary() {
 }
 
 #[test]
+fn export_calls() {
+    let t = Tmp::new("export-calls");
+    let out = export_both(&t, &["calls"]);
+    assert_eq!(list(&out.join("calls")), ["calls.csv"]);
+    let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
+    let rows: Vec<&str> = csv.lines().collect();
+    assert_eq!(rows[0], "date,direction,answered,duration_s,type,number,name");
+    assert_eq!(rows.len(), 7);
+    // Sorted by date; the call with no date goes last, with an empty date field.
+    assert!(rows[1..6].windows(2).all(|w| w[0] <= w[1]), "{csv}");
+    assert!(rows[6].starts_with(",in,yes,4,phone,+15550100098,"), "{csv}");
+    assert!(rows[1..6].iter().all(|r| r.starts_with("2024-")), "{csv}");
+    assert!(csv.contains(",facetime-video,+15550100000,"), "{csv}");
+    assert!(csv.contains(",out,yes,3,99,+15550100099,"), "{csv}");
+    assert!(csv.contains(",out,yes,61,phone,+15550101234,Alice"), "{csv}");
+    assert!(csv.contains(",in,no,0,facetime-audio,bob@example.com,\"Bob, Jr.\""), "{csv}");
+    assert!(csv.contains("\"+1 555 \"\"x\"\", y\""), "{csv}");
+}
+
+#[test]
 fn export_nothing_fails_fast() {
     let t = Tmp::new("export-nothing");
     let b = t.0.join("backup");
@@ -1042,7 +1084,7 @@ fn export_nothing_fails_fast() {
     assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts\n");
     assert!(!out.exists(), "OUT must not be created");
     // No DATA means every data type, so the message names them all.
-    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages, calendar");
+    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages, calendar, calls");
     assert!(!out.exists(), "OUT must not be created");
 }
 
@@ -1067,15 +1109,16 @@ fn export_without_data_means_everything() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap()]);
-    for d in ["contacts", "messages", "calendar"] {
+    for d in ["contacts", "messages", "calendar", "calls"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
-    assert_eq!(subdirs(&out), ["calendar", "contacts", "messages"]);
+    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
+    assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     for secret in [
         "Dentist",
         "Clinic",

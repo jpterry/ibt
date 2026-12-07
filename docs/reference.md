@@ -172,6 +172,7 @@ ibt -b "$B" export /Volumes/vault/apps              # every data type the backup
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
+ibt -b "$B" export /Volumes/vault/apps calls
 ```
 
 `-b` takes a backup or an `extract` folder. An `extract` folder needs no password. Both give byte-identical output.
@@ -181,6 +182,7 @@ ibt -b "$B" export /Volumes/vault/apps calendar
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
 | `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
+| `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 
 Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
@@ -233,6 +235,29 @@ Known limits:
 - Recurrence rules keep the frequency, interval, count and end date. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
 - If an event has more than one recurrence rule, only the first is exported.
 - Alarms, attendees and Reminders are not exported.
+
+### calls
+
+Output: `calls/calls.csv`, one row per call, with this header:
+
+```
+date,direction,answered,duration_s,type,number,name
+```
+
+- `date`: local time of the Mac, `YYYY-MM-DD HH:MM:SS`. Set `TZ` to change it.
+- `direction`: `out` or `in`.
+- `answered`: `yes` or `no`.
+- `duration_s`: whole seconds, rounded down.
+- `type`: `phone`, `facetime-video` or `facetime-audio`. Any other call type shows as its number.
+- `number`: the phone number or email as the phone stored it.
+- `name`: the contact name for that number or email, else empty.
+
+Rows are sorted by date. A call with a missing or invalid date has an empty `date` field and comes last. The summary line counts these calls. A field with a comma, a quote or a line break is quoted, as CSV wants.
+
+Known limits:
+
+- Names match on the last 10 digits of a number, so two numbers that differ only in the country code give the same name.
+- A call with no address has an empty `number`.
 
 ## Back up and restore over USB
 
