@@ -186,7 +186,7 @@ ibt -b "$B" export /Volumes/vault/apps notes
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
-| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite` | `notes/<folder>/<title>-<id>.txt`, one per note |
+| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
 
 Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
@@ -290,24 +290,41 @@ Known limits:
 
 ### notes
 
-Output: one text file per note, in one folder per Notes folder.
+Output: one HTML page per note, in one folder per Notes folder, with the note's attachments beside it.
 
 ```
-notes/<folder>/<title>-<id>.txt
+notes/index.html
+notes/<folder>/<title>-<id>/index.html
+notes/<folder>/<title>-<id>/attachments/<n>-<name>
 ```
 
+- `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first.
 - `<folder>`: the Notes folder name. A note with no folder, or whose folder is missing, goes to `notes/Notes`.
-- `<title>`: the note title. A note with no title is named `_-<id>.txt`.
+- `<title>`: the note title. A note with no title is named `_-<id>`.
 - `<id>`: the note's row number. Two notes with the same title do not collide.
+- `<n>`: the attachment's position in the note. `<name>`: its file name.
 
-A file holds the note as plain text, UTF-8. The first line is the title. The file's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the file keeps the time it was written.
+The page keeps:
 
-The summary line counts notes written, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. Neither stops the export.
+- Titles, headings and subheadings.
+- Bold, italic, underline, strikethrough, superscript, subscript and text color.
+- Bulleted, dashed and numbered lists. Checklists show ☐ or ☑.
+- Monospaced text, block quotes, alignment and indent.
+- Links. Only `http`, `https`, `mailto` and `tel` links are links. Other links show as text.
+- Hashtags, mentions and inline links, as their text.
+- Images, audio, video, PDFs, scans and other files. They are copied as they are, without conversion.
+- Drawings, as the image that Notes saved with them.
+
+The page's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the page keeps the time it was written.
+
+The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. The page shows `[missing: <type>]` for both. None of these stop the export.
 
 Known limits:
 
-- Formatting is lost: bold, lists, tables and links come out as plain text.
-- Attachments and drawings are not exported. Their place in the text is an empty character.
+- A drawing is exported as its saved image, not as strokes. A drawing with no saved image shows as missing.
+- Tables show `[table]`.
+- Indent is a margin. Nested lists are not nested.
+- Fonts and highlight colors are not kept.
 - Locked notes are skipped. The backup holds them encrypted.
 - Unreadable notes are skipped.
 - iOS 8 and older (`notes.sqlite`) are not supported. The command reports `not in this backup`.

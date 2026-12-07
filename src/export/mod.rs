@@ -1,6 +1,6 @@
 //! `ibt export`: app data as files you can open anywhere. One folder per data type under OUT.
 
-use std::{fs, path::Path};
+use std::{fmt::Display, fs, io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
@@ -118,6 +118,55 @@ pub fn safe_name(s: &str) -> String {
         n -= 1;
     }
     s.truncate(n);
+    s
+}
+
+/// Missing and failed file copies, counted the same way by every exporter.
+#[derive(Default)]
+pub struct Copies {
+    pub missing: usize,
+    pub failed: usize,
+}
+
+impl Copies {
+    /// Copy DOMAIN/PATH `name` to `dest`. No name, or no bytes in the source, counts as missing.
+    /// A read or decrypt error counts as failed and prints `what` with the error kind only:
+    /// the error text can hold a path. The run goes on either way.
+    pub fn copy(&mut self, src: &Source, name: Option<&str>, dest: &Path, what: impl Display) -> bool {
+        match name.map(|n| src.copy_to(n, dest)) {
+            Some(Ok(true)) => true,
+            Some(Err(e)) => {
+                let kind = e.root_cause().downcast_ref::<std::io::Error>().map(|e| format!("{:?}", e.kind()));
+                eprintln!("{what}: {}", kind.as_deref().unwrap_or("cannot read or decrypt"));
+                self.failed += 1;
+                false
+            }
+            _ => {
+                self.missing += 1;
+                false
+            }
+        }
+    }
+}
+
+/// Plaintext: owner only, and never over an existing file.
+pub fn write(path: &Path, s: &str) -> Result<fs::File> {
+    fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(s.as_bytes())?;
+    Ok(f)
+}
+
+/// A path component as a relative URL. `safe_name` already removed `/`; these are the characters
+/// that would end the URL or the attribute early. Encoding them also leaves auto-escape nothing to do.
+pub fn href(name: &str) -> String {
+    let mut s = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '%' | '#' | '?' | '"' | '\'' | '<' | '>' | '&' => s.push_str(&format!("%{:02X}", c as u32)),
+            _ => s.push(c),
+        }
+    }
     s
 }
 

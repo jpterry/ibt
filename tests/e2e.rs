@@ -375,42 +375,136 @@ fn pb(field: u8, body: &[u8]) -> Vec<u8> {
     v
 }
 
-/// The `ZICNOTEDATA.ZDATA` bytes for a note: gzip of document { note { text } }.
-fn note_blob(text: &str) -> Vec<u8> {
+fn gzip(raw: &[u8]) -> Vec<u8> {
     use std::io::Write as _;
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(&pb(2, &pb(3, &pb(2, text.as_bytes())))).unwrap();
+    e.write_all(raw).unwrap();
     e.finish().unwrap()
 }
 
+/// The `ZICNOTEDATA.ZDATA` bytes for a note: gzip of document { note { text } }.
+fn note_blob(text: &str) -> Vec<u8> {
+    gzip(&pb(2, &pb(3, &pb(2, text.as_bytes()))))
+}
+
+/// A protobuf varint field.
+fn pbv(field: u8, mut v: u64) -> Vec<u8> {
+    let mut out = vec![field << 3];
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out
+}
+
+/// An AttributeRun of `len` UTF-16 units with the given extra fields.
+fn note_run(len: u64, fields: &[Vec<u8>]) -> Vec<u8> {
+    pb(5, &[pbv(1, len), fields.concat()].concat())
+}
+
+/// AttachmentInfo: identifier and UTI.
+fn note_attach(id: &str, uti: &str) -> Vec<u8> {
+    pb(12, &[pb(1, id.as_bytes()), pb(2, uti.as_bytes())].concat())
+}
+
+const NOTES_MEDIA: &str = "AppDomainGroup-group.com.apple.notes/Accounts/LocalAccount/Media/M-IMG/1_GEN/photo.jpg";
+const NOTES_DRAWING: &str =
+    "AppDomainGroup-group.com.apple.notes/Accounts/LocalAccount/FallbackImages/A-DRAW/GEN/FallbackImage.png";
+const NOTES_SCAN: &str =
+    "AppDomainGroup-group.com.apple.notes/Accounts/LocalAccount/FallbackPDFs/A-SCAN/GEN/FallbackPDF.pdf";
+const NOTES_MEDIA_DIR: &str = "AppDomainGroup-group.com.apple.notes/Accounts/LocalAccount/Media";
+const NOTE_IMAGE: &[u8] = b"\xff\xd8note image";
+const NOTE_DRAWING: &[u8] = b"\x89PNG drawing";
+
+/// A formatted note: title, bold, a link, a done checklist item, then seven attachments:
+/// image, drawing, URL, hashtag, table, image whose file is gone, one with no row,
+/// then a scan, audio, video and another file.
+fn rich_note_blob() -> Vec<u8> {
+    let o = '\u{FFFC}';
+    let text = format!("Rich\nBold https\nItem\n{}\n", o.to_string().repeat(11));
+    let style = |t: u64, extra: Vec<u8>| pb(2, &[pbv(1, t), extra].concat());
+    let runs = [
+        note_run(5, &[style(0, vec![])]),
+        note_run(4, &[pbv(5, 1)]),
+        note_run(1, &[]),
+        note_run(5, &[pb(9, b"https://example.com/a?b=1&c=2")]),
+        note_run(1, &[]),
+        note_run(5, &[style(103, pb(5, &[pb(1, b"C-1"), pbv(2, 1)].concat()))]),
+        note_run(1, &[note_attach("A-IMG", "public.jpeg")]),
+        note_run(1, &[note_attach("A-DRAW", "com.apple.drawing.2")]),
+        note_run(1, &[note_attach("A-URL", "public.url")]),
+        note_run(1, &[note_attach("A-TAG", "com.apple.notes.inlinetextattachment.hashtag")]),
+        note_run(1, &[note_attach("A-TBL", "com.apple.notes.table")]),
+        note_run(1, &[note_attach("A-GONE", "public.png")]),
+        note_run(1, &[note_attach("A-NOROW", "com.adobe.pdf")]),
+        note_run(1, &[note_attach("A-SCAN", "com.apple.paper.doc.scan")]),
+        note_run(1, &[note_attach("A-AUD", "com.apple.m4a-audio")]),
+        note_run(1, &[note_attach("A-VID", "com.apple.quicktime-movie")]),
+        note_run(1, &[note_attach("A-DOC", "org.openxmlformats.wordprocessingml.document")]),
+        note_run(1, &[]),
+    ];
+    gzip(&pb(2, &pb(3, &[pb(2, text.as_bytes()), runs.concat()].concat())))
+}
+
+/// Attachment and media rows for `rich_note_blob`. The image row's UTI is only in ZTYPEUTI;
+/// the drawing's ZTYPEUTI1 wins over a wrong ZTYPEUTI.
+const RICH_ROWS: &str = "INSERT INTO ZICCLOUDSYNCINGOBJECT
+        (Z_PK, ZIDENTIFIER, ZTYPEUTI, ZTYPEUTI1, ZMEDIA, ZFILENAME, ZURLSTRING, ZALTTEXT) VALUES
+    (20, 'A-IMG', 'public.jpeg', NULL, 30, NULL, NULL, NULL),
+    (21, 'A-DRAW', 'public.jpeg', 'com.apple.drawing.2', NULL, NULL, NULL, NULL),
+    (22, 'A-URL', 'public.url', NULL, NULL, NULL, 'https://example.org/', NULL),
+    (23, 'A-TAG', 'com.apple.notes.inlinetextattachment.hashtag', NULL, NULL, NULL, NULL, '#trip'),
+    (24, 'A-TBL', 'com.apple.notes.table', NULL, NULL, NULL, NULL, NULL),
+    (25, 'A-GONE', 'public.png', NULL, 31, NULL, NULL, NULL),
+    (26, 'A-SCAN', 'com.apple.paper.doc.scan', NULL, NULL, NULL, NULL, NULL),
+    (27, 'A-AUD', 'com.apple.m4a-audio', NULL, 32, NULL, NULL, NULL),
+    (28, 'A-VID', 'com.apple.quicktime-movie', NULL, 33, NULL, NULL, NULL),
+    (29, 'A-DOC', 'org.openxmlformats.wordprocessingml.document', NULL, 34, NULL, NULL, NULL),
+    (32, 'M-AUD', NULL, NULL, NULL, 'memo.m4a', NULL, NULL),
+    (33, 'M-VID', NULL, NULL, NULL, 'clip.mov', NULL, NULL),
+    (34, 'M-DOC', NULL, NULL, NULL, 'list.docx', NULL, NULL),
+    (30, 'M-IMG', NULL, NULL, NULL, 'photo.jpg', NULL, NULL),
+    (31, 'M-GONE', NULL, NULL, NULL, 'gone.png', NULL, NULL);";
+
 /// A NoteStore with the given title and modified-date column names. `rows` are
 /// (Z_PK, title, created, modified, folder title, ZFOLDER, ZNOTEDATA, locked) as SQL values,
-/// `blobs` are the ZICNOTEDATA rows.
-fn notes_db_with(title: &str, modified: &str, rows: &[&str], blobs: &[(i64, Vec<u8>)]) -> Vec<u8> {
+/// `blobs` are the ZICNOTEDATA rows, `extra` is more SQL.
+fn notes_db_full(title: &str, modified: &str, rows: &[&str], blobs: &[(i64, Vec<u8>)], extra: &str) -> Vec<u8> {
     let hex: String = blobs.iter().map(|(pk, b)| format!("({pk}, X'{}'),", self::hex(b))).collect();
     sqlite_bytes(&format!(
         "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, {title} TEXT, ZCREATIONDATE3 REAL,
-            {modified} REAL, ZTITLE2 TEXT, ZFOLDER INTEGER, ZNOTEDATA INTEGER, ZISPASSWORDPROTECTED INTEGER);
+            {modified} REAL, ZTITLE2 TEXT, ZFOLDER INTEGER, ZNOTEDATA INTEGER, ZISPASSWORDPROTECTED INTEGER,
+            ZIDENTIFIER TEXT, ZTYPEUTI TEXT, ZTYPEUTI1 TEXT, ZMEDIA INTEGER, ZFILENAME TEXT, ZURLSTRING TEXT,
+            ZALTTEXT TEXT);
          CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, ZDATA BLOB);
-         INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES {};
-         INSERT INTO ZICNOTEDATA VALUES {}(99, NULL);",
+         INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, {title}, ZCREATIONDATE3, {modified}, ZTITLE2, ZFOLDER, ZNOTEDATA,
+            ZISPASSWORDPROTECTED) VALUES {};
+         INSERT INTO ZICNOTEDATA VALUES {}(99, NULL);
+         {extra}",
         rows.join(","),
         hex
     ))
 }
 
-/// Folder "Work" (Z_PK 1), a plain note "Plan" and a locked note.
+fn notes_db_with(title: &str, modified: &str, rows: &[&str], blobs: &[(i64, Vec<u8>)]) -> Vec<u8> {
+    notes_db_full(title, modified, rows, blobs, "")
+}
+
+/// Folder "Work" (Z_PK 1), a plain note "Plan", a locked note and the formatted note "Rich".
 fn notes_db() -> Vec<u8> {
     let m = cocoa_secs(NOTE_MTIME as i64);
-    notes_db_with(
+    notes_db_full(
         "ZTITLE1",
         "ZMODIFICATIONDATE1",
         &[
             "(1, NULL, NULL, NULL, 'Work', NULL, NULL, 0)",
             &format!("(2, 'Plan', {m} - 100, {m}, NULL, 1, 1, 0)"),
             &format!("(3, 'Hidden', {m}, {m}, NULL, 1, 2, 1)"),
+            &format!("(4, 'Rich', {m} - 100, {m} - 50, NULL, 1, 3, 0)"),
         ],
-        &[(1, note_blob("Plan\nstep 1")), (2, b"encrypted".to_vec())],
+        &[(1, note_blob("Plan\nstep 1")), (2, b"encrypted".to_vec()), (3, rich_note_blob())],
+        RICH_ROWS,
     )
 }
 
@@ -460,6 +554,12 @@ fn contents() -> Vec<(String, Item)> {
         (p(VOICEMAIL_DB), Item::File(voicemail_db(), 3)),
         (p(VOICEMAIL_AUDIO), Item::File(VOICEMAIL_BYTES.to_vec(), 3)),
         (p(NOTES_DB), Item::File(notes_db(), 3)),
+        (p(NOTES_MEDIA), Item::File(NOTE_IMAGE.to_vec(), 3)),
+        (p(NOTES_DRAWING), Item::File(NOTE_DRAWING.to_vec(), 3)),
+        (p(NOTES_SCAN), Item::File(b"%PDF scan".to_vec(), 3)),
+        (format!("{NOTES_MEDIA_DIR}/M-AUD/memo.m4a"), Item::File(b"audio".to_vec(), 3)),
+        (format!("{NOTES_MEDIA_DIR}/M-VID/clip.mov"), Item::File(b"video".to_vec(), 3)),
+        (format!("{NOTES_MEDIA_DIR}/M-DOC/list.docx"), Item::File(b"doc".to_vec(), 3)),
     ]
 }
 
@@ -1304,7 +1404,12 @@ fn export_without_data_means_everything() {
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
-    assert!(text.contains("notes: 1 notes, 1 locked (skipped), 0 unreadable (skipped)"), "{text}");
+    assert!(
+        text.contains(
+            "notes: 2 notes, 8 attachments (2 missing, 0 failed), 1 locked (skipped), 0 unreadable (skipped)"
+        ),
+        "{text}"
+    );
     for secret in [
         "Dentist",
         "Clinic",
@@ -1451,12 +1556,76 @@ fn export_notes() {
     let t = Tmp::new("export-notes");
     let out = export_both(&t, &["notes"]);
     let s = ok(&t.0.join("backup"), &["export", t.0.join("again").to_str().unwrap(), "notes"]);
-    assert!(s.contains("1 notes, 1 locked (skipped)"), "{s}");
-    assert_eq!(subdirs(&out.join("notes")), ["Work"]);
-    let f = only_file(&out.join("notes/Work"));
-    assert_eq!(f.file_name().unwrap().to_str().unwrap(), "Plan-2.txt");
-    assert_eq!(fs::read_to_string(&f).unwrap(), "Plan\nstep 1");
-    assert_eq!(fs::metadata(&f).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
+    assert!(s.contains("notes: 2 notes, 8 attachments (2 missing, 0 failed), 1 locked (skipped)"), "{s}");
+    let notes = out.join("notes");
+    assert_eq!(subdirs(&notes), ["Work"]);
+    assert_eq!(subdirs(&notes.join("Work")), ["Plan-2", "Rich-4"]);
+    let plan = notes.join("Work/Plan-2/index.html");
+    assert_eq!(list(&notes.join("Work/Plan-2")), ["index.html"]);
+    let page = fs::read_to_string(&plan).unwrap();
+    assert!(page.contains("<p>Plan</p><p>step 1</p>"), "{page}");
+    assert!(page.contains("<title>Plan</title>") && page.contains("href=\"../../index.html\""), "{page}");
+    // The page's modified time is the note's.
+    assert_eq!(fs::metadata(&plan).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
+    // The index lists the folder, then its notes, newest modified first.
+    let idx = fs::read_to_string(notes.join("index.html")).unwrap();
+    let pos = |s: &str| idx.find(s).unwrap_or_else(|| panic!("{s} not in {idx}"));
+    assert!(pos(">Work<") < pos("href=\"Work/Plan-2/index.html\""));
+    assert!(pos("href=\"Work/Plan-2/index.html\"") < pos("href=\"Work/Rich-4/index.html\""));
+    assert!(!idx.contains("Hidden"), "a locked note is not listed");
+}
+
+#[test]
+fn export_notes_html() {
+    let t = Tmp::new("export-notes-html");
+    let out = export_both(&t, &["notes"]);
+    let dir = out.join("notes/Work/Rich-4");
+    let page = fs::read_to_string(dir.join("index.html")).unwrap();
+    for want in [
+        "<h1>Rich</h1>",
+        // Auto-escape writes `/` as `&#x2f;`; a browser reads it back.
+        "<p><b>Bold</b> <a href=\"https:&#x2f;&#x2f;example.com&#x2f;a?b=1&amp;c=2\">https</a></p>",
+        "<ul class=\"checklist\"><li>☑ Item</li></ul>",
+        "<img src=\"attachments/1-photo.jpg\" alt=\"photo.jpg\">",
+        "<img src=\"attachments/2-FallbackImage.png\" alt=\"drawing\">",
+        "<a href=\"https:&#x2f;&#x2f;example.org&#x2f;\">https:&#x2f;&#x2f;example.org&#x2f;</a>",
+        "#trip",
+        "[table]",
+        "[missing: public.png]",
+        "[missing: com.adobe.pdf]",
+        "<a href=\"attachments/8-FallbackPDF.pdf\">FallbackPDF.pdf</a>",
+        "<audio controls src=\"attachments/9-memo.m4a\"></audio>",
+        "<video controls src=\"attachments/10-clip.mov\"></video>",
+        "<a href=\"attachments/11-list.docx\">list.docx</a>",
+    ] {
+        assert!(page.contains(want), "{want} not in {page}");
+    }
+    assert_eq!(
+        list(&dir.join("attachments")),
+        ["1-photo.jpg", "10-clip.mov", "11-list.docx", "2-FallbackImage.png", "8-FallbackPDF.pdf", "9-memo.m4a"]
+    );
+    assert_eq!(fs::read(dir.join("attachments/1-photo.jpg")).unwrap(), NOTE_IMAGE);
+    assert_eq!(fs::read(dir.join("attachments/2-FallbackImage.png")).unwrap(), NOTE_DRAWING);
+}
+
+#[test]
+fn export_notes_attachment_failure_is_counted() {
+    let t = Tmp::new("export-notes-fail");
+    let b = fixture(&t);
+    // Garbage that is not a whole number of AES blocks: the blob cannot be decrypted.
+    let (domain, path) = NOTES_MEDIA.split_once('/').unwrap();
+    let id = hex(&Sha1::digest(format!("{domain}-{path}")));
+    fs::write(b.join(&id[..2]).join(&id), [7u8; 17]).unwrap();
+    let out = t.0.join("out");
+    let r = ibt(&b, &["export", out.to_str().unwrap(), "notes"]);
+    let (so, se) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    assert!(r.status.success(), "one attachment must not fail the run: {se}");
+    assert!(so.contains("8 attachments (2 missing, 1 failed)"), "{so}");
+    let line = se.lines().find(|l| l.starts_with("notes: note 4 attachment 1: ")).expect("a line for the attachment");
+    assert!(!line.contains("photo") && !line.contains('/'), "{line}");
+    let dir = out.join("notes/Work/Rich-4");
+    assert!(fs::read_to_string(dir.join("index.html")).unwrap().contains("[missing: public.jpeg]"));
+    assert!(!dir.join("attachments/1-photo.jpg").exists(), "no half-written file");
 }
 
 /// The standard backup with its NoteStore replaced.
@@ -1492,8 +1661,11 @@ fn export_notes_counts_unreadable_and_prints_no_titles() {
     let (so, se) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
     assert!(r.status.success(), "{se}");
     // A note with no data row at all is unreadable too.
-    assert!(so.contains("notes: 1 notes, 0 locked (skipped), 2 unreadable (skipped)"), "{so}");
-    assert_eq!(list(&t.0.join("out/notes/Work")), ["Plan-2.txt"]);
+    assert!(
+        so.contains("notes: 1 notes, 0 attachments (0 missing, 0 failed), 0 locked (skipped), 2 unreadable (skipped)"),
+        "{so}"
+    );
+    assert_eq!(subdirs(&t.0.join("out/notes/Work")), ["Plan-2"]);
     for secret in ["Plan", "Broken", "NoData", "Work", "step"] {
         assert!(!so.contains(secret) && !se.contains(secret), "{secret} leaked");
     }
@@ -1528,16 +1700,21 @@ fn export_notes_same_title_untitled_and_odd_folders() {
     let b = with_notes(&t, db);
     let out = t.0.join("out");
     let s = ok(&b, &["export", out.to_str().unwrap(), "notes"]);
-    assert!(s.contains("5 notes, 0 locked"), "{s}");
+    assert!(s.contains("5 notes, 0 attachments (0 missing, 0 failed), 0 locked"), "{s}");
     assert_eq!(subdirs(&out.join("notes")), ["Notes", "Work", "a_b"]);
     // Same title, same folder: the row number keeps both.
     let work = out.join("notes/Work");
-    assert_eq!(list(&work), ["Plan-2.txt", "Plan-3.txt"]);
-    assert_eq!(fs::read_to_string(work.join("Plan-2.txt")).unwrap(), "Plan\none");
-    assert_eq!(fs::read_to_string(work.join("Plan-3.txt")).unwrap(), "Plan\ntwo");
+    assert_eq!(subdirs(&work), ["Plan-2", "Plan-3"]);
+    assert!(fs::read_to_string(work.join("Plan-2/index.html")).unwrap().contains("<p>one</p>"));
+    assert!(fs::read_to_string(work.join("Plan-3/index.html")).unwrap().contains("<p>two</p>"));
     // No title, a folder id that points nowhere, and no folder at all.
-    assert_eq!(list(&out.join("notes/Notes")), ["Loose-5.txt", "_-4.txt"]);
-    assert_eq!(list(&out.join("notes/a_b")), ["x_y-6.txt"]);
+    assert_eq!(subdirs(&out.join("notes/Notes")), ["Loose-5", "_-4"]);
+    assert_eq!(subdirs(&out.join("notes/a_b")), ["x_y-6"]);
+    // The index sorts folders by name; a folder name is escaped, its link encoded.
+    let idx = fs::read_to_string(out.join("notes/index.html")).unwrap();
+    let pos = |s: &str| idx.find(s).unwrap_or_else(|| panic!("{s} not in {idx}"));
+    assert!(pos(">Notes<") < pos(">Work<") && pos(">Work<") < pos(">a&#x2f;b<"), "{idx}");
+    assert!(idx.contains("href=\"a_b/x_y-6/index.html\""), "{idx}");
 }
 
 #[test]
@@ -1555,13 +1732,13 @@ fn export_notes_modified_date_fallbacks() {
     let b = with_notes(&t, db);
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "notes"]);
-    let mtime = |n: &str| fs::metadata(out.join("notes/Notes").join(n)).unwrap().modified().unwrap();
+    let mtime = |n: &str| fs::metadata(out.join("notes/Notes").join(n).join("index.html")).unwrap().modified().unwrap();
     // Not a date: the file keeps the time it was written, no date is made up.
     let recent = |t: std::time::SystemTime| t.elapsed().is_ok_and(|e| e < Duration::from_secs(3600));
-    assert!(recent(mtime("n-1.txt")));
-    assert!(recent(mtime("n-3.txt")));
+    assert!(recent(mtime("n-1")));
+    assert!(recent(mtime("n-3")));
     // No modified date: the created date stands in.
-    assert_eq!(mtime("n-2.txt"), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
+    assert_eq!(mtime("n-2"), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
 }
 
 #[test]
@@ -1577,8 +1754,8 @@ fn export_notes_older_column_names() {
     let b = with_notes(&t, db);
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "notes"]);
-    let f = only_file(&out.join("notes/Notes"));
-    assert_eq!(f.file_name().unwrap().to_str().unwrap(), "Old-1.txt");
+    assert_eq!(subdirs(&out.join("notes/Notes")), ["Old-1"]);
+    let f = out.join("notes/Notes/Old-1/index.html");
     assert_eq!(fs::metadata(&f).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
 }
 
@@ -1595,7 +1772,7 @@ fn export_notes_without_folder_columns_goes_to_notes() {
     let b = with_notes(&t, db);
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "notes"]);
-    assert_eq!(list(&out.join("notes/Notes")), ["Plan-1.txt"]);
+    assert_eq!(subdirs(&out.join("notes/Notes")), ["Plan-1"]);
 }
 
 #[test]

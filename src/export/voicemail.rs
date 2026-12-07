@@ -1,12 +1,12 @@
 //! Voicemail as the audio files plus one CSV list.
 
-use std::{io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
+use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, Local};
 use rusqlite::{Connection, types::Value};
 
-use super::{Data, Names, csv_row, safe_name};
+use super::{Copies, Data, Names, csv_row, safe_name, write};
 use crate::source::Source;
 
 fn num(v: &Value) -> Option<f64> {
@@ -37,7 +37,7 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     let mut csv = csv_row(&["date", "number", "name", "duration_s", "trashed", "file"]);
     csv.push('\n');
     // ponytail: audio is copied as AMR and transcripts are skipped. Upgrade path: read `voicemail.transcript` if present.
-    let (mut missing, mut failed) = (0, 0);
+    let mut copies = Copies::default();
     for (date, id, number, secs, trashed) in &list {
         let local = date.map(|d| d.with_timezone(&Local));
         let name = names.get(number).unwrap_or_default();
@@ -46,20 +46,8 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             local.map_or("unknown-date".into(), |d| d.format("%Y-%m-%d_%H%M").to_string()),
             safe_name(if name.is_empty() { number } else { name })
         );
-        let copied = match src.copy_to(&format!("HomeDomain/Library/Voicemail/{id}.amr"), &out.join(&file)) {
-            Ok(true) => true,
-            Ok(false) => {
-                missing += 1;
-                false
-            }
-            Err(e) => {
-                // The error text can hold a path, so print only its kind.
-                let kind = e.root_cause().downcast_ref::<std::io::Error>().map(|e| format!("{:?}", e.kind()));
-                eprintln!("voicemail: audio {id}: {}", kind.as_deref().unwrap_or("cannot read or decrypt"));
-                failed += 1;
-                false
-            }
-        };
+        let from = format!("HomeDomain/Library/Voicemail/{id}.amr");
+        let copied = copies.copy(src, Some(&from), &out.join(&file), format_args!("voicemail: audio {id}"));
         csv.push_str(&csv_row(&[
             &local.map_or(String::new(), |d| d.format("%Y-%m-%d %H:%M:%S").to_string()),
             number,
@@ -70,9 +58,8 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         ]));
         csv.push('\n');
     }
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out.join("voicemail.csv"))?;
-    f.write_all(csv.as_bytes())?;
+    write(&out.join("voicemail.csv"), &csv)?;
     let undated = list.iter().filter(|v| v.0.is_none()).count();
     let undated = if undated > 0 { format!(", {undated} without a date") } else { String::new() };
-    Ok(format!("{} voicemails ({missing} missing, {failed} failed{undated})", list.len()))
+    Ok(format!("{} voicemails ({} missing, {} failed{undated})", list.len(), copies.missing, copies.failed))
 }

@@ -2,8 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::Write as _,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -24,7 +22,7 @@ use imessage_database::{
 };
 use minijinja::{Environment, Value, context};
 
-use super::{Data, Names, safe_name};
+use super::{Copies, Data, Names, href, safe_name, write};
 use crate::source::Source;
 
 /// One conversation's page, before rendering.
@@ -92,7 +90,7 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
 
     // `None` holds the messages with no known chat, as imessage-exporter's "Orphaned" does.
     let mut convs: BTreeMap<Option<i32>, Conversation> = BTreeMap::new();
-    let (mut count, mut attached, mut missing, mut failed) = (0, 0, 0, 0);
+    let (mut count, mut attached, mut copies) = (0, 0, Copies::default());
     for m in msgs.iter().filter(|m| !m.is_tapback()) {
         let found = conv_of(m);
         let conv = convs.entry(found.map(|(&id, _)| id)).or_insert_with(|| {
@@ -113,24 +111,8 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             let file = format!("{}-{}", a.rowid, safe_name(&name));
             let dest = out.join(&conv.folder).join("attachments").join(&file);
             attached += 1;
-            let copied = match a.filename.as_deref().and_then(source_name).map(|from| src.copy_to(&from, &dest)) {
-                Some(Ok(true)) => true,
-                Some(Err(e)) => {
-                    // The error text can hold a path, so print only its kind.
-                    let kind = e.root_cause().downcast_ref::<std::io::Error>().map(|e| format!("{:?}", e.kind()));
-                    eprintln!(
-                        "messages: attachment {}: {}",
-                        a.rowid,
-                        kind.as_deref().unwrap_or("cannot read or decrypt")
-                    );
-                    failed += 1;
-                    false
-                }
-                _ => {
-                    missing += 1;
-                    false
-                }
-            };
+            let from = a.filename.as_deref().and_then(source_name);
+            let copied = copies.copy(src, from.as_deref(), &dest, format_args!("messages: attachment {}", a.rowid));
             let kind = match a.mime_type() {
                 MediaType::Image(_) => "image",
                 MediaType::Video(_) => "video",
@@ -172,8 +154,10 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     }
     write(&out.join("index.html"), &env.get_template("index.html")?.render(context! { conversations => rows })?)?;
     Ok(format!(
-        "{} conversations, {count} messages, {attached} attachments ({missing} missing, {failed} failed)",
-        convs.len()
+        "{} conversations, {count} messages, {attached} attachments ({} missing, {} failed)",
+        convs.len(),
+        copies.missing,
+        copies.failed
     ))
 }
 
@@ -201,19 +185,6 @@ fn source_name(filename: &str) -> Option<String> {
     Some(format!("MediaDomain/{rest}"))
 }
 
-/// A path component as a relative URL. `safe_name` already removed `/`; these are the characters
-/// that would end the URL or the attribute early. Encoding them also leaves auto-escape nothing to do.
-fn href(name: &str) -> String {
-    let mut s = String::with_capacity(name.len());
-    for c in name.chars() {
-        match c {
-            '%' | '#' | '?' | '"' | '\'' | '<' | '>' | '&' => s.push_str(&format!("%{:02X}", c as u32)),
-            _ => s.push(c),
-        }
-    }
-    s
-}
-
 fn emoji(t: &Tapback) -> String {
     match t {
         Tapback::Loved => "❤️".into(),
@@ -231,14 +202,6 @@ fn emoji(t: &Tapback) -> String {
 /// Local time, minutes precision.
 fn local(m: &Message) -> String {
     m.date().map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
-}
-
-/// Plaintext: owner only, and never over an existing file.
-fn write(path: &Path, s: &str) -> Result<()> {
-    std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    f.write_all(s.as_bytes())?;
-    Ok(())
 }
 
 #[cfg(test)]
