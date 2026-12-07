@@ -6,6 +6,7 @@ use std::{
     os::darwin::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{Command, Output},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use aes_kw::{KeyInit, KwAes256};
@@ -358,6 +359,61 @@ fn voicemail_db_with(rows: &str) -> Vec<u8> {
     ))
 }
 
+const NOTES_DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
+const NOTE_MTIME: u64 = 1_709_301_600;
+
+/// A protobuf length-delimited field. Bodies here stay under 16 KiB.
+fn pb(field: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![field << 3 | 2];
+    let mut n = body.len();
+    while n >= 128 {
+        v.push(n as u8 & 0x7f | 0x80);
+        n >>= 7;
+    }
+    v.push(n as u8);
+    v.extend(body);
+    v
+}
+
+/// The `ZICNOTEDATA.ZDATA` bytes for a note: gzip of document { note { text } }.
+fn note_blob(text: &str) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(&pb(2, &pb(3, &pb(2, text.as_bytes())))).unwrap();
+    e.finish().unwrap()
+}
+
+/// A NoteStore with the given title and modified-date column names. `rows` are
+/// (Z_PK, title, created, modified, folder title, ZFOLDER, ZNOTEDATA, locked) as SQL values,
+/// `blobs` are the ZICNOTEDATA rows.
+fn notes_db_with(title: &str, modified: &str, rows: &[&str], blobs: &[(i64, Vec<u8>)]) -> Vec<u8> {
+    let hex: String = blobs.iter().map(|(pk, b)| format!("({pk}, X'{}'),", self::hex(b))).collect();
+    sqlite_bytes(&format!(
+        "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, {title} TEXT, ZCREATIONDATE3 REAL,
+            {modified} REAL, ZTITLE2 TEXT, ZFOLDER INTEGER, ZNOTEDATA INTEGER, ZISPASSWORDPROTECTED INTEGER);
+         CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, ZDATA BLOB);
+         INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES {};
+         INSERT INTO ZICNOTEDATA VALUES {}(99, NULL);",
+        rows.join(","),
+        hex
+    ))
+}
+
+/// Folder "Work" (Z_PK 1), a plain note "Plan" and a locked note.
+fn notes_db() -> Vec<u8> {
+    let m = cocoa_secs(NOTE_MTIME as i64);
+    notes_db_with(
+        "ZTITLE1",
+        "ZMODIFICATIONDATE1",
+        &[
+            "(1, NULL, NULL, NULL, 'Work', NULL, NULL, 0)",
+            &format!("(2, 'Plan', {m} - 100, {m}, NULL, 1, 1, 0)"),
+            &format!("(3, 'Hidden', {m}, {m}, NULL, 1, 2, 1)"),
+        ],
+        &[(1, note_blob("Plan\nstep 1")), (2, b"encrypted".to_vec())],
+    )
+}
+
 fn contents() -> Vec<(String, Item)> {
     let p = |s: &str| s.to_string();
     let file = |v: &Value| Item::File(plist_bin(v), 3);
@@ -403,6 +459,7 @@ fn contents() -> Vec<(String, Item)> {
         (p("HomeDomain/Library/Voicemail"), Item::Dir),
         (p(VOICEMAIL_DB), Item::File(voicemail_db(), 3)),
         (p(VOICEMAIL_AUDIO), Item::File(VOICEMAIL_BYTES.to_vec(), 3)),
+        (p(NOTES_DB), Item::File(notes_db(), 3)),
     ]
 }
 
@@ -686,8 +743,8 @@ fn read_only_commands_take_extract_folder() {
     assert!(info.contains("Test Phone") && info.contains("encrypted: no (extract folder)"), "{info}");
     let line = |t: &str| t.lines().find(|l| l.starts_with("domain types:")).map(String::from);
     let want = line(&ok(&b, &["info"]));
-    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media.
-    assert_eq!(want.as_deref(), Some("domain types: 7"));
+    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media, AppDomainGroup.
+    assert_eq!(want.as_deref(), Some("domain types: 8"));
     assert_eq!(line(&info), want, "{info}");
     // index.tsv does not record the protection class.
     let long = ok_nopw(&ex, &["ls", "-l", "--kind", "file"]);
@@ -993,7 +1050,11 @@ fn without_contacts() -> Vec<(String, Item)> {
 fn without_app_data() -> Vec<(String, Item)> {
     let mut c = without_contacts();
     c.retain(|(n, _)| {
-        !n.contains("/SMS/") && !n.contains("/Calendar") && !n.contains("/CallHistoryDB") && !n.contains("/Voicemail")
+        !n.contains("/SMS/")
+            && !n.contains("/Calendar")
+            && !n.contains("/CallHistoryDB")
+            && !n.contains("/Voicemail")
+            && !n.contains("group.com.apple.notes")
     });
     c
 }
@@ -1232,17 +1293,18 @@ fn export_without_data_means_everything() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap()]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail"] {
+    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "voicemail"]);
+    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("notes: 1 notes, 1 locked (skipped), 0 unreadable (skipped)"), "{text}");
     for secret in [
         "Dentist",
         "Clinic",
@@ -1258,6 +1320,9 @@ fn export_without_data_means_everything() {
         "book",
         "IMG_",
         "Audio",
+        "Plan",
+        "Work",
+        "step",
     ] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
@@ -1379,6 +1444,142 @@ fn export_missing_kind_is_not_an_error() {
     assert!(out.join("messages/index.html").exists());
     // No address book: the title is the handle.
     assert!(out.join("messages/+15550101234-1/index.html").exists(), "{:?}", subdirs(&out.join("messages")));
+}
+
+#[test]
+fn export_notes() {
+    let t = Tmp::new("export-notes");
+    let out = export_both(&t, &["notes"]);
+    let s = ok(&t.0.join("backup"), &["export", t.0.join("again").to_str().unwrap(), "notes"]);
+    assert!(s.contains("1 notes, 1 locked (skipped)"), "{s}");
+    assert_eq!(subdirs(&out.join("notes")), ["Work"]);
+    let f = only_file(&out.join("notes/Work"));
+    assert_eq!(f.file_name().unwrap().to_str().unwrap(), "Plan-2.txt");
+    assert_eq!(fs::read_to_string(&f).unwrap(), "Plan\nstep 1");
+    assert_eq!(fs::metadata(&f).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
+}
+
+/// The standard backup with its NoteStore replaced.
+fn with_notes(t: &Tmp, db: Vec<u8>) -> PathBuf {
+    let mut c = contents();
+    for (n, item) in c.iter_mut() {
+        if n == NOTES_DB {
+            *item = Item::File(db.clone(), 3);
+        }
+    }
+    let b = t.0.join("backup");
+    make_backup_with(&b, c);
+    b
+}
+
+#[test]
+fn export_notes_counts_unreadable_and_prints_no_titles() {
+    let t = Tmp::new("export-notes-unreadable");
+    let m = cocoa_secs(NOTE_MTIME as i64);
+    let db = notes_db_with(
+        "ZTITLE1",
+        "ZMODIFICATIONDATE1",
+        &[
+            "(1, NULL, NULL, NULL, 'Work', NULL, NULL, 0)",
+            &format!("(2, 'Plan', {m}, {m}, NULL, 1, 1, 0)"),
+            &format!("(3, 'Broken', {m}, {m}, NULL, 1, 2, 0)"),
+            &format!("(4, 'NoData', {m}, {m}, NULL, 1, 3, 0)"),
+        ],
+        &[(1, note_blob("Plan\nstep 1")), (2, b"not gzip".to_vec())],
+    );
+    let b = with_notes(&t, db);
+    let r = ibt(&b, &["export", t.0.join("out").to_str().unwrap(), "notes"]);
+    let (so, se) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    assert!(r.status.success(), "{se}");
+    // A note with no data row at all is unreadable too.
+    assert!(so.contains("notes: 1 notes, 0 locked (skipped), 2 unreadable (skipped)"), "{so}");
+    assert_eq!(list(&t.0.join("out/notes/Work")), ["Plan-2.txt"]);
+    for secret in ["Plan", "Broken", "NoData", "Work", "step"] {
+        assert!(!so.contains(secret) && !se.contains(secret), "{secret} leaked");
+    }
+}
+
+#[test]
+fn export_notes_same_title_untitled_and_odd_folders() {
+    let t = Tmp::new("export-notes-names");
+    let m = cocoa_secs(NOTE_MTIME as i64);
+    let note =
+        |pk: i64, title: &str, folder: &str, data: i64| format!("({pk}, {title}, {m}, {m}, NULL, {folder}, {data}, 0)");
+    let db = notes_db_with(
+        "ZTITLE1",
+        "ZMODIFICATIONDATE1",
+        &[
+            "(1, NULL, NULL, NULL, 'Work', NULL, NULL, 0)",
+            "(8, NULL, NULL, NULL, 'a/b', NULL, NULL, 0)",
+            &note(2, "'Plan'", "1", 1),
+            &note(3, "'Plan'", "1", 2),
+            &note(4, "NULL", "99", 3),
+            &note(5, "'Loose'", "NULL", 4),
+            &note(6, "'x/y'", "8", 5),
+        ],
+        &[
+            (1, note_blob("Plan\none")),
+            (2, note_blob("Plan\ntwo")),
+            (3, note_blob("untitled")),
+            (4, note_blob("Loose")),
+            (5, note_blob("x/y")),
+        ],
+    );
+    let b = with_notes(&t, db);
+    let out = t.0.join("out");
+    let s = ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    assert!(s.contains("5 notes, 0 locked"), "{s}");
+    assert_eq!(subdirs(&out.join("notes")), ["Notes", "Work", "a_b"]);
+    // Same title, same folder: the row number keeps both.
+    let work = out.join("notes/Work");
+    assert_eq!(list(&work), ["Plan-2.txt", "Plan-3.txt"]);
+    assert_eq!(fs::read_to_string(work.join("Plan-2.txt")).unwrap(), "Plan\none");
+    assert_eq!(fs::read_to_string(work.join("Plan-3.txt")).unwrap(), "Plan\ntwo");
+    // No title, a folder id that points nowhere, and no folder at all.
+    assert_eq!(list(&out.join("notes/Notes")), ["Loose-5.txt", "_-4.txt"]);
+    assert_eq!(list(&out.join("notes/a_b")), ["x_y-6.txt"]);
+}
+
+#[test]
+fn export_notes_modified_date_fallbacks() {
+    let t = Tmp::new("export-notes-dates");
+    let m = cocoa_secs(NOTE_MTIME as i64);
+    let note =
+        |pk: i64, created: &str, modified: &str| format!("({pk}, 'n', {created}, {modified}, NULL, NULL, {pk}, 0)");
+    let db = notes_db_with(
+        "ZTITLE1",
+        "ZMODIFICATIONDATE1",
+        &[&note(1, "NULL", "1e18"), &note(2, &m.to_string(), "NULL"), &note(3, "NULL", "NULL")],
+        &[(1, note_blob("a")), (2, note_blob("b")), (3, note_blob("c"))],
+    );
+    let b = with_notes(&t, db);
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    let mtime = |n: &str| fs::metadata(out.join("notes/Notes").join(n)).unwrap().modified().unwrap();
+    // Not a date: the file keeps the time it was written, no date is made up.
+    let recent = |t: std::time::SystemTime| t.elapsed().is_ok_and(|e| e < Duration::from_secs(3600));
+    assert!(recent(mtime("n-1.txt")));
+    assert!(recent(mtime("n-3.txt")));
+    // No modified date: the created date stands in.
+    assert_eq!(mtime("n-2.txt"), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
+}
+
+#[test]
+fn export_notes_older_column_names() {
+    let t = Tmp::new("export-notes-old");
+    let m = cocoa_secs(NOTE_MTIME as i64);
+    let db = notes_db_with(
+        "ZTITLE",
+        "ZMODIFICATIONDATE",
+        &[&format!("(1, 'Old', NULL, {m}, NULL, NULL, 1, 0)")],
+        &[(1, note_blob("Old\ntext"))],
+    );
+    let b = with_notes(&t, db);
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    let f = only_file(&out.join("notes/Notes"));
+    assert_eq!(f.file_name().unwrap().to_str().unwrap(), "Old-1.txt");
+    assert_eq!(fs::metadata(&f).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
 }
 
 /// Needs IBT_REAL_BACKUP, a password and IBT_TMPDIR (the output is plaintext). Prints no content.

@@ -13,6 +13,7 @@ pub mod calendar;
 pub mod calls;
 pub mod contacts;
 pub mod messages;
+pub mod notes;
 pub mod voicemail;
 
 /// What `export` can write. Variant order is run order.
@@ -24,6 +25,7 @@ pub enum Data {
     Calendar,
     Calls,
     Voicemail,
+    Notes,
 }
 
 impl Data {
@@ -40,6 +42,7 @@ impl Data {
             Data::Calendar => "HomeDomain/Library/Calendar/Calendar.sqlitedb",
             Data::Calls => "HomeDomain/Library/CallHistoryDB/CallHistory.storedata",
             Data::Voicemail => "HomeDomain/Library/Voicemail/voicemail.db",
+            Data::Notes => "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite",
         }
     }
 
@@ -50,6 +53,7 @@ impl Data {
             Data::Calendar => calendar::export(src, out, names),
             Data::Calls => calls::export(src, out, names),
             Data::Voicemail => voicemail::export(src, out, names),
+            Data::Notes => notes::export(src, out, names),
         }
     }
 }
