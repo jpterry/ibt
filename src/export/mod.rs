@@ -1,0 +1,173 @@
+//! `ibt export`: app data as files you can open anywhere. One folder per data type under OUT.
+
+use std::{fs, path::Path};
+
+use anyhow::{Result, bail};
+use chrono::{DateTime, Utc};
+use clap::ValueEnum;
+
+use crate::source::Source;
+pub use contacts::Names;
+
+pub mod contacts;
+
+/// What `export` can write. Variant order is run order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub enum Data {
+    Contacts,
+}
+
+impl Data {
+    /// The CLI value, and the folder name under OUT.
+    pub fn name(&self) -> String {
+        self.to_possible_value().expect("no skipped variants").get_name().to_string()
+    }
+
+    /// The database's DOMAIN/PATH in the backup.
+    pub fn db(&self) -> &'static str {
+        match self {
+            Data::Contacts => "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
+        }
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        match self {
+            Data::Contacts => contacts::export(src, out, names),
+        }
+    }
+}
+
+/// Write each selected data type to OUT/<data>. One that fails does not stop the others.
+pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
+    let mut sel = if data.is_empty() { Data::value_variants().to_vec() } else { data.to_vec() };
+    sel.sort();
+    sel.dedup();
+    // Decide from the manifest alone, so a backup with nothing to export is refused before any decrypt or write.
+    let has = |d: &Data| src.entries().iter().any(|e| e.kind == "file" && format!("{}/{}", e.domain, e.path) == d.db());
+    if !sel.iter().any(has) {
+        let names: Vec<_> = sel.iter().map(Data::name).collect();
+        bail!("nothing to export: this backup has no {}", names.join(", "));
+    }
+    let names = contacts::names(src).unwrap_or_else(|e| {
+        eprintln!("contact names: {e:#}");
+        Names::default()
+    });
+    let mut failed = 0;
+    for d in sel {
+        let (name, dir) = (d.name(), out.join(d.name()));
+        if !has(&d) {
+            println!("{name}: not in this backup");
+            continue;
+        }
+        if dir.exists() {
+            eprintln!("{name}: FAIL {} exists", dir.display());
+            failed += 1;
+            continue;
+        }
+        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| d.export(src, &dir, &names));
+        match res {
+            Ok(summary) => {
+                println!("{name}: {summary}");
+                // An exporter with nothing to write leaves no folder behind.
+                let _ = fs::remove_dir(&dir);
+            }
+            Err(e) => {
+                eprintln!("{name}: FAIL {e:#}");
+                let _ = fs::remove_dir_all(&dir);
+                failed += 1;
+            }
+        }
+    }
+    println!("done -> {}", out.display());
+    if failed > 0 {
+        bail!("{failed} data type(s) failed");
+    }
+    Ok(())
+}
+
+/// One path component from untrusted text: no separators, no control characters, never `.` or `..`.
+pub fn safe_name(s: &str) -> String {
+    let mut s: String = s.chars().map(|c| if c == '/' || c == ':' || c.is_control() { '_' } else { c }).collect();
+    if matches!(s.as_str(), "" | "." | "..") {
+        return "_".into();
+    }
+    // 100 bytes keeps a name well under the 255-byte limit once a suffix is added.
+    let mut n = s.len().min(100);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    s.truncate(n);
+    s
+}
+
+/// Cocoa time: seconds since 2001-01-01 UTC.
+pub fn cocoa(secs: f64) -> DateTime<Utc> {
+    let whole = secs.floor();
+    DateTime::from_timestamp(978_307_200 + whole as i64, ((secs - whole) * 1e9) as u32).unwrap_or_default()
+}
+
+/// RFC 6350 and RFC 5545 TEXT escapes.
+pub fn escape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' | ';' | ',' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Split a line at 75 octets, never inside a UTF-8 char. Continuations start with one space.
+/// Every output line ends with CRLF.
+pub fn fold(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + line.len() / 70 * 3 + 2);
+    let mut width = 0;
+    for c in line.chars() {
+        if width + c.len_utf8() > 75 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(c);
+        width += c.len_utf8();
+    }
+    out.push_str("\r\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_name_contains_paths() {
+        assert_eq!(safe_name("../etc/passwd"), ".._etc_passwd");
+        assert_eq!(safe_name(".."), "_");
+        assert_eq!(safe_name("."), "_");
+        assert_eq!(safe_name(""), "_");
+        assert_eq!(safe_name("a\0b:c\td"), "a_b_c_d");
+        assert!(safe_name(&"é".repeat(200)).len() <= 100);
+    }
+
+    #[test]
+    fn fold_and_escape() {
+        assert_eq!(escape_text("a,b;c\\d\ne"), "a\\,b\\;c\\\\d\\ne");
+        let f = fold(&format!("NOTE:{}", "é".repeat(60)));
+        assert!(f.split("\r\n").all(|l| l.len() <= 75));
+        assert!(f.ends_with("\r\n"));
+        // Unfolding gives the line back.
+        assert_eq!(f.replace("\r\n ", "").trim_end(), format!("NOTE:{}", "é".repeat(60)));
+        assert_eq!(fold("short"), "short\r\n");
+    }
+
+    #[test]
+    fn cocoa_epoch() {
+        assert_eq!(cocoa(0.0).to_rfc3339(), "2001-01-01T00:00:00+00:00");
+        assert_eq!(cocoa(86400.5).to_rfc3339(), "2001-01-02T00:00:00.500+00:00");
+    }
+}

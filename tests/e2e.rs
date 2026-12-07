@@ -126,6 +126,57 @@ fn keychain_item(class: u32) -> Value {
     dict(vec![("v_Data", Value::Data(data))])
 }
 
+/// A SQLite database built from `sql`, as bytes.
+fn sqlite_bytes(sql: &str) -> Vec<u8> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("ibt-e2e-{}-{n}.db", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(sql).unwrap();
+    drop(db);
+    let data = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    data
+}
+
+const ADDRESS_BOOK: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
+const ADDRESS_IMAGES: &str = "HomeDomain/Library/AddressBook/AddressBookImages.sqlitedb";
+
+/// Alice has a phone, an email, a URL, an address and a full-size photo. Bob has only an email, a
+/// comma in his name and a thumbnail.
+fn address_book() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE ABPerson (ROWID INTEGER PRIMARY KEY, First TEXT, Last TEXT, Middle TEXT, Prefix TEXT,
+             Suffix TEXT, Organization TEXT, Department TEXT, Nickname TEXT, Note TEXT, Birthday TEXT, JobTitle TEXT);
+         CREATE TABLE ABMultiValue (UID INTEGER PRIMARY KEY, record_id INTEGER, property INTEGER,
+             identifier INTEGER, label INTEGER, value TEXT);
+         CREATE TABLE ABMultiValueLabel (value TEXT);
+         CREATE TABLE ABMultiValueEntry (parent_id INTEGER, key INTEGER, value TEXT);
+         CREATE TABLE ABMultiValueEntryKey (value TEXT);
+         INSERT INTO ABPerson VALUES (1, 'Alice', 'Smith', NULL, NULL, NULL, 'Acme', 'R&D', 'Al',
+             'line1' || char(10) || 'line2, ok', '31536000', 'Engineer');
+         INSERT INTO ABPerson VALUES (2, 'Bob, Jr.', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+         INSERT INTO ABMultiValueLabel VALUES ('_$!<Mobile>!$_'), ('_$!<Home>!$_');
+         INSERT INTO ABMultiValueEntryKey VALUES ('Street'), ('City'), ('State'), ('ZIP'), ('Country');
+         INSERT INTO ABMultiValue VALUES (1, 1, 3, 0, 1, '+1 (555) 010-1234');
+         INSERT INTO ABMultiValue VALUES (2, 1, 4, 0, 2, 'alice@example.com');
+         INSERT INTO ABMultiValue VALUES (3, 1, 22, 0, NULL, 'https://example.com/alice');
+         INSERT INTO ABMultiValue VALUES (4, 1, 5, 0, 2, NULL);
+         INSERT INTO ABMultiValue VALUES (5, 2, 4, 0, NULL, 'Bob@Example.com');
+         INSERT INTO ABMultiValueEntry VALUES (4, 1, '1 Main St'), (4, 2, 'Springfield'), (4, 4, '12345'), (4, 5, 'US');",
+    )
+}
+
+fn address_images() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE ABFullSizeImage (record_id INTEGER PRIMARY KEY, format INTEGER, data BLOB);
+         CREATE TABLE ABThumbnailImage (record_id INTEGER PRIMARY KEY, format INTEGER, data BLOB);
+         INSERT INTO ABFullSizeImage VALUES (1, 0, x'01020304');
+         INSERT INTO ABThumbnailImage VALUES (1, 0, x'05050505'), (2, 0, x'09090909');",
+    )
+}
+
 fn contents() -> Vec<(String, Item)> {
     let p = |s: &str| s.to_string();
     let file = |v: &Value| Item::File(plist_bin(v), 3);
@@ -155,11 +206,19 @@ fn contents() -> Vec<(String, Item)> {
         (p(ODD_NAME), Item::File(b"odd".to_vec(), 4)),
         (p(ICLOUD), Item::Evicted),
         (p(ORPHAN), Item::File(b"no app owns this".to_vec(), 3)),
+        (p("HomeDomain/Library/AddressBook"), Item::Dir),
+        (p(ADDRESS_BOOK), Item::File(address_book(), 3)),
+        (p(ADDRESS_IMAGES), Item::File(address_images(), 3)),
     ]
 }
 
 /// Write an encrypted backup to `dir`, the way iOS does.
 fn make_backup(dir: &Path) {
+    make_backup_with(dir, contents());
+}
+
+/// Like `make_backup`, with the given entries instead of the standard ones.
+fn make_backup_with(dir: &Path, contents: Vec<(String, Item)>) {
     fs::create_dir_all(dir).unwrap();
     // One round of each PBKDF2 pass keeps the test fast. Real backups use millions.
     let (dpsl, salt) = (bytes("dpsl", 20), bytes("salt", 20));
@@ -194,7 +253,7 @@ fn make_backup(dir: &Path) {
          CREATE TABLE Properties (key TEXT PRIMARY KEY, value BLOB);",
     )
     .unwrap();
-    for (name, item) in contents() {
+    for (name, item) in contents {
         let (domain, path) = name.split_once('/').unwrap();
         let id = hex(&Sha1::digest(format!("{domain}-{path}")));
         let (flags, record) = match &item {
@@ -258,40 +317,33 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn ibt(backup: &Path, args: &[&str]) -> Output {
-    let out = Command::new(env!("CARGO_BIN_EXE_ibt"))
-        .arg("-b")
-        .arg(backup)
-        .args(args)
-        .env("IBT_PASSWORD", PASSWORD)
-        .env_remove("IBT_PASSWORD_FILE")
-        .env_remove("IBT_TMPDIR")
-        .output()
-        .unwrap();
+/// Run ibt on `-b backup`. `None` runs it with no password and no stdin: a prompt would fail the test.
+fn ibt_with(backup: &Path, args: &[&str], password: Option<&str>) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ibt"));
+    cmd.arg("-b").arg(backup).args(args).env_remove("IBT_PASSWORD_FILE").env_remove("IBT_TMPDIR");
+    match password {
+        Some(p) => cmd.env("IBT_PASSWORD", p),
+        None => cmd.env_remove("IBT_PASSWORD"),
+    };
+    let out = cmd.stdin(std::process::Stdio::null()).output().unwrap();
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     eprintln!("$ ibt {args:?}\n{}{}", text(&out.stdout), text(&out.stderr));
     out
 }
 
-/// Run ibt with no password and no stdin: a prompt would fail the test.
+fn ibt(backup: &Path, args: &[&str]) -> Output {
+    ibt_with(backup, args, Some(PASSWORD))
+}
+
 fn ibt_nopw(dir: &Path, args: &[&str]) -> Output {
-    let out = Command::new(env!("CARGO_BIN_EXE_ibt"))
-        .arg("-b")
-        .arg(dir)
-        .args(args)
-        .env_remove("IBT_PASSWORD")
-        .env_remove("IBT_PASSWORD_FILE")
-        .env_remove("IBT_TMPDIR")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    eprintln!("$ ibt {args:?}\n{}{}", text(&out.stdout), text(&out.stderr));
-    out
+    ibt_with(dir, args, None)
 }
 
 fn ok_nopw(dir: &Path, args: &[&str]) -> String {
-    let out = ibt_nopw(dir, args);
+    ok_text(ibt_nopw(dir, args), args)
+}
+
+fn ok_text(out: Output, args: &[&str]) -> String {
     assert!(out.status.success(), "ibt {args:?} failed");
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
@@ -306,9 +358,7 @@ fn assert_fails(backup: &Path, args: &[&str], msg: &str) {
 
 /// Run ibt, require success, return stdout and stderr together.
 fn ok(backup: &Path, args: &[&str]) -> String {
-    let out = ibt(backup, args);
-    assert!(out.status.success(), "ibt {args:?} failed");
-    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    ok_text(ibt(backup, args), args)
 }
 
 fn fixture(t: &Tmp) -> PathBuf {
@@ -663,4 +713,204 @@ fn generator_matches_real_backup() {
         }
     }
     assert!(bad.is_empty(), "the fake backup differs from the real one:\n{}", bad.join("\n"));
+}
+
+/// Every file under `dir` with its bytes, by relative path, leaving out the temp base.
+fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            match p.is_dir() {
+                _ if p.file_name().unwrap() == ".ibt-tmp" => {}
+                true => todo.push(p),
+                false => {
+                    out.insert(p.strip_prefix(dir).unwrap().to_path_buf(), fs::read(&p).unwrap());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Export DATA from the backup and from an extract of it. Requires the same files and bytes
+/// (ignoring `.ibt-tmp`), and no password for the extract folder. Returns the backup's OUT.
+fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
+    let b = fixture(t);
+    let (ex, from_backup, from_extract) = (t.0.join("ex"), t.0.join("out"), t.0.join("out-ex"));
+    ok(&b, &["extract", ex.to_str().unwrap()]);
+    let run = |src: &Path, out: &Path, pw: bool| {
+        let mut args = vec!["export", out.to_str().unwrap()];
+        args.extend(data);
+        match pw {
+            true => ok(src, &args),
+            false => ok_nopw(src, &args),
+        }
+    };
+    run(&b, &from_backup, true);
+    run(&ex, &from_extract, false);
+    let want = tree(&from_backup);
+    assert!(!want.is_empty(), "the export wrote nothing");
+    assert_eq!(want, tree(&from_extract), "a backup and its extract folder must export the same bytes");
+    from_backup
+}
+
+/// The one file in `dir`.
+fn only_file(dir: &Path) -> PathBuf {
+    let files: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    files[0].clone()
+}
+
+/// The one folder in `dir`, not counting the `.ibt-tmp` temp base.
+fn only_subdir(dir: &Path) -> PathBuf {
+    let dirs: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir() && p.file_name().unwrap() != ".ibt-tmp")
+        .collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    dirs[0].clone()
+}
+
+/// File names in `dir`, sorted.
+fn list(dir: &Path) -> Vec<String> {
+    let mut v: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// The standard entries without the address book.
+fn without_contacts() -> Vec<(String, Item)> {
+    let mut c = contents();
+    c.retain(|(n, _)| !n.contains("AddressBook"));
+    c
+}
+
+#[test]
+fn export_contacts() {
+    let t = Tmp::new("export-contacts");
+    let out = export_both(&t, &["contacts"]);
+    assert_eq!(list(&out.join("contacts")), ["contacts.vcf"]);
+    assert_eq!(only_file(&out.join("contacts")).file_name().unwrap(), "contacts.vcf");
+    let v = fs::read_to_string(out.join("contacts/contacts.vcf")).unwrap();
+    assert_eq!(v.matches("BEGIN:VCARD\r\n").count(), 2);
+    assert_eq!(v.matches("END:VCARD\r\n").count(), 2);
+    assert!(v.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\n"));
+    assert!(v.contains("TEL;TYPE=Mobile:+1 (555) 010-1234\r\n"));
+    assert!(v.contains("FN:Bob\\, Jr.\r\n"));
+    assert!(v.contains("ADR;TYPE=Home:;;1 Main St;Springfield;;12345;US\r\n"));
+    // Alice's other fields.
+    assert!(v.contains("N:Smith;Alice;;;\r\n"));
+    assert!(v.contains("FN:Alice Smith\r\n"));
+    assert!(v.contains("ORG:Acme;R&D\r\n"));
+    assert!(v.contains("TITLE:Engineer\r\n"));
+    assert!(v.contains("NICKNAME:Al\r\n"));
+    assert!(v.contains("NOTE:line1\\nline2\\, ok\r\n"));
+    assert!(v.contains("BDAY:2002-01-01\r\n"));
+    assert!(v.contains("EMAIL;TYPE=Home:alice@example.com\r\n"));
+    assert!(v.contains("URL:https://example.com/alice\r\n"));
+    // Bob has no label, so no TYPE.
+    assert!(v.contains("EMAIL:Bob@Example.com\r\n"));
+    assert!(v.contains("N:;Bob\\, Jr.;;;\r\n"));
+    // The full-size photo wins over the thumbnail. A person with only a thumbnail gets that.
+    assert!(v.contains("PHOTO;ENCODING=b;TYPE=JPEG:AQIDBA==\r\n"));
+    assert!(!v.contains("BQUFBQ=="));
+    assert!(v.contains("PHOTO;ENCODING=b;TYPE=JPEG:CQkJCQ==\r\n"));
+    // Cards are sorted by ROWID.
+    assert!(v.find("FN:Alice Smith").unwrap() < v.find("FN:Bob").unwrap());
+}
+
+#[test]
+fn export_nothing_fails_fast() {
+    let t = Tmp::new("export-nothing");
+    let b = t.0.join("backup");
+    make_backup_with(&b, without_contacts());
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts");
+    assert!(!out.exists(), "OUT must not be created");
+    // No DATA means every data type, so the message names them all.
+    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts");
+    assert!(!out.exists(), "OUT must not be created");
+}
+
+#[test]
+fn export_never_overwrites() {
+    let t = Tmp::new("export-overwrite");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    ok(&b, &["export", o, "contacts"]);
+    let first = fs::read(out.join("contacts/contacts.vcf")).unwrap();
+    let again = ibt(&b, &["export", o, "contacts"]);
+    let err = String::from_utf8_lossy(&again.stderr);
+    assert!(!again.status.success());
+    assert!(err.contains("contacts: FAIL") && err.contains(out.join("contacts").to_str().unwrap()), "{err}");
+    assert_eq!(fs::read(out.join("contacts/contacts.vcf")).unwrap(), first);
+}
+
+#[test]
+fn export_without_data_means_everything() {
+    let t = Tmp::new("export-all");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap()]);
+    for d in ["contacts"] {
+        assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
+    }
+    assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
+    assert_eq!(only_subdir(&out).file_name().unwrap(), "contacts");
+    // Counts only: no name, number or address from the data reaches the output.
+    assert!(text.contains("contacts: 2 contacts"), "{text}");
+    for secret in ["Alice", "Bob", "555", "example.com", "Main St"] {
+        assert!(!text.contains(secret), "{secret} leaked into the output");
+    }
+}
+
+#[test]
+fn export_failure_keeps_going() {
+    let t = Tmp::new("export-fail");
+    let b = t.0.join("backup");
+    let mut c = contents();
+    for (n, item) in &mut c {
+        if n == ADDRESS_BOOK {
+            *item = Item::File(vec![b'x'; 100], 3);
+        }
+    }
+    make_backup_with(&b, c);
+    let out = t.0.join("out");
+    let r = ibt(&b, &["export", out.to_str().unwrap(), "contacts"]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("contacts: FAIL"));
+    assert!(!out.join("contacts").exists(), "a half-written folder must be removed");
+    assert!(String::from_utf8_lossy(&r.stdout).contains("done -> "));
+}
+
+/// Needs IBT_REAL_BACKUP, a password and IBT_TMPDIR (the output is plaintext). Prints no content.
+#[test]
+fn export_all_on_real_backup() {
+    let (Some(real), Some(base)) = (std::env::var_os("IBT_REAL_BACKUP"), std::env::var_os("IBT_TMPDIR")) else {
+        eprintln!("skipped: set IBT_REAL_BACKUP and IBT_TMPDIR to export a real backup");
+        return;
+    };
+    let out = PathBuf::from(base).join(format!("ibt-e2e-{}-export", std::process::id()));
+    let r = Command::new(env!("CARGO_BIN_EXE_ibt"))
+        .arg("-b")
+        .arg(&real)
+        .args(["export", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&r.stdout).into_owned();
+    let _ = fs::remove_dir_all(&out);
+    assert!(r.status.success(), "export of the real backup failed: {}", String::from_utf8_lossy(&r.stderr));
+    for d in ["contacts"] {
+        assert!(stdout.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}");
+    }
 }

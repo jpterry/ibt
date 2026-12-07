@@ -18,6 +18,7 @@ mod apfs;
 mod audit;
 mod detect;
 mod device;
+mod export;
 mod repack;
 mod scan;
 mod source;
@@ -58,6 +59,10 @@ enum Cmd {
         #[command(flatten)]
         filter: Filter,
     },
+    /// Write app data as plain files into OUT/<data>: contacts as vCard. No DATA = every type.
+    /// Output is plaintext: point OUT inside an encrypted disk image. -b takes a backup or an
+    /// `extract` folder.
+    Export { out: PathBuf, data: Vec<export::Data> },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.
     #[command(alias = "roundtrip")]
@@ -145,12 +150,12 @@ fn main() -> Result<()> {
     // ponytail: a killed process (Ctrl-C) leaves its ibt-XXXXXX folder behind.
     let base = match (&cli.tmp, &cli.cmd) {
         (Some(t), _) => t.clone(),
-        (None, Cmd::Extract { out, .. }) => out.join(".ibt-tmp"),
+        (None, Cmd::Extract { out, .. } | Cmd::Export { out, .. }) => out.join(".ibt-tmp"),
         _ => std::env::temp_dir(),
     };
     // Only what this run creates may be removed if `extract` finds nothing to do.
     let made = match &cli.cmd {
-        Cmd::Extract { out, .. } => Some((!out.exists(), !base.exists())),
+        Cmd::Extract { out, .. } | Cmd::Export { out, .. } => Some((!out.exists(), !base.exists())),
         _ => None,
     };
     fs::create_dir_all(&base)?;
@@ -236,6 +241,13 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            Cmd::Export { out, data } => {
+                let res = export::run(&src, &data, &out);
+                if res.is_err() {
+                    undo_made(made, &base, &out);
+                }
+                res?
+            }
             Cmd::Scan { patterns, domain, max_size } => scan::scan(&src, &patterns, domain.as_deref(), max_size)?,
             Cmd::Audit { all } => {
                 audit::audit(&src, cli.backup.join("Manifest.plist").exists().then_some(cli.backup.as_path()), all)?
@@ -251,15 +263,7 @@ fn main() -> Result<()> {
             let src = source::Source::backup(&backup)?;
             let sel = filter.apply(src.entries())?;
             if sel.is_empty() {
-                // `main` made OUT/.ibt-tmp to open the backup. Undo what this run made, nothing else.
-                if let Some((out_new, tmp_new)) = made {
-                    if tmp_new {
-                        let _ = fs::remove_dir_all(&base);
-                    }
-                    if out_new {
-                        let _ = fs::remove_dir(&out);
-                    }
-                }
+                undo_made(made, &base, &out);
                 bail!("no entries match");
             }
             let names: std::collections::HashSet<String> =
@@ -312,6 +316,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// `main` made OUT/.ibt-tmp to open the backup. Undo what this run made, nothing else.
+/// OUT goes only if it is empty by now.
+fn undo_made(made: Option<(bool, bool)>, base: &Path, out: &Path) {
+    if let Some((out_new, tmp_new)) = made {
+        if tmp_new {
+            let _ = fs::remove_dir_all(base);
+        }
+        if out_new {
+            let _ = fs::remove_dir(out);
+        }
+    }
+}
+
 /// Device name and iOS version from an extract folder's copy of Manifest.plist.
 fn export_device(dir: &Path) -> (String, String) {
     let get = |k: &str| {
@@ -357,6 +374,7 @@ impl Cmd {
             Cmd::CheckRepack => "check-repack",
             Cmd::Verify => "verify",
             Cmd::Scan { .. } => "scan",
+            Cmd::Export { .. } => "export",
             Cmd::Doctor { .. } => "doctor",
             Cmd::Devices { .. } => "devices",
             Cmd::Backup { .. } => "backup",

@@ -113,7 +113,7 @@ To find leftovers that no rule knows yet, search the decrypted contents:
 ibt -b "$B" scan mybloxx myxxdev                 # plists print exact key paths for --edit
 ```
 
-## Export a backup
+## Extract a backup
 
 Use this to keep your data as files that you can browse and back up: messages, photos, app data and settings. For a step-by-step setup, see [export.md](export.md).
 
@@ -162,6 +162,35 @@ In `index.tsv`, a tab, line break or backslash in a file name is written as `\t`
 - `fail`: the file did not decrypt.
 
 Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside the vault.
+
+## Export app data
+
+`export` turns app databases into files that open anywhere. `extract` copies every file as it is. `export` reads the databases and writes a vCard, HTML and so on. The output is plaintext: put it inside the vault.
+
+```sh
+ibt -b "$B" export /Volumes/vault/apps              # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps contacts     # only these
+```
+
+`-b` takes a backup or an `extract` folder. An `extract` folder needs no password. Both give byte-identical output.
+
+| Data | Source in the backup | Output |
+|---|---|---|
+| `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
+
+Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+
+### contacts
+
+Output: `contacts/contacts.vcf`, vCard 3.0, one card per contact in address book order.
+
+Fields: name, organization and department, job title, nickname, note, birthday, phone numbers, emails, addresses, URLs and the photo. A label such as Mobile or Home becomes `TYPE=`. The photo is the full-size image, else the thumbnail.
+
+Known limits:
+
+- Related names, instant messaging accounts, social profiles and custom dates are not exported.
+- A contact with no name uses its organization as the display name.
+- The photo is labeled JPEG without a check of the bytes.
 
 ## Back up and restore over USB
 

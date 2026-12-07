@@ -17,6 +17,8 @@
 - `src/main.rs`: CLI (clap), per-process `TMPDIR`, `extract`, `verify`, `check_repack`.
 - `src/repack.rs`: delete entries and edit plists, re-encrypt Manifest.db, reopen and verify.
 - `src/detect/`: rules that add fixes to a repack `Plan`. One module per rule.
+- `src/source.rs`: one reader for a backup or an `extract` folder (`Source`, `Entry`). Read-only commands and `export` use it.
+- `src/export/`: `export` command. `mod.rs` has `Data`, `run` and the shared helpers; one module per data type.
 - `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
 - `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
 - `src/scan.rs`: content search.

@@ -692,6 +692,8 @@ version = "0.1.0"
 dependencies = [
  "aes-kw",
  "anyhow",
+ "base64 0.22.1",
+ "chrono",
  "clap",
  "crabapple",
  "idevice",

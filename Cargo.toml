@@ -8,6 +8,8 @@ license = "GPL-3.0-or-later"
 [dependencies]
 aes-kw = "0.3.1"
 anyhow = "1.0.105"
+base64 = "0.22"
+chrono = "0.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crabapple = "0.4.8"
 idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair"] }

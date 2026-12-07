@@ -1,4 +1,4 @@
-# Export a backup into an encrypted vault
+# Extract a backup into an encrypted vault
 
 An export is every file from a backup, decrypted: messages, photos, app data and settings. It is plaintext, so it goes into an encrypted disk image (the vault). Unmounted, the vault is just an encrypted file.
 
@@ -47,7 +47,7 @@ export IBT_PASSWORD_FILE=/Volumes/ibt-vault/.password      # backup password, st
 export IBT_TMPDIR=/Volumes/ibt-vault/.ibt-tmp              # decrypted Manifest.db stays in the vault
 ```
 
-## 5. Export
+## 5. Extract
 
 Use a new dated folder for each export:
 
