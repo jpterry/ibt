@@ -21,6 +21,9 @@ pub struct Entry {
     /// `file`, `dir` or `link`, as in `ls` and index.tsv.
     pub kind: &'static str,
     pub size: u64,
+    pub file_id: String,
+    /// iOS data protection class. index.tsv does not record it.
+    pub class: Option<u32>,
 }
 
 pub enum Source<'a> {
@@ -47,6 +50,8 @@ impl<'a> Source<'a> {
                 path: e.relative_path.clone(),
                 kind: crate::kind(e.flags),
                 size: e.metadata.size,
+                file_id: e.file_id.clone(),
+                class: Some(e.metadata.protection_class.into()),
             })
             .collect();
         let files = raw.into_iter().filter(|e| e.flags == FLAG_FILE).map(|e| (crate::name(&e), e)).collect();
@@ -67,8 +72,14 @@ impl<'a> Source<'a> {
                 "dir" => "dir",
                 _ => "link",
             };
-            let e =
-                Entry { domain: f[7].into(), path: crate::tsv_unescape(f[8]), kind, size: f[2].parse().unwrap_or(0) };
+            let e = Entry {
+                domain: f[7].into(),
+                path: crate::tsv_unescape(f[8]),
+                kind,
+                size: f[2].parse().unwrap_or(0),
+                file_id: f[6].into(),
+                class: None,
+            };
             if kind == "file" && ["ok", "size-diff"].contains(&f[0]) {
                 local.insert(format!("{}/{}", e.domain, e.path));
             }

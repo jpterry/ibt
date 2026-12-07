@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use crabapple::{
     Authentication, Backup,
     backup::{crypto::aes_encrypt_cbc_with_padding, models::file::BackupFileEntry},
@@ -29,7 +29,7 @@ const FLAG_DIR: u32 = 2;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Backup folder (the one named by the device UDID). `audit` also takes an `extract` folder.
+    /// Backup folder (the one named by the device UDID). info, ls, scan, audit and export also take an extract folder.
     #[arg(short, long, env = "IBT_BACKUP", default_value = ".", global = true)]
     backup: PathBuf,
     /// Where crabapple puts the decrypted Manifest.db. Keep it inside the vault.
@@ -131,9 +131,7 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    let matches = Cli::command().get_matches();
-    let cli = Cli::from_arg_matches(&matches)?;
-    let cmd_name = matches.subcommand_name().unwrap_or_default();
+    let cli = Cli::parse();
     // RUST_LOG=idevice::services=debug shows the device protocol messages.
     if std::env::var_os("RUST_LOG").is_some() {
         // The top-level `idevice` target dumps every plist it sends at debug level, and a
@@ -177,15 +175,6 @@ fn main() -> Result<()> {
             let b = Backup::open(&dir, &Authentication::Password(password()?)).context("open new backup")?;
             return verify(&b, &dir);
         }
-        // An `extract` output folder: audit the decrypted files, no password needed.
-        Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => {
-            let dir = cli.backup.as_path();
-            return audit::audit(
-                &source::Source::export(dir)?,
-                dir.join("Manifest.plist").exists().then_some(dir),
-                *all,
-            );
-        }
         Cmd::Restore { dir, udid } => {
             require_backup(dir, "restore")?;
             let pw = password()?;
@@ -196,38 +185,74 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    let backup = open(&cli.backup, cmd_name)?;
-
-    match cli.cmd {
-        Cmd::Info => {
-            let l = backup.lockdown();
-            println!("device:    {} (iOS {})", l.device_name, l.product_version);
-            println!("encrypted: {}", backup.is_encrypted());
-            println!("entries:   {}", backup.entries()?.len());
-            println!("domain types: {}", backup.query_all_domains()?.len());
-        }
-        Cmd::Ls { filter, long } => {
-            for e in filter.apply(backup.entries()?)? {
-                match long {
-                    // pN: the iOS data protection class (1 = complete, 3 = after first unlock, 4 = none).
-                    true => {
-                        let m = &e.metadata;
-                        println!(
-                            "{:4} p{} {:>12} {}/{}",
-                            kind(e.flags),
-                            m.protection_class,
-                            m.size,
-                            e.domain,
-                            e.relative_path
-                        )
+    // An `extract` folder (index.tsv) needs no password. Commands that need the real backup refuse it.
+    let need = cli.cmd.backup_only();
+    let backup = match need.is_none() && cli.backup.join("index.tsv").exists() {
+        true => None,
+        false => Some(open(&cli.backup, need.unwrap_or_default())?),
+    };
+    if need.is_none() {
+        let src = match &backup {
+            Some(b) => source::Source::backup(b)?,
+            None => source::Source::export(&cli.backup)?,
+        };
+        match cli.cmd {
+            Cmd::Info => match &backup {
+                Some(b) => {
+                    let l = b.lockdown();
+                    println!("device:    {} (iOS {})", l.device_name, l.product_version);
+                    println!("encrypted: {}", b.is_encrypted());
+                    println!("entries:   {}", src.entries().len());
+                    println!("domain types: {}", b.query_all_domains()?.len());
+                }
+                None => {
+                    let (name, ios) = export_device(&cli.backup);
+                    println!("device:    {name} (iOS {ios})");
+                    println!("encrypted: no (extract folder)");
+                    println!("entries:   {}", src.entries().len());
+                }
+            },
+            Cmd::Ls { filter, long } => {
+                let sel = filter.apply(src.entries())?;
+                ensure!(!sel.is_empty(), "no entries match");
+                for e in sel {
+                    match long {
+                        // pN: the iOS data protection class (1 = complete, 3 = after first unlock, 4 = none).
+                        // p-: an extract folder does not record it.
+                        true => {
+                            let class = e.class.map_or("-".into(), |c| c.to_string());
+                            println!("{:4} p{class} {:>12} {}/{}", e.kind, e.size, e.domain, e.path)
+                        }
+                        false => println!("{}/{}", e.domain, e.path),
                     }
-                    false => println!("{}/{}", e.domain, e.relative_path),
                 }
             }
+            Cmd::Scan { patterns, domain, max_size } => scan::scan(&src, &patterns, domain.as_deref(), max_size)?,
+            Cmd::Audit { all } => {
+                audit::audit(&src, cli.backup.join("Manifest.plist").exists().then_some(cli.backup.as_path()), all)?
+            }
+            _ => unreachable!("handled above or backup_only"),
         }
-        Cmd::Extract { out, filter } => extract(&backup, &out, filter.apply(backup.entries()?)?)?,
-        Cmd::Scan { patterns, domain, max_size } => scan::scan(&backup, &patterns, domain.as_deref(), max_size)?,
-        Cmd::Audit { all } => audit::audit(&source::Source::backup(&backup)?, Some(&cli.backup), all)?,
+        return Ok(());
+    }
+    let backup = backup.expect("backup_only commands open a backup");
+
+    match cli.cmd {
+        Cmd::Extract { out, filter } => {
+            let src = source::Source::backup(&backup)?;
+            let sel = filter.apply(src.entries())?;
+            if sel.is_empty() {
+                // `main` made OUT/.ibt-tmp to open the backup. Leave no OUT behind (remove_dir keeps a non-empty one).
+                let _ = fs::remove_dir_all(out.join(".ibt-tmp"));
+                let _ = fs::remove_dir(&out);
+                bail!("no entries match");
+            }
+            let names: std::collections::HashSet<String> =
+                sel.iter().map(|e| format!("{}/{}", e.domain, e.path)).collect();
+            drop(src);
+            let rows = backup.entries()?.into_iter().filter(|e| names.contains(&name(e))).collect();
+            extract(&backup, &out, rows)?
+        }
         Cmd::Detect { rules } => {
             let plan = detect::detect(&backup, &rules)?;
             println!("plan: delete {:?}", plan.deletes);
@@ -265,13 +290,21 @@ fn main() -> Result<()> {
             }
             return res;
         }
-        Cmd::Devices { .. } | Cmd::Doctor { .. } | Cmd::Backup { .. } | Cmd::Restore { .. } => {
-            unreachable!("handled above")
-        }
         Cmd::CheckRepack => check_repack(&backup, &cli.backup)?,
         Cmd::Verify => verify(&backup, &cli.backup)?,
+        _ => unreachable!("handled above"),
     }
     Ok(())
+}
+
+/// Device name and iOS version from an extract folder's copy of Manifest.plist.
+fn export_device(dir: &Path) -> (String, String) {
+    let get = |k: &str| {
+        let v: Option<plist::Value> = plist::from_file(dir.join("Manifest.plist")).ok();
+        let s = v.and_then(|v| v.into_dictionary()?.remove("Lockdown")?.into_dictionary()?.remove(k)?.into_string());
+        s.unwrap_or_else(|| "unknown".into())
+    };
+    (get("DeviceName"), get("ProductVersion"))
 }
 
 /// mkdtemp(3): a new folder with a random name and mode 0700, so other users can't read
@@ -296,6 +329,20 @@ struct RemoveDirOnDrop(PathBuf);
 impl Drop for RemoveDirOnDrop {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Cmd {
+    /// The name of a command that needs a real backup, for the refusal message.
+    fn backup_only(&self) -> Option<&'static str> {
+        match self {
+            Cmd::Extract { .. } => Some("extract"),
+            Cmd::CheckRepack => Some("check-repack"),
+            Cmd::Verify => Some("verify"),
+            Cmd::Detect { .. } => Some("detect"),
+            Cmd::Repack { .. } => Some("repack"),
+            _ => None,
+        }
     }
 }
 
@@ -562,7 +609,7 @@ enum Kind {
 }
 
 impl Filter {
-    fn apply(&self, all: Vec<BackupFileEntry>) -> Result<Vec<BackupFileEntry>> {
+    fn apply<'a>(&self, all: &'a [source::Entry]) -> Result<Vec<&'a source::Entry>> {
         let list: Option<std::collections::HashSet<String>> = match &self.list {
             None => None,
             Some(p) => {
@@ -575,9 +622,9 @@ impl Filter {
         };
         let pat = |p: &str, s: &str| if p.contains(['*', '?']) { glob(p, s) } else { s.contains(p) };
         Ok(all
-            .into_iter()
+            .iter()
             .filter(|e| {
-                let name = name(e);
+                let name = format!("{}/{}", e.domain, e.path);
                 let by_name = match (&list, self.patterns.is_empty()) {
                     (None, true) => true,
                     (l, _) => {
@@ -586,7 +633,7 @@ impl Filter {
                 };
                 by_name
                     && self.domain.as_deref().is_none_or(|d| domain_matches(d, &e.domain))
-                    && self.kind.is_none_or(|k| k.to_possible_value().is_some_and(|v| v.get_name() == kind(e.flags)))
+                    && self.kind.is_none_or(|k| k.to_possible_value().is_some_and(|v| v.get_name() == e.kind))
             })
             .collect())
     }

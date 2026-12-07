@@ -272,6 +272,37 @@ fn ibt(backup: &Path, args: &[&str]) -> Output {
     out
 }
 
+/// Run ibt with no password and no stdin: a prompt would fail the test.
+fn ibt_nopw(dir: &Path, args: &[&str]) -> Output {
+    let out = Command::new(env!("CARGO_BIN_EXE_ibt"))
+        .arg("-b")
+        .arg(dir)
+        .args(args)
+        .env_remove("IBT_PASSWORD")
+        .env_remove("IBT_PASSWORD_FILE")
+        .env_remove("IBT_TMPDIR")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    eprintln!("$ ibt {args:?}\n{}{}", text(&out.stdout), text(&out.stderr));
+    out
+}
+
+fn ok_nopw(dir: &Path, args: &[&str]) -> String {
+    let out = ibt_nopw(dir, args);
+    assert!(out.status.success(), "ibt {args:?} failed");
+    String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+}
+
+/// Run ibt, require failure, and require `msg` on stderr.
+fn assert_fails(backup: &Path, args: &[&str], msg: &str) {
+    let out = ibt(backup, args);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "ibt {args:?} must fail");
+    assert!(err.contains(msg), "stderr of {args:?} lacks {msg:?}: {err}");
+}
+
 /// Run ibt, require success, return stdout and stderr together.
 fn ok(backup: &Path, args: &[&str]) -> String {
     let out = ibt(backup, args);
@@ -393,6 +424,38 @@ fn backup_commands_refuse_extract_folder() {
     let err = String::from_utf8_lossy(&r.stderr);
     assert!(!r.status.success());
     assert!(err.contains("is an extract folder") && err.contains("verify needs a backup folder"), "{err}");
+}
+
+#[test]
+fn read_only_commands_take_extract_folder() {
+    let t = Tmp::new("readonly");
+    let b = fixture(&t);
+    let ex = t.0.join("ex");
+    ok(&b, &["extract", ex.to_str().unwrap()]);
+    assert_eq!(ok_nopw(&ex, &["ls"]), ok(&b, &["ls"]));
+    let d = ["ls", "--domain", "AppDomain-*"];
+    assert_eq!(ok_nopw(&ex, &d), ok(&b, &d));
+    assert!(ok_nopw(&ex, &["scan", "mybloxx"]).contains(MANAGED));
+    let info = ok_nopw(&ex, &["info"]);
+    assert!(info.contains("Test Phone") && info.contains("encrypted: no (extract folder)"), "{info}");
+    // index.tsv does not record the protection class.
+    let long = ok_nopw(&ex, &["ls", "-l", "--kind", "file"]);
+    assert!(!long.is_empty() && long.lines().all(|l| l.contains(" p- ")), "{long}");
+}
+
+#[test]
+fn empty_selection_fails_fast() {
+    let t = Tmp::new("empty");
+    let b = fixture(&t);
+    let o = t.0.join("o");
+    let o = o.to_str().unwrap();
+    assert_fails(&b, &["ls", "nomatch-xyz"], "no entries match");
+    assert_fails(&b, &["extract", o, "nomatch-xyz"], "no entries match");
+    assert!(!Path::new(o).exists(), "nothing is written");
+    assert_fails(&b, &["scan", "x", "--domain", "NoSuchDomain"], "--domain NoSuchDomain matches no domain");
+    assert_fails(&b, &["scan", "x", "--max-size", "1"], "none under --max-size 1");
+    // A real search with no hit is a result, not an error.
+    assert!(ok(&b, &["scan", "nomatch-xyz"]).contains("0 files matched"));
 }
 
 #[test]

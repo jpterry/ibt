@@ -35,6 +35,10 @@ Commands that read a backup (`info`, `ls`, `extract`, `verify`, `check-repack`, 
 
 DIR is the folder named by the device UDID, the one that holds `Manifest.plist`. Finder keeps these folders in `~/Library/Application Support/MobileSync/Backup/`. `ibt` checks for `Manifest.plist` before it asks for the password.
 
+`info`, `ls`, `scan` and `audit` also take an `extract` folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
+
+`ls`, `extract` and `scan` fail when nothing is selected. They print what matched nothing and write nothing.
+
 ### Backup password
 
 Every command that opens a backup needs its password. `ibt` takes it from the first of these that is set:
