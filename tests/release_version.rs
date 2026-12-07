@@ -26,5 +26,8 @@ fn picks_next_patch() {
 
 #[test]
 fn rejects_version_without_major_minor() {
-    assert!(!run("dev", &[]).status.success());
+    let out = run("dev", &[]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("no MAJOR.MINOR in version 'dev'"), "{err}");
 }
