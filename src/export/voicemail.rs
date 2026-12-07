@@ -3,7 +3,7 @@
 use std::{io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::Result;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local};
 use rusqlite::{Connection, types::Value};
 
 use super::{Data, Names, csv_row, safe_name};
