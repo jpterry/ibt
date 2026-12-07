@@ -231,6 +231,7 @@ Fields: UID, summary, description, location (with its address), URL, start and e
 Known limits:
 
 - Recurrence rules keep the frequency, interval, count and end date. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
+- If an event has more than one recurrence rule, only the first is exported.
 - Alarms, attendees and Reminders are not exported.
 
 ## Back up and restore over USB

@@ -21,7 +21,7 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     // The parent's UID goes on a moved occurrence. An event with no Calendar row still comes out, in Orphaned.ics.
     let mut q = db.prepare(&format!(
         "SELECT c.ROWID, c.title, i.summary, i.description, l.title, l.address, i.url, i.start_date, i.end_date,
-                i.all_day, coalesce(p.unique_identifier, i.unique_identifier), i.orig_date, r.frequency, r.interval,
+                i.all_day, coalesce(p.unique_identifier, i.unique_identifier), CASE WHEN i.orig_item_id > 0 THEN i.orig_date END, r.frequency, r.interval,
                 r.count, r.end_date
          FROM CalendarItem i
          LEFT JOIN Calendar c ON c.ROWID = i.calendar_id

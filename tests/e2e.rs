@@ -302,7 +302,8 @@ fn calendar_db() -> Vec<u8> {
            (3, 'Dentist, 2pm', NULL, 1, {m}, {m} + 3600, 0, 1, 'moved-uid', NULL, 1, {mf}, 0),
            (4, 'Secret', NULL, NULL, {s}, {e}, 0, 1, 'secret-uid', NULL, 0, NULL, 1),
            (5, 'Far future', NULL, NULL, 1e15, 1e15, 0, 1, 'far-uid', NULL, 0, NULL, 0),
-           (6, 'Lost', NULL, NULL, {s}, {e}, 0, 99, 'lost-uid', NULL, 0, NULL, 0);
+           (6, 'Lost', NULL, NULL, {s}, {e}, 0, 99, 'lost-uid', NULL, 0, NULL, 0),
+           (7, 'Plain', NULL, NULL, {p}, {p}, 0, 1, 'plain-uid', NULL, 0, 0, 0);
          INSERT INTO Recurrence VALUES (1, 2, 1, 4, NULL), (2, 1, 2, 0, {u});",
         s = cocoa_secs(start),
         e = cocoa_secs(end),
@@ -311,6 +312,7 @@ fn calendar_db() -> Vec<u8> {
         m = cocoa_secs(moved),
         mf = cocoa_secs(moved_from),
         u = cocoa_secs(1_710_028_800),
+        p = cocoa_secs(1_709_388_000),
     ))
 }
 
@@ -994,7 +996,10 @@ fn export_calendar() {
     assert!(!ics.contains("Lost"));
     assert!(ics.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
     assert!(ics.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n"));
-    assert_eq!(ics.matches("BEGIN:VEVENT\r\n").count(), 3);
+    assert_eq!(ics.matches("BEGIN:VEVENT\r\n").count(), 4);
+    // Only the moved occurrence has a RECURRENCE-ID, even though "Plain" stores orig_date 0.
+    assert_eq!(ics.matches("RECURRENCE-ID").count(), 1);
+    assert!(ics.contains("UID:plain-uid\r\nDTSTAMP:20240302T140000Z\r\n"), "{ics}");
     assert!(ics.contains("SUMMARY:Dentist\\, 2pm\r\n"));
     assert!(ics.contains("UID:dentist-uid\r\n"));
     assert!(ics.contains("DESCRIPTION:Bring forms\r\n"));
@@ -1024,7 +1029,7 @@ fn export_calendar_summary() {
     let t = Tmp::new("export-calendar-summary");
     let out = t.0.join("out");
     let text = ok(&fixture(&t), &["export", out.to_str().unwrap(), "calendar"]);
-    assert!(text.contains("calendar: 2 calendars, 4 events, 1 skipped\n"), "{text}");
+    assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped\n"), "{text}");
 }
 
 #[test]
@@ -1070,7 +1075,7 @@ fn export_without_data_means_everything() {
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
-    assert!(text.contains("calendar: 2 calendars, 4 events, 1 skipped"), "{text}");
+    assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     for secret in [
         "Dentist",
         "Clinic",
