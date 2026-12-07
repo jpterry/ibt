@@ -46,4 +46,8 @@
 ## Open threads
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
+- Export roadmap (user wants these, not started):
+  - `voice-memos`: audio plus CSV, like voicemail. Source: `Recordings/` and `CloudRecordings.db`.
+  - `safari`: bookmarks and Reading List as an HTML bookmarks file. Source: `Bookmarks.db`.
+  - `photos`: originals with the real date in each name, plus a CSV of dates, places and albums. Source: `CameraRollDomain` `Media/DCIM` and `Photos.sqlite`. It is often tens of GB, so it runs only when named. An `export` with no DATA leaves it out, and the docs say so.
 - Ideas, not requested: a `pack` command that builds a backup from an export, symlink targets in `extract`, an audit of `mis.db` provisioning profiles, keychain owner names for classes 6-8.
