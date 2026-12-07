@@ -41,7 +41,7 @@
 - Format: `cargo fmt` (`rustfmt.toml`). CI fails on unformatted code and runs `cargo audit`.
 - Password: `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else a prompt.
 - Style: minimal code (reuse, std, existing deps first). Comments say why. Docs and user replies use plain, short STE-style sentences.
-- Release: `.github/workflows/release.yml`. MAJOR.MINOR come from Cargo.toml. The patch number is the highest tag + 1.
+- Release: `.github/workflows/release.yml`. Cargo.toml holds `MAJOR.MINOR.0-dev`. The workflow drops the suffix and takes the next patch (highest tag + 1, `.github/next-version.sh`). To start a new series, change it, for example to `0.3.0-dev`.
 
 ## Open threads
 

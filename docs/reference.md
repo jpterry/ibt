@@ -4,7 +4,7 @@ Details for each job. For the short version, see the [README](../README.md). For
 
 ## Install details
 
-Every push to `main` makes a patch release: v0.1.0, v0.1.1, and so on. The workflow tags the commit and lists the commits since the last release in the notes. `Cargo.toml` sets only the major and minor version. To start a new series, change it there, for example to `0.2.0`. The binary is universal and not signed or notarized, so a browser download needs `xattr -d com.apple.quarantine ibt`. To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
+Every push to `main` makes a patch release: v0.1.0, v0.1.1, and so on. The workflow tags the commit and lists the commits since the last release in the notes. `Cargo.toml` holds `MAJOR.MINOR.0-dev`. The workflow drops the suffix and takes the next patch, so a local build prints `0.2.0-dev` and a release prints no suffix. To start a new series, change it there, for example to `0.3.0-dev`. The binary is universal and not signed or notarized, so a browser download needs `xattr -d com.apple.quarantine ibt`. To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
 
 ## Setup
 
