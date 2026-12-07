@@ -441,7 +441,9 @@ fn read_only_commands_take_extract_folder() {
     assert!(info.contains("Test Phone") && info.contains("encrypted: no (extract folder)"), "{info}");
     let line = |t: &str| t.lines().find(|l| l.starts_with("domain types:")).map(String::from);
     let want = line(&ok(&b, &["info"]));
-    assert!(want.is_some() && line(&info) == want, "{info}");
+    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll.
+    assert_eq!(want.as_deref(), Some("domain types: 6"));
+    assert_eq!(line(&info), want, "{info}");
     // index.tsv does not record the protection class.
     let long = ok_nopw(&ex, &["ls", "-l", "--kind", "file"]);
     assert!(!long.is_empty() && long.lines().all(|l| l.contains(" p- ")), "{long}");
