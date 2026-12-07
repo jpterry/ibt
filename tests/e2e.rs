@@ -870,6 +870,11 @@ fn backup_commands_refuse_extract_folder() {
     let err = String::from_utf8_lossy(&r.stderr);
     assert!(!r.status.success());
     assert!(err.contains("is an extract folder") && err.contains("verify needs a backup folder"), "{err}");
+    // Refused before anything is written: no OUT, no temp base.
+    let o = t.0.join("o");
+    let r = ibt(&out, &["extract", o.to_str().unwrap()]);
+    assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("extract needs a backup folder"));
+    assert!(!o.exists(), "OUT must not be created");
 }
 
 #[test]
@@ -917,27 +922,92 @@ fn empty_selection_fails_fast() {
 }
 
 #[test]
-fn out_inside_source_is_refused() {
+fn out_inside_a_backup_is_refused() {
     let t = Tmp::new("out-inside");
     let b = fixture(&t);
+    let ex = t.0.join("ex");
+    ok(&b, &["extract", ex.to_str().unwrap()]);
     let link = t.0.join("link");
     std::os::unix::fs::symlink(&b, &link).unwrap();
-    let before = tree(&b);
     let names = |d: &Path| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
-    let top = names(&b);
+    let (before, top, ex_before) = (tree(&b), names(&b), tree(&ex));
     // OUT inside the backup, OUT not there yet two levels deep, OUT equal to the backup,
-    // and OUT reached through a symlink to the backup.
+    // and OUT reached through a symlink to the backup. The source can be the backup or an
+    // extract folder: OUT in any backup is refused.
     for out in [b.join("apps"), b.join("new/deep"), b.clone(), link.join("apps")] {
-        for cmd in ["export", "extract"] {
-            let r = ibt(&b, &[cmd, out.to_str().unwrap()]);
+        for (src, cmd) in [(&b, "export"), (&b, "extract"), (&ex, "export")] {
+            let r = ibt(src, &[cmd, out.to_str().unwrap()]);
             let err = String::from_utf8_lossy(&r.stderr);
             assert!(!r.status.success(), "{cmd} into {out:?} must fail");
-            assert!(err.contains("OUT is inside the source folder"), "{cmd} {out:?}: {err}");
+            assert!(err.contains("ibt never writes to a backup"), "{cmd} {out:?}: {err}");
         }
     }
     assert_eq!(tree(&b), before, "the backup must not change");
     assert_eq!(names(&b), top, "nothing new in the backup");
     assert!(!b.join(".ibt-tmp").exists(), "no temp base in the backup");
+    // From an extract folder, OUT may be the folder itself, but not inside its files folder.
+    for out in [ex.join("files"), ex.join("files/HomeDomain/new")] {
+        let r = ibt_nopw(&ex, &["export", out.to_str().unwrap()]);
+        let err = String::from_utf8_lossy(&r.stderr);
+        assert!(!r.status.success() && err.contains("files folder of the extract folder"), "{out:?}: {err}");
+    }
+    assert_eq!(tree(&ex), ex_before, "the extract folder must not change");
+    assert!(!ex.join("files/.ibt-tmp").exists());
+}
+
+/// The files of an extract and of exports in one OUT. Exports are the folders named by a data
+/// type, and `exports/`.
+type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
+fn split(out: &Path) -> (Files, Files) {
+    const DATA: [&str; 7] = ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "exports"];
+    tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
+}
+
+#[test]
+fn extract_then_export_share_out() {
+    let t = Tmp::new("share-extract-first");
+    let b = fixture(&t);
+    let x = t.0.join("x");
+    let xs = x.to_str().unwrap();
+    ok(&b, &["extract", xs]);
+    // Another run's temp folder in the shared temp base.
+    let other = x.join(".ibt-tmp/ibt-other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep"), "x").unwrap();
+    let (before, ls, info) = (tree(&x), ok_nopw(&x, &["ls", "-l"]), ok_nopw(&x, &["info"]));
+    // The comparison covers every top-level file of the extract and all of files/.
+    for f in ["index.tsv", "Manifest.db", "Manifest.plist", "Info.plist", "Status.plist"] {
+        assert!(before.contains_key(Path::new(f)), "{f}");
+    }
+    assert!(before.keys().any(|k| k.starts_with("files")));
+    // The usual way: exports in X/exports. X itself works too, and a backup can export into X.
+    ok_nopw(&x, &["export", x.join("exports").to_str().unwrap()]);
+    ok_nopw(&x, &["export", xs, "calls"]);
+    ok(&b, &["export", xs, "contacts"]);
+    // A failed run cleans up only what it made.
+    assert_fails(&b, &["extract", xs, "nomatch-xyz"], "no entries match");
+    let (extract, exports) = split(&x);
+    assert_eq!(subdirs(&x.join("exports")), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+    assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
+    assert_eq!(extract, before, "export must not touch the extract");
+    assert_eq!(ok_nopw(&x, &["ls", "-l"]), ls);
+    assert_eq!(ok_nopw(&x, &["info"]), info);
+    assert!(other.join("keep").exists(), "another run's temp folder must stay");
+}
+
+#[test]
+fn export_then_extract_share_out() {
+    let t = Tmp::new("share-export-first");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    ok(&b, &["export", o]);
+    let (none, exports) = split(&out);
+    assert!(none.is_empty() && !exports.is_empty());
+    ok(&b, &["extract", o]);
+    let (extract, after) = split(&out);
+    assert!(extract.contains_key(Path::new("index.tsv")) && out.join("files").is_dir());
+    assert_eq!(after, exports, "extract must not touch exports");
 }
 
 #[test]

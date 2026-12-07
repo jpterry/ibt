@@ -146,30 +146,33 @@ fn main() -> Result<()> {
     }
     // crabapple writes the decrypted Manifest.db to temp_dir() under a fixed name, so two
     // ibt processes (e.g. `ls | extract --list -`) would share it. Give each process its
-    // own folder, under --tmp, else inside the extract output, else the system temp dir.
+    // own folder, under --tmp, else inside the output, else the system temp dir.
     // ponytail: a killed process (Ctrl-C) leaves its ibt-XXXXXX folder behind.
-    let base = match (&cli.tmp, &cli.cmd) {
-        (Some(t), _) => t.clone(),
-        (None, Cmd::Extract { out, .. } | Cmd::Export { out, .. }) => out.join(".ibt-tmp"),
-        _ => std::env::temp_dir(),
-    };
-    // Only what this run creates may be removed if `extract` finds nothing to do.
-    let made = match &cli.cmd {
-        Cmd::Extract { out, .. } | Cmd::Export { out, .. } => {
-            // Before anything is created: OUT/.ibt-tmp comes next.
-            // ponytail: an extract folder source is not checked yet; where its export output goes is still open.
-            if !cli.backup.join("index.tsv").exists() {
-                ensure_outside(out, &cli.backup)?;
-            }
-            Some((!out.exists(), !base.exists()))
-        }
+    let dest = match &cli.cmd {
+        Cmd::Extract { out, .. } | Cmd::Export { out, .. } => Some(out.clone()),
         _ => None,
     };
+    let base = match (&cli.tmp, &dest) {
+        (Some(t), _) => t.clone(),
+        (None, Some(d)) => d.join(".ibt-tmp"),
+        _ => std::env::temp_dir(),
+    };
+    // Only what this run creates may be removed if it finds nothing to do. Deepest first.
+    let mut made = vec![];
+    if let Some(d) = &dest {
+        // Before anything is created: the temp base comes next.
+        if matches!(cli.cmd, Cmd::Extract { .. }) || !cli.backup.join("index.tsv").exists() {
+            require_backup(&cli.backup, cli.cmd.name())?;
+        }
+        ensure_outside(d, &cli.backup)?;
+        made = [&base, d, d.parent().unwrap_or(d)].into_iter().filter(|p| !p.exists()).map(Path::to_path_buf).collect();
+        made.dedup();
+    }
     fs::create_dir_all(&base)?;
     let tmp = mkdtemp(&base)?;
     // SAFETY: single-threaded; nothing else reads the environment yet.
     unsafe { std::env::set_var("TMPDIR", &tmp) };
-    let _cleanup = RemoveDirOnDrop(tmp);
+    let cleanup = RemoveDirOnDrop(tmp);
     // Device commands don't open a backup with crabapple.
     let rt = || tokio::runtime::Builder::new_current_thread().enable_all().build();
     match &cli.cmd {
@@ -251,7 +254,7 @@ fn main() -> Result<()> {
             Cmd::Export { out, data } => {
                 let res = export::run(&src, &data, &out);
                 if res.is_err() {
-                    undo_made(made, &base, &out);
+                    undo_made(&made, &cleanup.0);
                 }
                 res?
             }
@@ -270,7 +273,7 @@ fn main() -> Result<()> {
             let src = source::Source::backup(&backup)?;
             let sel = filter.apply(src.entries())?;
             if sel.is_empty() {
-                undo_made(made, &base, &out);
+                undo_made(&made, &cleanup.0);
                 bail!("no entries match");
             }
             let names: std::collections::HashSet<String> =
@@ -323,11 +326,10 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Refuse an OUT in (or equal to) the source folder: ibt never writes to its source.
-/// OUT may not exist yet, so resolve its nearest existing ancestor (symlinks too) and add the rest.
+/// Refuse an OUT in a backup folder, or in the files folder of the source extract folder:
+/// ibt never writes to a backup or to the data it reads. OUT may not exist yet, so resolve
+/// its nearest existing ancestor (symlinks too) and add the rest.
 fn ensure_outside(out: &Path, src: &Path) -> Result<()> {
-    // A source that cannot be resolved cannot be opened either; that error says more.
-    let Ok(src_real) = src.canonicalize() else { return Ok(()) };
     let out = std::path::absolute(out)?;
     let base = out.ancestors().find(|a| a.exists()).context("OUT has no existing parent")?;
     let mut real = base.canonicalize()?;
@@ -339,24 +341,29 @@ fn ensure_outside(out: &Path, src: &Path) -> Result<()> {
             _ => {}
         }
     }
-    ensure!(
-        !real.starts_with(&src_real),
-        "OUT is inside the source folder. ibt never writes to its source. Pick an OUT outside {}.",
-        src.display()
-    );
+    // ponytail: a backup is a folder with Manifest.plist and no index.tsv (extract writes index.tsv
+    // before it copies Manifest.plist). A stray Manifest.plist in a parent also refuses.
+    if let Some(b) = real.ancestors().find(|a| a.join("Manifest.plist").is_file() && !a.join("index.tsv").exists()) {
+        bail!("OUT is in the backup folder {}. ibt never writes to a backup. Pick an OUT outside it.", b.display());
+    }
+    if src.join("index.tsv").exists() {
+        let files = src.join("files").canonicalize().unwrap_or_else(|_| src.join("files"));
+        ensure!(
+            !real.starts_with(&files),
+            "OUT is in the files folder of the extract folder {}. Pick an OUT outside files.",
+            src.display()
+        );
+    }
     Ok(())
 }
 
-/// `main` made OUT/.ibt-tmp to open the backup. Undo what this run made, nothing else.
-/// OUT goes only if it is empty by now.
-fn undo_made(made: Option<(bool, bool)>, base: &Path, out: &Path) {
-    if let Some((out_new, tmp_new)) = made {
-        if tmp_new {
-            let _ = fs::remove_dir_all(base);
-        }
-        if out_new {
-            let _ = fs::remove_dir(out);
-        }
+/// `main` made the temp base (and maybe OUT and its parent) to open the backup. Undo what this
+/// run made, nothing else: its own temp folder, then each new folder only if it is empty by now.
+/// `extract` and `export` can share OUT/.ibt-tmp, so another run's temp folder stays.
+fn undo_made(made: &[PathBuf], tmp: &Path) {
+    let _ = fs::remove_dir_all(tmp);
+    for p in made {
+        let _ = fs::remove_dir(p);
     }
 }
 
@@ -435,6 +442,8 @@ enum Written {
 /// export (index.tsv, the backup's own plists) beside that folder, not mixed into it.
 fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result<()> {
     fs::create_dir_all(out).with_context(|| format!("create {}", out.display()))?;
+    // index.tsv first: a folder with Manifest.plist and no index.tsv counts as a backup.
+    let mut index = io::BufWriter::new(fs::File::create(out.join("index.tsv"))?);
     // Unencrypted plists that describe the backup: device, app list, backup date.
     for f in ["Manifest.plist", "Info.plist", "Status.plist"] {
         if backup.backup_path.join(f).exists() {
@@ -446,7 +455,6 @@ fn extract(backup: &Backup, out: &Path, entries: Vec<BackupFileEntry>) -> Result
     fs::copy(backup.manifest_db_path(), out.join("Manifest.db"))?;
     fs::set_permissions(out.join("Manifest.db"), fs::Permissions::from_mode(0o600))?;
     let files = out.join("files");
-    let mut index = io::BufWriter::new(fs::File::create(out.join("index.tsv"))?);
     writeln!(index, "status\tkind\tsize\tactual\tmtime\tmode\tfile_id\tdomain\tpath")?;
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     let mut dirs = vec![];
