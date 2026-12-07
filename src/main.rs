@@ -155,7 +155,14 @@ fn main() -> Result<()> {
     };
     // Only what this run creates may be removed if `extract` finds nothing to do.
     let made = match &cli.cmd {
-        Cmd::Extract { out, .. } | Cmd::Export { out, .. } => Some((!out.exists(), !base.exists())),
+        Cmd::Extract { out, .. } | Cmd::Export { out, .. } => {
+            // Before anything is created: OUT/.ibt-tmp comes next.
+            // ponytail: an extract folder source is not checked yet; where its export output goes is still open.
+            if !cli.backup.join("index.tsv").exists() {
+                ensure_outside(out, &cli.backup)?;
+            }
+            Some((!out.exists(), !base.exists()))
+        }
         _ => None,
     };
     fs::create_dir_all(&base)?;
@@ -313,6 +320,30 @@ fn main() -> Result<()> {
         Cmd::Verify => verify(&backup, &cli.backup)?,
         _ => unreachable!("handled above"),
     }
+    Ok(())
+}
+
+/// Refuse an OUT in (or equal to) the source folder: ibt never writes to its source.
+/// OUT may not exist yet, so resolve its nearest existing ancestor (symlinks too) and add the rest.
+fn ensure_outside(out: &Path, src: &Path) -> Result<()> {
+    // A source that cannot be resolved cannot be opened either; that error says more.
+    let Ok(src_real) = src.canonicalize() else { return Ok(()) };
+    let out = std::path::absolute(out)?;
+    let base = out.ancestors().find(|a| a.exists()).context("OUT has no existing parent")?;
+    let mut real = base.canonicalize()?;
+    // The missing part has no symlinks, so `..` there is a plain step up.
+    for c in out.strip_prefix(base)?.components() {
+        match c {
+            std::path::Component::ParentDir => _ = real.pop(),
+            std::path::Component::Normal(n) => real.push(n),
+            _ => {}
+        }
+    }
+    ensure!(
+        !real.starts_with(&src_real),
+        "OUT is inside the source folder. ibt never writes to its source. Pick an OUT outside {}.",
+        src.display()
+    );
     Ok(())
 }
 

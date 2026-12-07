@@ -915,6 +915,30 @@ fn empty_selection_fails_fast() {
 }
 
 #[test]
+fn out_inside_source_is_refused() {
+    let t = Tmp::new("out-inside");
+    let b = fixture(&t);
+    let link = t.0.join("link");
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    let before = tree(&b);
+    let names = |d: &Path| fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>();
+    let top = names(&b);
+    // OUT inside the backup, OUT not there yet two levels deep, OUT equal to the backup,
+    // and OUT reached through a symlink to the backup.
+    for out in [b.join("apps"), b.join("new/deep"), b.clone(), link.join("apps")] {
+        for cmd in ["export", "extract"] {
+            let r = ibt(&b, &[cmd, out.to_str().unwrap()]);
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert!(!r.status.success(), "{cmd} into {out:?} must fail");
+            assert!(err.contains("OUT is inside the source folder"), "{cmd} {out:?}: {err}");
+        }
+    }
+    assert_eq!(tree(&b), before, "the backup must not change");
+    assert_eq!(names(&b), top, "nothing new in the backup");
+    assert!(!b.join(".ibt-tmp").exists(), "no temp base in the backup");
+}
+
+#[test]
 fn audit_backup_and_export() {
     let t = Tmp::new("audit");
     let b = fixture(&t);
