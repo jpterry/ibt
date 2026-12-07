@@ -384,6 +384,18 @@ fn extract_keeps_data_names_and_dates() {
 }
 
 #[test]
+fn backup_commands_refuse_extract_folder() {
+    let t = Tmp::new("refuse");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    ok(&b, &["extract", out.to_str().unwrap()]);
+    let r = ibt(&out, &["verify"]);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success());
+    assert!(err.contains("is an extract folder") && err.contains("verify needs a backup folder"), "{err}");
+}
+
+#[test]
 fn audit_backup_and_export() {
     let t = Tmp::new("audit");
     let b = fixture(&t);

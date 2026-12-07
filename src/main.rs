@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use crabapple::{
     Authentication, Backup,
     backup::{crypto::aes_encrypt_cbc_with_padding, models::file::BackupFileEntry},
@@ -20,9 +20,10 @@ mod detect;
 mod device;
 mod repack;
 mod scan;
+mod source;
 
 /// Manifest.db flag values for each entry kind.
-const FLAG_FILE: u32 = 1;
+pub const FLAG_FILE: u32 = 1;
 const FLAG_DIR: u32 = 2;
 
 #[derive(Parser)]
@@ -130,7 +131,9 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches)?;
+    let cmd_name = matches.subcommand_name().unwrap_or_default();
     // RUST_LOG=idevice::services=debug shows the device protocol messages.
     if std::env::var_os("RUST_LOG").is_some() {
         // The top-level `idevice` target dumps every plist it sends at debug level, and a
@@ -175,9 +178,16 @@ fn main() -> Result<()> {
             return verify(&b, &dir);
         }
         // An `extract` output folder: audit the decrypted files, no password needed.
-        Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => return audit::audit_export(&cli.backup, *all),
+        Cmd::Audit { all } if cli.backup.join("index.tsv").exists() => {
+            let dir = cli.backup.as_path();
+            return audit::audit(
+                &source::Source::export(dir)?,
+                dir.join("Manifest.plist").exists().then_some(dir),
+                *all,
+            );
+        }
         Cmd::Restore { dir, udid } => {
-            require_backup(dir)?;
+            require_backup(dir, "restore")?;
             let pw = password()?;
             // The device is erased before the restore starts. Catch a wrong password or an
             // incomplete backup now, while the device still holds its data.
@@ -186,7 +196,7 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    let backup = open(&cli.backup)?;
+    let backup = open(&cli.backup, cmd_name)?;
 
     match cli.cmd {
         Cmd::Info => {
@@ -217,7 +227,7 @@ fn main() -> Result<()> {
         }
         Cmd::Extract { out, filter } => extract(&backup, &out, filter.apply(backup.entries()?)?)?,
         Cmd::Scan { patterns, domain, max_size } => scan::scan(&backup, &patterns, domain.as_deref(), max_size)?,
-        Cmd::Audit { all } => audit::audit(&backup, &cli.backup, all)?,
+        Cmd::Audit { all } => audit::audit(&source::Source::backup(&backup)?, Some(&cli.backup), all)?,
         Cmd::Detect { rules } => {
             let plan = detect::detect(&backup, &rules)?;
             println!("plan: delete {:?}", plan.deletes);
@@ -413,13 +423,14 @@ fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Writt
     Ok(if n == e.metadata.size { Written::Exact } else { Written::SizeDiff(n) })
 }
 
-fn open(path: &Path) -> Result<Backup> {
-    require_backup(path)?;
+fn open(path: &Path, cmd: &str) -> Result<Backup> {
+    require_backup(path, cmd)?;
     Backup::open(path, &Authentication::Password(password()?)).context("open backup")
 }
 
 /// Check the folder before the password prompt: a wrong folder is the common mistake.
-fn require_backup(path: &Path) -> Result<()> {
+fn require_backup(path: &Path, cmd: &str) -> Result<()> {
+    ensure!(!path.join("index.tsv").exists(), "{} is an extract folder. {cmd} needs a backup folder.", path.display());
     ensure!(
         path.join("Manifest.plist").is_file(),
         "{} is not a backup folder (no Manifest.plist). Pass -b DIR or set IBT_BACKUP. A backup folder \
@@ -519,7 +530,7 @@ pub fn name(e: &BackupFileEntry) -> String {
     format!("{}/{}", e.domain, e.relative_path)
 }
 
-fn kind(flags: u32) -> &'static str {
+pub fn kind(flags: u32) -> &'static str {
     match flags {
         FLAG_FILE => "file",
         FLAG_DIR => "dir",
