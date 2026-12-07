@@ -191,12 +191,12 @@ fn main() -> Result<()> {
         _ => {}
     }
     // An `extract` folder (index.tsv) needs no password. Commands that need the real backup refuse it.
-    let need = cli.cmd.backup_only();
-    let backup = match need.is_none() && cli.backup.join("index.tsv").exists() {
+    let backup_only = cli.cmd.backup_only();
+    let backup = match !backup_only && cli.backup.join("index.tsv").exists() {
         true => None,
-        false => Some(open(&cli.backup, need.unwrap_or_default())?),
+        false => Some(open(&cli.backup, cli.cmd.name())?),
     };
-    if need.is_none() {
+    if !backup_only {
         let src = match &backup {
             Some(b) => source::Source::backup(b)?,
             None => source::Source::export(&cli.backup)?,
@@ -348,16 +348,28 @@ impl Drop for RemoveDirOnDrop {
 }
 
 impl Cmd {
-    /// The name of a command that needs a real backup, for the refusal message.
-    fn backup_only(&self) -> Option<&'static str> {
+    /// The command's name, as typed, for messages.
+    fn name(&self) -> &'static str {
         match self {
-            Cmd::Extract { .. } => Some("extract"),
-            Cmd::CheckRepack => Some("check-repack"),
-            Cmd::Verify => Some("verify"),
-            Cmd::Detect { .. } => Some("detect"),
-            Cmd::Repack { .. } => Some("repack"),
-            _ => None,
+            Cmd::Info => "info",
+            Cmd::Ls { .. } => "ls",
+            Cmd::Extract { .. } => "extract",
+            Cmd::CheckRepack => "check-repack",
+            Cmd::Verify => "verify",
+            Cmd::Scan { .. } => "scan",
+            Cmd::Doctor { .. } => "doctor",
+            Cmd::Devices { .. } => "devices",
+            Cmd::Backup { .. } => "backup",
+            Cmd::Restore { .. } => "restore",
+            Cmd::Audit { .. } => "audit",
+            Cmd::Detect { .. } => "detect",
+            Cmd::Repack { .. } => "repack",
         }
+    }
+
+    /// True for commands that cannot read an `extract` folder.
+    fn backup_only(&self) -> bool {
+        matches!(self, Cmd::Extract { .. } | Cmd::CheckRepack | Cmd::Verify | Cmd::Detect { .. } | Cmd::Repack { .. })
     }
 }
 
