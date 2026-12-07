@@ -173,6 +173,7 @@ ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
 ibt -b "$B" export /Volumes/vault/apps calls
+ibt -b "$B" export /Volumes/vault/apps voicemail
 ```
 
 `-b` takes a backup or an `extract` folder. An `extract` folder needs no password. Both give byte-identical output.
@@ -183,6 +184,7 @@ ibt -b "$B" export /Volumes/vault/apps calls
 | `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
+| `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
 
 Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
@@ -258,6 +260,31 @@ Known limits:
 
 - Names match on the last 10 digits of a number, so two numbers that differ only in the country code give the same name.
 - A call with no address has an empty `number`.
+
+### voicemail
+
+Output: the audio files and `voicemail/voicemail.csv`, one row per voicemail.
+
+```
+voicemail/<date>-<name or number>-<id>.amr    the audio, copied as it is
+voicemail/voicemail.csv                       date,number,name,duration_s,trashed,file
+```
+
+- `date`: local time of the Mac, `YYYY-MM-DD HH:MM:SS`. Set `TZ` to change it. In the file name it is `YYYY-MM-DD_HHMM`.
+- `number`: the sender as the phone stored it.
+- `name`: the contact name for that number, else empty. The file name uses the number when there is no name.
+- `duration_s`: whole seconds, rounded down.
+- `trashed`: `yes` for a voicemail in the Deleted folder. It is exported like the others.
+- `file`: the audio file name, or empty when the audio is not in the backup.
+
+Rows are sorted by date. A voicemail with a missing or invalid date has an empty `date` field, `unknown-date` in its file name, and comes last. `voicemail.csv` is written even when no audio is in the backup. With no voicemails it holds the header only.
+
+The summary line counts voicemails, missing audio, failed audio and voicemails without a date. Audio that is not in the backup is missing. Audio that cannot be read or decrypted is failed: stderr gets `voicemail: audio <id>: <error kind>`, the export goes on and exits 0. Both leave `file` empty.
+
+Known limits:
+
+- AMR is not converted. Some players cannot open it.
+- Transcripts are not exported.
 
 ## Back up and restore over USB
 

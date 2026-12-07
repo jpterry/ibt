@@ -336,6 +336,28 @@ fn calls_db() -> Vec<u8> {
     ))
 }
 
+const VOICEMAIL_DB: &str = "HomeDomain/Library/Voicemail/voicemail.db";
+const VOICEMAIL_AUDIO: &str = "HomeDomain/Library/Voicemail/1.amr";
+const VOICEMAIL_BYTES: &[u8] = b"#!AMR\nvoicemail audio";
+
+/// Two voicemails from Alice. Row 1 has audio. Row 2 is in the trash and its audio is gone.
+/// Dates are Unix seconds, and row 2 is inserted first.
+fn voicemail_db() -> Vec<u8> {
+    voicemail_db_with(
+        "(2, 1709301700, '+15550101234', 12.9, 1709400000),
+         (1, 1709301600, '+15550101234', 31, 0)",
+    )
+}
+
+fn voicemail_db_with(rows: &str) -> Vec<u8> {
+    sqlite_bytes(&format!(
+        "CREATE TABLE voicemail (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, date INTEGER, sender TEXT,
+            duration INTEGER, trashed_date INTEGER);
+         {}",
+        if rows.is_empty() { String::new() } else { format!("INSERT INTO voicemail VALUES {rows};") }
+    ))
+}
+
 fn contents() -> Vec<(String, Item)> {
     let p = |s: &str| s.to_string();
     let file = |v: &Value| Item::File(plist_bin(v), 3);
@@ -378,6 +400,9 @@ fn contents() -> Vec<(String, Item)> {
         (p(SMS_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
         (p(SMS_EVICTED), Item::Evicted),
         (p(SMS_AUDIO), Item::File(AUDIO_BYTES.to_vec(), 3)),
+        (p("HomeDomain/Library/Voicemail"), Item::Dir),
+        (p(VOICEMAIL_DB), Item::File(voicemail_db(), 3)),
+        (p(VOICEMAIL_AUDIO), Item::File(VOICEMAIL_BYTES.to_vec(), 3)),
     ]
 }
 
@@ -967,7 +992,9 @@ fn without_contacts() -> Vec<(String, Item)> {
 /// The standard entries without any app data that `export` reads.
 fn without_app_data() -> Vec<(String, Item)> {
     let mut c = without_contacts();
-    c.retain(|(n, _)| !n.contains("/SMS/") && !n.contains("/Calendar") && !n.contains("/CallHistoryDB"));
+    c.retain(|(n, _)| {
+        !n.contains("/SMS/") && !n.contains("/Calendar") && !n.contains("/CallHistoryDB") && !n.contains("/Voicemail")
+    });
     c
 }
 
@@ -1075,6 +1102,102 @@ fn export_calls() {
 }
 
 #[test]
+fn export_voicemail() {
+    let t = Tmp::new("export-voicemail");
+    let out = export_both(&t, &["voicemail"]);
+    let csv = fs::read_to_string(out.join("voicemail/voicemail.csv")).unwrap();
+    assert_eq!(csv.lines().count(), 3);
+    assert_eq!(csv.lines().next().unwrap(), "date,number,name,duration_s,trashed,file");
+    let amr: Vec<_> = list(&out.join("voicemail")).into_iter().filter(|p| p.ends_with(".amr")).collect();
+    assert_eq!(amr, ["2024-03-01_1400-Alice Smith-1.amr"]);
+    assert_eq!(fs::read(out.join("voicemail").join(&amr[0])).unwrap(), VOICEMAIL_BYTES);
+    // Sorted by date. Missing audio leaves the file column empty. Trashed is yes, duration rounds down.
+    let rows: Vec<&str> = csv.lines().collect();
+    assert_eq!(rows[1], "2024-03-01 14:00:00,+15550101234,Alice Smith,31,no,2024-03-01_1400-Alice Smith-1.amr");
+    assert_eq!(rows[2], "2024-03-01 14:01:40,+15550101234,Alice Smith,12,yes,");
+}
+
+/// The standard backup with its voicemail rows replaced.
+fn with_voicemail(t: &Tmp, rows: &str) -> PathBuf {
+    let mut c = contents();
+    for (n, item) in c.iter_mut() {
+        if n == VOICEMAIL_DB {
+            *item = Item::File(voicemail_db_with(rows), 3);
+        }
+    }
+    let b = t.0.join("backup");
+    make_backup_with(&b, c);
+    b
+}
+
+#[test]
+fn export_voicemail_summary_and_failed_audio() {
+    let t = Tmp::new("export-voicemail-fail");
+    let b = fixture(&t);
+    // Not a whole number of AES blocks: the blob cannot be decrypted.
+    let (domain, path) = VOICEMAIL_AUDIO.split_once('/').unwrap();
+    let id = hex(&Sha1::digest(format!("{domain}-{path}")));
+    fs::write(b.join(&id[..2]).join(&id), [7u8; 17]).unwrap();
+    let out = t.0.join("out");
+    let r = ibt(&b, &["export", out.to_str().unwrap(), "voicemail"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    assert!(r.status.success(), "{stderr}");
+    assert!(stdout.contains("voicemail: 2 voicemails (1 missing, 1 failed)"), "{stdout}");
+    let line = stderr.lines().find(|l| l.starts_with("voicemail: audio 1: ")).expect("a line for voicemail 1");
+    assert!(!line.contains("Alice") && !line.contains("+1555") && !line.contains('/'), "{line}");
+    assert_eq!(list(&out.join("voicemail")), ["voicemail.csv"], "no half-written file");
+    let csv = fs::read_to_string(out.join("voicemail/voicemail.csv")).unwrap();
+    assert!(csv.lines().skip(1).all(|l| l.ends_with(',')), "{csv}");
+}
+
+#[test]
+fn export_voicemail_without_a_date() {
+    let t = Tmp::new("export-voicemail-undated");
+    // Row 1 has audio. Rows 5 and 6 have an out-of-range and a NULL date and sort last, by ROWID.
+    let b = with_voicemail(
+        &t,
+        "(6, NULL, '+15550100077', 5, 0), (5, 1e15, '+15550100078', 6, 0), (1, 1709301600, '+15550101234', 7, 0)",
+    );
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
+    assert!(text.contains("3 voicemails (2 missing, 0 failed, 2 without a date)"), "{text}");
+    let csv = fs::read_to_string(out.join("voicemail/voicemail.csv")).unwrap();
+    let rows: Vec<&str> = csv.lines().collect();
+    assert!(rows[1].starts_with("2024-03-01 14:00:00,"), "{csv}");
+    assert_eq!(rows[2], ",+15550100078,,6,no,");
+    assert_eq!(rows[3], ",+15550100077,,5,no,");
+}
+
+#[test]
+fn export_voicemail_undated_audio_name() {
+    let t = Tmp::new("export-voicemail-undated-audio");
+    let b = with_voicemail(&t, "(1, NULL, '+15550101234', 5, 0)");
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
+    assert_eq!(list(&out.join("voicemail")), ["unknown-date-Alice Smith-1.amr", "voicemail.csv"]);
+}
+
+#[test]
+fn export_voicemail_unknown_sender_names_the_file_by_number() {
+    let t = Tmp::new("export-voicemail-sender");
+    let b = with_voicemail(&t, "(1, 1709301600, '+15550100077', 5, 0)");
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
+    assert_eq!(list(&out.join("voicemail")), ["2024-03-01_1400-+15550100077-1.amr", "voicemail.csv"]);
+}
+
+#[test]
+fn export_voicemail_empty_table_writes_header() {
+    let t = Tmp::new("export-voicemail-empty");
+    let b = with_voicemail(&t, "");
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
+    assert!(text.contains("0 voicemails (0 missing, 0 failed)"), "{text}");
+    let csv = fs::read_to_string(out.join("voicemail/voicemail.csv")).unwrap();
+    assert_eq!(csv, "date,number,name,duration_s,trashed,file\n");
+}
+
+#[test]
 fn export_nothing_fails_fast() {
     let t = Tmp::new("export-nothing");
     let b = t.0.join("backup");
@@ -1109,16 +1232,17 @@ fn export_without_data_means_everything() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap()]);
-    for d in ["contacts", "messages", "calendar", "calls"] {
+    for d in ["contacts", "messages", "calendar", "calls", "voicemail"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages"]);
+    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "voicemail"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
+    assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
     for secret in [
         "Dentist",
         "Clinic",
