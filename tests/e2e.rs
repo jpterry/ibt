@@ -955,6 +955,36 @@ fn out_inside_a_backup_is_refused() {
     assert!(!ex.join("files/.ibt-tmp").exists());
 }
 
+#[test]
+fn no_write_into_any_files_folder_or_backup_temp() {
+    let t = Tmp::new("any-files");
+    let b = fixture(&t);
+    let (x1, x2) = (t.0.join("x1"), t.0.join("x2"));
+    ok(&b, &["extract", x1.to_str().unwrap()]);
+    ok(&b, &["extract", x2.to_str().unwrap()]);
+    let (b_before, x2_before) = (tree(&b), tree(&x2));
+    // OUT in the files folder of an extract that is not the source.
+    for out in [x2.join("files"), x2.join("files/new")] {
+        for (src, cmd) in [(&b, "export"), (&b, "extract"), (&x1, "export")] {
+            let r = ibt(src, &[cmd, out.to_str().unwrap()]);
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert!(!r.status.success() && err.contains("files folder of the extract folder"), "{cmd} {out:?}: {err}");
+        }
+    }
+    // A temp folder in a backup or in an extract's files folder, for any command.
+    for tmp in [b.join("t"), x2.join("files/t")] {
+        for args in [vec!["ls"], vec!["export", t.0.join("o").to_str().unwrap()]] {
+            let mut a = vec!["--tmp", tmp.to_str().unwrap()];
+            a.extend(args.iter().copied());
+            let r = ibt(&b, &a);
+            let err = String::from_utf8_lossy(&r.stderr);
+            assert!(!r.status.success() && err.contains("--tmp"), "{a:?}: {err}");
+        }
+    }
+    assert_eq!(tree(&b), b_before, "the backup must not change");
+    assert_eq!(tree(&x2), x2_before, "the other extract must not change");
+}
+
 /// The files of an extract and of exports in one OUT. Exports are the folders named by a data
 /// type, and `exports/`.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;

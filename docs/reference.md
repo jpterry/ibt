@@ -188,7 +188,7 @@ OUT can be an extract folder or a folder in it. This is the usual way to keep ex
 ibt -b "$O" export "$O/exports"
 ```
 
-`export` never changes `index.tsv`, `Manifest.db`, the plists or `files/`. `ls`, `info` and `audit` on the extract folder give the same output after it. OUT must not be a backup folder, a folder in a backup, or a folder in the extract folder's `files/`. `export` refuses it and writes nothing.
+`export` never changes `index.tsv`, `Manifest.db`, the plists or `files/`. `ls`, `info` and `audit` on the extract folder give the same output after it. OUT must not be a backup folder, a folder in a backup, or a folder in the `files/` of any extract folder. `export` refuses it and writes nothing.
 
 | Data | Source in the backup | Output |
 |---|---|---|
@@ -441,7 +441,7 @@ ibt -b "$B" info                                 # device, iOS version, entry co
 ibt -b "$B" check-repack                         # the repack test only (alias: roundtrip)
 ```
 
-`--tmp DIR` sets the temp folder for one command. It has the same effect as `IBT_TMPDIR`.
+`--tmp DIR` sets the temp folder for one command. It has the same effect as `IBT_TMPDIR`. Every command refuses a temp folder in a backup or in the `files/` of an extract folder.
 
 ## Debugging
 

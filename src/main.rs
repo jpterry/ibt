@@ -158,6 +158,9 @@ fn main() -> Result<()> {
         (None, Some(d)) => d.join(".ibt-tmp"),
         _ => std::env::temp_dir(),
     };
+    if let Some(t) = &cli.tmp {
+        ensure_outside(t, "--tmp")?;
+    }
     // Only what this run creates may be removed if it finds nothing to do. Deepest first.
     let mut made = vec![];
     if let Some(d) = &dest {
@@ -165,7 +168,7 @@ fn main() -> Result<()> {
         if matches!(cli.cmd, Cmd::Extract { .. }) || !cli.backup.join("index.tsv").exists() {
             require_backup(&cli.backup, cli.cmd.name())?;
         }
-        ensure_outside(d, &cli.backup)?;
+        ensure_outside(d, "OUT")?;
         made = [&base, d, d.parent().unwrap_or(d)].into_iter().filter(|p| !p.exists()).map(Path::to_path_buf).collect();
         made.dedup();
     }
@@ -330,9 +333,9 @@ fn main() -> Result<()> {
 /// Refuse an OUT in a backup folder, or in the files folder of the source extract folder:
 /// ibt never writes to a backup or to the data it reads. OUT may not exist yet, so resolve
 /// its nearest existing ancestor (symlinks too) and add the rest.
-fn ensure_outside(out: &Path, src: &Path) -> Result<()> {
+fn ensure_outside(out: &Path, what: &str) -> Result<()> {
     let out = std::path::absolute(out)?;
-    let base = out.ancestors().find(|a| a.exists()).context("OUT has no existing parent")?;
+    let base = out.ancestors().find(|a| a.exists()).with_context(|| format!("{what} has no existing parent"))?;
     let mut real = base.canonicalize()?;
     // The missing part has no symlinks, so `..` there is a plain step up.
     for c in out.strip_prefix(base)?.components() {
@@ -345,15 +348,14 @@ fn ensure_outside(out: &Path, src: &Path) -> Result<()> {
     // ponytail: a backup is a folder with Manifest.plist and no index.tsv (extract writes index.tsv
     // before it copies Manifest.plist). A stray Manifest.plist in a parent also refuses.
     if let Some(b) = real.ancestors().find(|a| a.join("Manifest.plist").is_file() && !a.join("index.tsv").exists()) {
-        bail!("OUT is in the backup folder {}. ibt never writes to a backup. Pick an OUT outside it.", b.display());
-    }
-    if src.join("index.tsv").exists() {
-        let files = src.join("files").canonicalize().unwrap_or_else(|_| src.join("files"));
-        ensure!(
-            !real.starts_with(&files),
-            "OUT is in the files folder of the extract folder {}. Pick an OUT outside files.",
-            src.display()
+        bail!(
+            "{what} is in the backup folder {}. ibt never writes to a backup. Pick a folder outside it.",
+            b.display()
         );
+    }
+    // Any extract, not only the source: its files folder mirrors the backup and nothing else.
+    if let Some(x) = real.ancestors().find(|a| a.join("index.tsv").is_file() && real.starts_with(a.join("files"))) {
+        bail!("{what} is in the files folder of the extract folder {}. Pick a folder outside files.", x.display());
     }
     Ok(())
 }
