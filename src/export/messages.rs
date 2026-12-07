@@ -54,11 +54,13 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         let l = lowest.entry(conv).or_insert(chat);
         *l = (*l).min(chat);
     }
-    let rep = |chat: i32| merged.get(&chat).map_or(chat, |c| lowest[c]);
+    let rep = |chat: i32| merged.get(&chat).and_then(|c| lowest.get(c)).copied().unwrap_or(chat);
     let mut group: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
     for &chat in chats.keys() {
         group.entry(rep(chat)).or_default().insert(chat);
     }
+    // The conversation of a message: `None` when it has no chat, or its chat id has no `chat` row.
+    let conv_of = |m: &Message| m.chat_rowid().map(rep).and_then(|r| group.get_key_value(&r));
 
     let who = |handle: i32| -> String {
         let id = ids.get(&handle).map_or("", String::as_str);
@@ -72,7 +74,7 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     // The query sorts by date only. Rowid breaks ties, so a backup and its extract agree.
     msgs.sort_by_key(|m| (m.date, m.rowid));
     // A row joined to two chats of one merged conversation comes twice, side by side after the sort. Keep one.
-    msgs.dedup_by(|a, b| a.rowid == b.rowid && a.chat_rowid().map(rep) == b.chat_rowid().map(rep));
+    msgs.dedup_by(|a, b| a.rowid == b.rowid && conv_of(a) == conv_of(b));
 
     // Tapbacks by target GUID, in date order: a removal cancels the earlier add.
     let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
@@ -88,18 +90,18 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         }
     }
 
-    // `None` holds the messages in no chat, as imessage-exporter's "Orphaned" does.
+    // `None` holds the messages with no known chat, as imessage-exporter's "Orphaned" does.
     let mut convs: BTreeMap<Option<i32>, Conversation> = BTreeMap::new();
     let (mut count, mut attached, mut missing, mut failed) = (0, 0, 0, 0);
     for m in msgs.iter().filter(|m| !m.is_tapback()) {
-        let id = m.chat_rowid().map(rep);
-        let conv = convs.entry(id).or_insert_with(|| {
-            let Some(id) = id else {
+        let found = conv_of(m);
+        let conv = convs.entry(found.map(|(&id, _)| id)).or_insert_with(|| {
+            let Some((id, chats_in)) = found else {
                 let title = "Orphaned".to_string();
                 return Conversation { folder: safe_name(&title), title, people: vec![], last: 0, messages: vec![] };
             };
-            let people = people(&group[&id], &members, &who);
-            let title = title(&group[&id], &chats, &people);
+            let people = people(chats_in, &members, &who);
+            let title = title(chats_in, &chats, &people);
             Conversation { folder: format!("{}-{id}", safe_name(&title)), title, people, last: 0, messages: vec![] }
         });
         let mut files = vec![];

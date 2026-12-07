@@ -205,7 +205,8 @@ const AUDIO_BYTES: &[u8] = b"caff not really audio";
 
 /// Messages fixture. Chat 1 (iMessage) and chat 2 (SMS) are Alice under two handle rows with the
 /// same id: one conversation. Message 6 is joined to both. Chat 3 is "Book club" with Bob, the
-/// newest conversation. Message 10 is only in sms.db-wal. Message 11 is in no chat.
+/// newest conversation. Message 10 is only in sms.db-wal. Message 11 is in no chat. Message 12
+/// points to a chat row that does not exist.
 fn sms_db() -> (Vec<u8>, Vec<u8>) {
     // Messages epoch: 2001-01-01 UTC, in nanoseconds. 730994700 s is 2024-03-01 14:05 UTC.
     let at = |secs: i64| (730_994_700 + secs) * 1_000_000_000;
@@ -252,7 +253,7 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
             (3, 'a3', '/var/mobile/Library/SMS/Attachments/ef/56/Audio Message.caf', 'com.apple.coreaudio-format',
                 NULL, NULL, 21, 0, 0);
         INSERT INTO message_attachment_join VALUES (2, 1), (3, 2), (6, 3);
-        INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (1, 6), (1, 7), (1, 8), (3, 9);
+        INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (1, 6), (1, 7), (1, 8), (3, 9), (77, 12);
     ";
     let mut sql = schema.to_string();
     sql += &msg(1, "'hi <b>'", 1, 0, 0, plain);
@@ -268,6 +269,8 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
     sql += &msg(9, "'book time'", 2, 0, 158_100, plain);
     // No chat_message_join row. 2024-02-01 14:05 UTC.
     sql += &msg(11, "'lost one'", 1, 0, -2_505_600, plain);
+    // Joined to chat 77, which has no chat row. 2024-02-01 14:06 UTC.
+    sql += &msg(12, "'dangling chat'", 1, 0, -2_505_540, plain);
     // 2024-03-02 09:00 UTC.
     let wal = msg(10, "'in-wal message'", 1, 0, 68_100, plain) + "INSERT INTO chat_message_join VALUES (1, 10);";
     sqlite_with_wal(&sql, &wal)
@@ -980,7 +983,7 @@ fn export_without_data_means_everything() {
     assert_eq!(subdirs(&out), ["contacts", "messages"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
-    assert!(text.contains("messages: 3 conversations, 8 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     for secret in ["Alice", "Bob", "555", "example.com", "Main St", "hi <b>", "hello", "book", "IMG_", "Audio"] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
@@ -1050,6 +1053,7 @@ fn export_messages() {
     // A message in no chat is not dropped: it has its own folder, last in the index (oldest).
     let orphaned = fs::read_to_string(dir.join("Orphaned/index.html")).unwrap();
     assert!(orphaned.contains("lost one") && orphaned.contains("2024-02-01 14:05"));
+    assert!(orphaned.contains("dangling chat"), "a chat id with no chat row goes to Orphaned");
     assert!(idx.contains("href=\"Orphaned/index.html\""));
     assert!(idx.find("Alice Smith-1").unwrap() < idx.find("Orphaned").unwrap(), "newest first");
 }
@@ -1084,7 +1088,7 @@ fn export_messages_summary_and_missing_blob() {
     fs::remove_file(b.join(&id[..2]).join(&id)).unwrap();
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "messages"]);
-    assert!(text.contains("messages: 3 conversations, 8 messages, 3 attachments (2 missing, 0 failed)"), "{text}");
+    assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (2 missing, 0 failed)"), "{text}");
     let page = fs::read_to_string(out.join("messages/Alice Smith-1/index.html")).unwrap();
     assert!(page.contains("[missing: IMG_0001.JPG]"));
 }
