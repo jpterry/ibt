@@ -18,14 +18,13 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     let has_hidden: i64 =
         db.query_row("SELECT count(*) FROM pragma_table_info('CalendarItem') WHERE name = 'hidden'", [], |r| r.get(0))?;
     let visible = if has_hidden > 0 { "AND coalesce(i.hidden, 0) = 0" } else { "" };
-    // The parent's UID goes on a moved occurrence. A calendar_id with no Calendar row drops its events.
-    // ponytail: such orphan events are not exported; LEFT JOIN Calendar if a real backup has them.
+    // The parent's UID goes on a moved occurrence. An event with no Calendar row still comes out, in Orphaned.ics.
     let mut q = db.prepare(&format!(
         "SELECT c.ROWID, c.title, i.summary, i.description, l.title, l.address, i.url, i.start_date, i.end_date,
                 i.all_day, coalesce(p.unique_identifier, i.unique_identifier), i.orig_date, r.frequency, r.interval,
                 r.count, r.end_date
          FROM CalendarItem i
-         JOIN Calendar c ON c.ROWID = i.calendar_id
+         LEFT JOIN Calendar c ON c.ROWID = i.calendar_id
          LEFT JOIN Location l ON l.ROWID = i.location_id
          LEFT JOIN CalendarItem p ON p.ROWID = i.orig_item_id AND i.orig_item_id > 0
          LEFT JOIN Recurrence r ON r.owner_id = i.ROWID
@@ -34,8 +33,8 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
          ORDER BY i.start_date, i.ROWID"
     ))?;
     let mut rows = q.query([])?;
-    // By calendar ROWID: its title and its VEVENTs in start order.
-    let mut cals: BTreeMap<i64, (String, String)> = BTreeMap::new();
+    // By calendar ROWID (None: no Calendar row): its title and its VEVENTs in start order.
+    let mut cals: BTreeMap<Option<i64>, (String, String)> = BTreeMap::new();
     let (mut events, mut skipped) = (0, 0);
     while let Some(r) = rows.next()? {
         let text = |i| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
@@ -47,8 +46,11 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
             continue;
         };
         let end = date(8)?;
-        let id: i64 = r.get(0)?;
-        let body = &mut cals.entry(id).or_insert_with(|| (text(1).unwrap_or_default(), String::new())).1;
+        let id: Option<i64> = r.get(0)?;
+        let body = &mut cals
+            .entry(id)
+            .or_insert_with(|| (id.map_or("Orphaned".into(), |_| text(1).unwrap_or_default()), String::new()))
+            .1;
         let mut line = |l: String| body.push_str(&fold(&l));
         let t = escape_text;
         line("BEGIN:VEVENT".into());
@@ -116,7 +118,7 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
         ics.push_str(&fold(&format!("X-WR-CALNAME:{}", escape_text(title))));
         ics.push_str(body);
         ics.push_str(&fold("END:VCALENDAR"));
-        let name = format!("{}-{id}.ics", safe_name(title));
+        let name = id.map_or("Orphaned.ics".into(), |id| format!("{}-{id}.ics", safe_name(title)));
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out.join(name))?;
         f.write_all(ics.as_bytes())?;
     }
