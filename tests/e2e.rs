@@ -1582,6 +1582,36 @@ fn export_notes_older_column_names() {
     assert_eq!(fs::metadata(&f).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(NOTE_MTIME));
 }
 
+#[test]
+fn export_notes_without_folder_columns_goes_to_notes() {
+    let t = Tmp::new("export-notes-nofolder");
+    let db = sqlite_bytes(&format!(
+        "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, ZTITLE1 TEXT, ZNOTEDATA INTEGER);
+         CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, ZDATA BLOB);
+         INSERT INTO ZICCLOUDSYNCINGOBJECT VALUES (1, 'Plan', 1);
+         INSERT INTO ZICNOTEDATA VALUES (1, X'{}');",
+        hex(&note_blob("Plan\nstep 1"))
+    ));
+    let b = with_notes(&t, db);
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    assert_eq!(list(&out.join("notes/Notes")), ["Plan-1.txt"]);
+}
+
+#[test]
+fn export_notes_without_note_data_column_fails_clearly() {
+    let t = Tmp::new("export-notes-noschema");
+    let db = sqlite_bytes(
+        "CREATE TABLE ZICCLOUDSYNCINGOBJECT (Z_PK INTEGER PRIMARY KEY, ZTITLE1 TEXT);
+         CREATE TABLE ZICNOTEDATA (Z_PK INTEGER PRIMARY KEY, ZDATA BLOB);",
+    );
+    let b = with_notes(&t, db);
+    let r = ibt(&b, &["export", t.0.join("out").to_str().unwrap(), "notes"]);
+    assert!(!r.status.success());
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(err.contains("notes: FAIL unknown NoteStore schema: no ZNOTEDATA column"), "{err}");
+}
+
 /// Needs IBT_REAL_BACKUP, a password and IBT_TMPDIR (the output is plaintext). Prints no content.
 #[test]
 fn export_all_on_real_backup() {

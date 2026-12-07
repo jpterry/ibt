@@ -81,17 +81,22 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
         .query_map([], |r| r.get(1))?
         .collect::<Result<_, _>>()?;
     let col = |names: &[&str]| pick(&cols, names).map_or("NULL".into(), |c| format!("n.{c}"));
+    anyhow::ensure!(pick(&cols, &["ZNOTEDATA"]).is_some(), "unknown NoteStore schema: no ZNOTEDATA column");
+    // Without both folder columns every note goes to "Notes".
+    let (folder_title, folder_id) = match pick(&cols, &["ZTITLE2"]).zip(pick(&cols, &["ZFOLDER"])) {
+        Some(_) => ("f.ZTITLE2", "n.ZFOLDER"),
+        None => ("NULL", "NULL"),
+    };
     let locked = pick(&cols, &["ZISPASSWORDPROTECTED"]).map_or("0".into(), |c| format!("n.{c}"));
     let mut q = db.prepare(&format!(
-        "SELECT n.Z_PK, {title}, COALESCE({modified}, {created}), f.{folder}, {locked}, d.ZDATA
+        "SELECT n.Z_PK, {title}, COALESCE({modified}, {created}), {folder_title}, {locked}, d.ZDATA
          FROM ZICCLOUDSYNCINGOBJECT n
-         LEFT JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = n.ZFOLDER
+         LEFT JOIN ZICCLOUDSYNCINGOBJECT f ON f.Z_PK = {folder_id}
          LEFT JOIN ZICNOTEDATA d ON d.Z_PK = n.ZNOTEDATA
          WHERE n.ZNOTEDATA IS NOT NULL ORDER BY n.Z_PK",
         title = col(&["ZTITLE1", "ZTITLE"]),
         modified = col(&["ZMODIFICATIONDATE1", "ZMODIFICATIONDATE"]),
         created = col(&["ZCREATIONDATE3", "ZCREATIONDATE1", "ZCREATIONDATE"]),
-        folder = "ZTITLE2",
     ))?;
     let mut rows = q.query([])?;
     let (mut written, mut locked_n, mut unreadable) = (0, 0, 0);
