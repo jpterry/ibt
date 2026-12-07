@@ -4,7 +4,7 @@ Details for each job. For the short version, see the [README](../README.md). For
 
 ## Install details
 
-Every push to `main` makes a patch release: v0.1.0, v0.1.1, and so on. The workflow tags the commit and lists the commits since the last release in the notes. `Cargo.toml` sets only the major and minor version. To start a new series, change it there, for example to `0.2.0`. The binary is universal and not signed or notarized, so a browser download needs `xattr -d com.apple.quarantine ibt`. To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
+Every push to `main` makes a patch release: v0.1.0, v0.1.1, and so on. The workflow tags the commit and lists the commits since the last release in the notes. `Cargo.toml` holds `MAJOR.MINOR.0-dev`. The workflow drops the suffix and takes the next patch, so a local build prints `0.2.0-dev` and a release prints no suffix. To start a new series, change it there, for example to `0.3.0-dev`. The binary is universal and not signed or notarized, so a browser download needs `xattr -d com.apple.quarantine ibt`. To run from a clone without installing, use `cargo run -r --` in place of `ibt`.
 
 ## Setup
 
@@ -27,13 +27,17 @@ ibt doctor "$HOME/Library/Application Support/MobileSync/Backup"
 
 ### Pick the backup
 
-Commands that read a backup (`info`, `ls`, `extract`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
+Commands that read a backup (`info`, `ls`, `extract`, `export`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
 
 1. `-b DIR`. It can go before or after the command name: `ibt -b "$B" verify` and `ibt verify -b "$B"` do the same thing.
 2. `IBT_BACKUP`, an environment variable.
 3. The current folder.
 
 DIR is the folder named by the device UDID, the one that holds `Manifest.plist`. Finder keeps these folders in `~/Library/Application Support/MobileSync/Backup/`. `ibt` checks for `Manifest.plist` before it asks for the password.
+
+`info`, `ls`, `scan`, `audit` and `export` also take an extract folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
+
+`ls`, `extract` and `scan` fail when nothing is selected. They print what matched nothing and write nothing.
 
 ### Backup password
 
@@ -109,11 +113,11 @@ To find leftovers that no rule knows yet, search the decrypted contents:
 ibt -b "$B" scan mybloxx myxxdev                 # plists print exact key paths for --edit
 ```
 
-## Export a backup
+## Extract a backup
 
 Use this to keep your data as files that you can browse and back up: messages, photos, app data and settings. For a step-by-step setup, see [export.md](export.md).
 
-The export is plaintext and holds all of your private data. Put it inside an encrypted disk image (the vault). [export.md](export.md) shows how to create the vault, keep temp files in it, and browse it read-only.
+The extract folder is plaintext and holds all of your private data. Put it inside an encrypted disk image (the vault). [export.md](export.md) shows how to create the vault, keep temp files in it, and browse it read-only.
 
 ```sh
 ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date>       # everything
@@ -148,7 +152,10 @@ OUT/
   index.tsv                                  every entry, with its status
   Manifest.db                                the backup's index, decrypted: metadata and wrapped keys of every entry
   Manifest.plist, Info.plist, Status.plist   copied from the backup: app list, device, backup date
+  exports/<data>/                            optional: app data from `ibt -b OUT export OUT/exports`
 ```
+
+OUT must not be a backup folder or a folder in one. `extract` refuses it and writes nothing. A later `extract` into the same OUT does not touch export folders.
 
 In `index.tsv`, a tab, line break or backslash in a file name is written as `\t`, `\n` or `\\`. Each entry has one of these statuses:
 
@@ -158,6 +165,185 @@ In `index.tsv`, a tab, line break or backslash in a file name is written as `\t`
 - `fail`: the file did not decrypt.
 
 Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside the vault.
+
+## Export app data
+
+`export` turns app databases into files that open anywhere. `extract` copies every file as it is. `export` reads the databases and writes a vCard, HTML and so on. The output is plaintext: put it inside the vault.
+
+```sh
+ibt -b "$B" export /Volumes/vault/apps              # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps contacts     # only these
+ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
+ibt -b "$B" export /Volumes/vault/apps calendar
+ibt -b "$B" export /Volumes/vault/apps calls
+ibt -b "$B" export /Volumes/vault/apps voicemail
+ibt -b "$B" export /Volumes/vault/apps notes
+```
+
+`-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
+
+OUT can be an extract folder or a folder in it. This is the usual way to keep exports beside an extract:
+
+```sh
+ibt -b "$O" export "$O/exports"
+```
+
+`export` never changes `index.tsv`, `Manifest.db`, the plists or `files/`. `ls`, `info` and `audit` on the extract folder give the same output after it. OUT must not be a backup folder, a folder in a backup, or a folder in the `files/` of any extract folder. `export` refuses it and writes nothing.
+
+| Data | Source in the backup | Output |
+|---|---|---|
+| `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
+| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
+| `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
+| `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
+| `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
+| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
+
+Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+
+### contacts
+
+Output: `contacts/contacts.vcf`, vCard 3.0, one card per contact in address book order.
+
+Fields: name, organization and department, job title, nickname, note, birthday, phone numbers, emails, addresses, URLs and the photo. A label such as Mobile or Home becomes `TYPE=`. The photo is the full-size image, else the thumbnail.
+
+Known limits:
+
+- Related names, instant messaging accounts, social profiles and custom dates are not exported.
+- A contact with no name uses its organization as the display name.
+- The photo is labeled JPEG without a check of the bytes.
+
+### messages
+
+`sms` is an alias. The command reads iMessage and SMS from `sms.db` and its `-wal`, with the `imessage-database` crate.
+
+```
+messages/index.html                                  all conversations, newest first
+messages/<title>-<chat id>/index.html                one conversation, oldest message first
+messages/<title>-<chat id>/attachments/<id>-<name>   the attachment files, copied as they are
+messages/Orphaned/index.html                         messages that belong to no chat, if any
+```
+
+`index.html` lists each conversation with its title, its message count and the date of its last message. Click a title to open the conversation.
+
+A conversation page shows the participants and then each message: the sender, the date and time, the text and the attachments. The sender is `Me` for your messages. For others it is the contact name, else the phone number or email. An image, video or audio attachment plays in the page. Other files are links. Tapbacks show under the message they react to, as `<emoji> <sender>`. An unsent message shows `(unsent)`.
+
+The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. A message in both chats shows once. Times use the local time zone of the Mac. Set `TZ` to change it.
+
+Known limits:
+
+- No conversion: HEIC, CAF and AMR files are copied as they are. Some browsers cannot show them.
+- An attachment that is not in the backup (iCloud only, or its blob is gone) shows `[missing: <name>]`. The summary line counts it as missing.
+- An attachment that cannot be read or decrypted also shows `[missing: <name>]`. The summary line counts it as failed, and stderr gets `messages: attachment <id>: <error kind>`. The export goes on and exits 0.
+- An edited message shows its final text only. The edit history is not shown.
+- The page layout is built in. There is no flag to use your own templates.
+- Polls, app messages, link previews and stickers show only their text and attachments.
+- System rows, such as a group rename or a member change, show as empty messages.
+
+### calendar
+
+Output: one iCalendar file per calendar that has events, `calendar/<title>-<id>.ics`. `<id>` is the calendar's row number, so two calendars with the same title do not collide. An event whose calendar row is missing goes to `calendar/Orphaned.ics`, and that file counts as a calendar. The summary line also counts skipped events: the start date is missing or not a date, or an all-day end date is out of range.
+
+Fields: UID, summary, description, location (with its address), URL, start and end, and the recurrence. Times are UTC. An all-day event gets dates, and its end is the day after the last day, as iCalendar wants. A moved occurrence of a repeating event is its own event with `RECURRENCE-ID` and the UID of the series. For an all-day event, `RECURRENCE-ID` is a date. Hidden events are left out. Events are sorted by start. `DTSTAMP` is the start time, so the same backup always gives the same file.
+
+Known limits:
+
+- Recurrence rules keep the frequency, interval, and the count or the end date. If iOS stores both, the count is kept, because iCalendar allows only one. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
+- If an event has more than one recurrence rule, only the first is exported.
+- Deleted occurrences of a repeating event are not exported (no `EXDATE`). A cancelled occurrence comes back.
+- Alarms, attendees and Reminders are not exported.
+
+### calls
+
+Output: `calls/calls.csv`, one row per call, with this header:
+
+```
+date,direction,answered,duration_s,type,number,name
+```
+
+- `date`: local time of the Mac, `YYYY-MM-DD HH:MM:SS`. Set `TZ` to change it.
+- `direction`: `out` or `in`.
+- `answered`: `yes` or `no`.
+- `duration_s`: whole seconds, rounded down.
+- `type`: `phone`, `facetime-video` or `facetime-audio`. Any other call type shows as its number.
+- `number`: the phone number or email as the phone stored it.
+- `name`: the contact name for that number or email, else empty.
+
+Rows are sorted by date. A call with a missing or invalid date has an empty `date` field and comes last. The summary line counts these calls. With no calls, `calls.csv` holds the header only. A field with a comma, a quote or a line break is quoted, as CSV wants.
+
+Known limits:
+
+- Names match on the last 10 digits of a number, so two numbers that differ only in the country code give the same name.
+- A call with no address has an empty `number`.
+
+### voicemail
+
+Output: the audio files and `voicemail/voicemail.csv`, one row per voicemail.
+
+```
+voicemail/<date>-<name or number>-<id>.amr    the audio, copied as it is
+voicemail/voicemail.csv                       date,number,name,duration_s,trashed,file
+```
+
+- `date`: local time of the Mac, `YYYY-MM-DD HH:MM:SS`. Set `TZ` to change it. In the file name it is `YYYY-MM-DD_HHMM`.
+- `number`: the sender as the phone stored it.
+- `name`: the contact name for that number, else empty. The file name uses the number when there is no name.
+- `duration_s`: whole seconds, rounded down.
+- `trashed`: `yes` for a voicemail in the Deleted folder. It is exported like the others.
+- `file`: the audio file name, or empty when the audio is not in the backup.
+
+Rows are sorted by date. A voicemail with a missing or invalid date has an empty `date` field, `unknown-date` in its file name, and comes last. `voicemail.csv` is written even when no audio is in the backup. With no voicemails it holds the header only.
+
+The summary line counts voicemails, missing audio, failed audio and voicemails without a date. Audio that is not in the backup is missing. Audio that cannot be read or decrypted is failed: stderr gets `voicemail: audio <id>: <error kind>`, the export goes on and exits 0. Both leave `file` empty.
+
+Known limits:
+
+- AMR is not converted. Some players cannot open it.
+- Transcripts are not exported.
+
+### notes
+
+Output: one HTML page per note, in one folder per Notes folder, with the note's attachments beside it.
+
+```
+notes/index.html
+notes/<folder>/<title>-<id>/index.html
+notes/<folder>/<title>-<id>/attachments/<n>-<name>
+```
+
+- `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first.
+- `<folder>`: the Notes folder name. A note with no folder, or whose folder is missing, goes to `notes/Notes`. Notes in Recently Deleted are exported too. They go to the folder named by that folder's title, like any other folder.
+- `<title>`: the note title. A note with no title is named `_-<id>`.
+- `<id>`: the note's row number. Two notes with the same title do not collide.
+- `<n>`: the attachment's position in the note. `<name>`: its file name.
+
+The page keeps:
+
+- Titles, headings and subheadings.
+- Bold, italic, underline, strikethrough, superscript, subscript and text color.
+- Bulleted, dashed and numbered lists. Checklists show ☐ or ☑.
+- Monospaced text, block quotes, alignment and indent.
+- Links. Only `http`, `https`, `mailto` and `tel` links are links. Other links show as text.
+- Hashtags, mentions and inline links, as their text.
+- Images, audio, video, PDFs, scans and other files. They are copied as they are, without conversion.
+- Drawings, as the image that Notes saved with them.
+- Tables, as HTML tables. Cell text is kept. Line breaks in a cell are kept.
+
+The page's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the page keeps the time it was written.
+
+The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A missing or failed attachment shows `[missing: <type>]` on the page. A drawing that is not in the backup shows `[drawing not in backup]`. iOS often keeps a drawing only in iCloud. Open the note on the device, then back up again. A table that cannot be read also counts as a failed attachment, but the page shows `[table]` for it. None of these stop the export.
+
+Known limits:
+
+- A drawing is exported as its saved image, not as strokes. A drawing with no saved image shows as missing.
+- Cell formatting in tables is not kept. A cell shows plain text.
+- A table that cannot be read shows `[table]`.
+- Indent is a margin. Nested lists are not nested.
+- A block quote is dropped on list items and monospaced text.
+- Fonts and highlight colors are not kept.
+- Locked notes are skipped. The backup holds them encrypted.
+- Unreadable notes are skipped.
+- iOS 8 and older (`notes.sqlite`) are not supported. The command reports `not in this backup`.
 
 ## Back up and restore over USB
 
@@ -217,7 +403,7 @@ ibt -b "$B" audit                                # findings
 ibt -b "$B" audit --all                          # everything: every network service, app, domain and disabled service
 ```
 
-`-b` can also name an `extract` output folder. Then `audit` reads the decrypted files and needs no password. It runs the orphan check only if the folder has `Manifest.plist`. Exports from older `ibt` versions do not have it.
+`-b` can also name an extract folder. Then `audit` reads the decrypted files and needs no password. It runs the orphan check only if the folder has `Manifest.plist`. Extract folders from older `ibt` versions do not have it.
 
 | Area | What it reports | warn when |
 |---|---|---|
@@ -255,7 +441,7 @@ ibt -b "$B" info                                 # device, iOS version, entry co
 ibt -b "$B" check-repack                         # the repack test only (alias: roundtrip)
 ```
 
-`--tmp DIR` sets the temp folder for one command. It has the same effect as `IBT_TMPDIR`.
+`--tmp DIR` sets the temp folder for one command. It has the same effect as `IBT_TMPDIR`. Every command refuses a temp folder in a backup or in the `files/` of an extract folder.
 
 ## Debugging
 
@@ -278,5 +464,5 @@ It decrypts Manifest.db and the keychain file into `IBT_TMPDIR` and deletes them
 ## Known gaps
 
 - Symlinks appear only in `index.tsv`. crabapple does not expose their targets.
-- `repack` cannot rebuild a backup from an edited export. It works from the original backup and a list of changes.
+- `repack` cannot rebuild a backup from an edited extract folder. It works from the original backup and a list of changes.
 - Only one detection rule exists so far.

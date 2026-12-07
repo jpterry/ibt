@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes</title>
+<style>
+body { font: 15px/1.4 -apple-system, system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 1rem; background: #fff; color: #111; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; margin-top: 1.5rem; }
+table { border-collapse: collapse; width: 100%; }
+td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; }
+@media (prefers-color-scheme: dark) {
+  body { background: #111; color: #eee; }
+  td { border-color: #333; }
+  a { color: #6af; }
+}
+</style>
+</head>
+<body>
+<h1>Notes</h1>
+{%- for f in folders %}
+<h2>{{ f.name }}</h2>
+<table>
+<tbody>
+{%- for n in f.notes %}
+<tr><td><a href="{{ n.folder }}/{{ n.dir }}/index.html">{{ n.title or "Untitled" }}</a></td><td><time>{{ n.modified }}</time></td></tr>
+{%- endfor %}
+</tbody>
+</table>
+{%- endfor %}
+</body>
+</html>

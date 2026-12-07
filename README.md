@@ -3,7 +3,7 @@
 Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 
 - Clean a backup: remove files and settings that survive every restore, such as old jailbreak proxies. Then restore the clean copy.
-- Export a backup: decrypt your messages, photos and app data into normal files.
+- Extract a backup: decrypt your messages, photos and app data into normal files.
 - Back up and restore over USB: write backups straight to an external drive, without Finder.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
@@ -47,11 +47,19 @@ ibt -b "$B" repack "$B.clean" --detect mybloxx   # write a clean, verified copy
 ibt -b "$B" repack "$B.clean" --delete AppDomain-com.example.app   # or remove anything by hand
 ```
 
-Export a backup into an encrypted disk image, because the output is plaintext ([guide](docs/export.md)):
+Extract a backup into an encrypted disk image, because the output is plaintext ([guide](docs/export.md)):
 
 ```sh
 ibt -b "$B" ls '*.plist' --domain HomeDomain     # list without extracting
 ibt -b "$B" extract /Volumes/vault/out           # everything, or add patterns to pick files
+```
+
+Export app data as vCard and other open formats. [Details](docs/reference.md#export-app-data):
+
+```sh
+ibt -b "$B" export /Volumes/vault/apps           # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
+ibt -b /Volumes/vault/out export /Volumes/vault/out/exports   # from an extract folder, beside it
 ```
 
 Back up and restore over USB:
@@ -67,7 +75,7 @@ ibt restore /Volumes/External/backups/<UDID>.clean
 ## Docs
 
 - [Clean a device and restore it](docs/clean-restore.md): the full walkthrough, with Finder or with `ibt`.
-- [Export into an encrypted vault](docs/export.md): set up the disk image, export, check and browse.
+- [Extract into an encrypted vault](docs/export.md): set up the disk image, extract, check and browse.
 - [Reference](docs/reference.md): every command and option, the vault, passwords, detection rules and how `repack` works.
 
 ## Credits

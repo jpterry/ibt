@@ -1,7 +1,8 @@
 name: Release
 
-# Every push to main is a patch release. Cargo.toml holds MAJOR.MINOR.0; the
-# patch number is one more than the highest vMAJOR.MINOR.* tag (0 if none).
+# Every push to main is a patch release. Cargo.toml holds MAJOR.MINOR.0-dev;
+# the suffix is dropped and the patch number is one more than the highest
+# vMAJOR.MINOR.* tag (0 if none), see .github/next-version.sh.
 # To start a new minor or major series, change the version in Cargo.toml.
 # A v* tag pushed by hand also makes a release, with that exact version.
 on:
@@ -40,11 +41,9 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             v=${GITHUB_REF_NAME#v}
           else
-            base=$(cargo pkgid | sed 's/.*[#@]//')   # e.g. 0.1.0
-            mm=${base%.*}
-            last=$(git ls-remote --tags origin "refs/tags/v$mm.*" | sed 's/.*\///' \
-              | grep -E "^v$mm\.[0-9]+$" | sed 's/.*\.//' | sort -n | tail -1)
-            v="$mm.$(( ${last:--1} + 1 ))"
+            base=$(cargo pkgid | sed 's/.*[#@]//')   # e.g. 0.2.0-dev
+            tags=$(git ls-remote --tags origin | sed 's/.*refs\/tags\///')
+            v=$(bash .github/next-version.sh "$base" $tags)
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "version $v"

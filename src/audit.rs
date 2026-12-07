@@ -3,14 +3,16 @@
 //! certificates, keychain item classes, jailbreak traces, disabled system services and orphan app data.
 //! Read only. Each finding names the DOMAIN/PATH (and key path) to pass to `repack`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
-use crabapple::Backup;
 use plist::Value;
 
-use crate::{FLAG_FILE, scan::short};
+use crate::{
+    scan::short,
+    source::{Entry, Source},
+};
 
 const SYSCONFIG: &str = "SystemPreferencesDomain/SystemConfiguration/preferences.plist";
 const NETEXT: &str = "SystemPreferencesDomain/com.apple.networkextension.plist";
@@ -69,19 +71,8 @@ const JAILBREAK_PATHS: [&str; 4] = ["MobileSubstrate", "/var/jb", "TweakInject",
 /// Lowercase: matched against the lowercased service name.
 const UPDATE_SERVICES: [&str; 3] = ["softwareupdate", "otataskingagent", "mobileassetd"];
 
-/// One backup entry, from a backup's manifest or an export's index.tsv.
-struct Entry {
-    domain: String,
-    path: String,
-    file: bool,
-    size: u64,
-}
-
-/// Returns the bytes of a DOMAIN/PATH, decrypted.
-type Reader<'a> = Box<dyn Fn(&str) -> Option<Vec<u8>> + 'a>;
-
 struct Audit<'a> {
-    read: Reader<'a>,
+    src: &'a Source<'a>,
     count: [usize; 2],
 }
 
@@ -95,52 +86,16 @@ impl Audit<'_> {
         println!("info  {area:<10} {target}\n      {}", detail.as_ref());
     }
     fn read(&self, name: &str) -> Option<Vec<u8>> {
-        (self.read)(name)
+        self.src.read(name)
     }
     fn plist(&self, name: &str) -> Option<Value> {
         plist::from_bytes(&self.read(name)?).ok()
     }
 }
 
-/// Audit a backup.
-pub fn audit(backup: &Backup, dir: &Path, all: bool) -> Result<()> {
-    let raw = backup.entries()?;
-    let entries = raw
-        .iter()
-        .map(|e| Entry {
-            domain: e.domain.clone(),
-            path: e.relative_path.clone(),
-            file: e.flags == FLAG_FILE,
-            size: e.metadata.size,
-        })
-        .collect::<Vec<_>>();
-    let by_name: HashMap<String, _> = raw.iter().map(|e| (crate::name(e), e)).collect();
-    let read = move |name: &str| by_name.get(name).and_then(|e| backup.decrypt_entry(e).ok());
-    run(Audit { read: Box::new(read), count: [0, 0] }, &entries, Some(dir), all)
-}
-
-/// Audit an `extract` output folder: the same files, already decrypted, listed in index.tsv.
-pub fn audit_export(dir: &Path, all: bool) -> Result<()> {
-    let index = std::fs::read_to_string(dir.join("index.tsv"))?;
-    let entries = index
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            // status kind size actual mtime mode file_id domain path
-            let f: Vec<&str> = l.splitn(9, '\t').collect();
-            (f.len() == 9).then(|| Entry {
-                domain: f[7].into(),
-                path: crate::tsv_unescape(f[8]),
-                file: f[1] == "file",
-                size: f[2].parse().unwrap_or(0),
-            })
-        })
-        .collect::<Vec<_>>();
-    // Older exports have the domains at the top level, without `files/`.
-    let root = if dir.join("files").is_dir() { dir.join("files") } else { dir.to_path_buf() };
-    let read = move |name: &str| std::fs::read(root.join(name)).ok();
-    let manifest = dir.join("Manifest.plist").exists().then_some(dir);
-    run(Audit { read: Box::new(read), count: [0, 0] }, &entries, manifest, all)
+/// `manifest` is the folder with the backup's Manifest.plist (the app list), when there is one.
+pub fn audit(src: &Source, manifest: Option<&Path>, all: bool) -> Result<()> {
+    run(Audit { src, count: [0, 0] }, src.entries(), manifest, all)
 }
 
 fn run(mut a: Audit, entries: &[Entry], dir: Option<&Path>, all: bool) -> Result<()> {
@@ -246,7 +201,7 @@ fn network(a: &mut Audit, entries: &[Entry], all: bool) {
 
 /// Managed Preferences come from profiles or Screen Time and survive restores.
 fn managed(a: &mut Audit, entries: &[Entry]) {
-    for e in entries.iter().filter(|e| e.domain == "ManagedPreferencesDomain" && e.file) {
+    for e in entries.iter().filter(|e| e.domain == "ManagedPreferencesDomain" && e.kind == "file") {
         let name = format!("{}/{}", e.domain, e.path);
         let Some(Value::Dictionary(d)) = a.plist(&name) else {
             a.info("managed", &name, "managed settings (not a readable plist)");
@@ -270,7 +225,7 @@ fn managed(a: &mut Audit, entries: &[Entry]) {
 
 /// Installed configuration profiles, and the supervision flag.
 fn profiles(a: &mut Audit, entries: &[Entry]) {
-    for e in entries.iter().filter(|e| e.file) {
+    for e in entries.iter().filter(|e| e.kind == "file") {
         let name = format!("{}/{}", e.domain, e.path);
         let Some(file) = name.strip_prefix(PROFILES) else { continue };
         if file == "CloudConfigurationDetails.plist" {
@@ -320,10 +275,7 @@ fn profiles(a: &mut Audit, entries: &[Entry]) {
 /// from any server that its owner impersonates.
 fn certificates(a: &mut Audit) -> Result<()> {
     for store in TRUST_STORES {
-        let Some(data) = a.read(store) else { continue };
-        // The current process has its own private temp folder (see main), so this name is safe.
-        let tmp = std::env::temp_dir().join("audit-truststore.sqlite3");
-        std::fs::write(&tmp, data)?;
+        let Some(tmp) = a.src.sqlite(store)? else { continue };
         type Row = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
         let rows: Vec<Row> = {
             let db = rusqlite::Connection::open(&tmp)?;
@@ -472,7 +424,7 @@ fn apps(a: &mut Audit, entries: &[Entry], dir: &Path, all: bool) {
 /// --all: every domain with its file count and size.
 fn inventory(a: &mut Audit, entries: &[Entry]) {
     let mut doms: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for e in entries.iter().filter(|e| e.file) {
+    for e in entries.iter().filter(|e| e.kind == "file") {
         let d = doms.entry(&e.domain).or_default();
         d.0 += 1;
         d.1 += e.size;

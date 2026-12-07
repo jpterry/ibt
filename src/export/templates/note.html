@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title or "Untitled" }}</title>
+<style>
+body { font: 15px/1.5 -apple-system, system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 1rem; background: #fff; color: #111; }
+header { border-bottom: 1px solid #ddd; margin-bottom: 1rem; font-size: 13px; color: #666; }
+main h1 { font-size: 1.6rem; }
+main h2 { font-size: 1.3rem; }
+main h3 { font-size: 1.1rem; }
+main p { margin: 0; min-height: 1.5em; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { background: #f4f4f4; padding: .5rem; overflow-x: auto; }
+blockquote { margin: 0; padding-left: .8rem; border-left: 3px solid #ccc; }
+ul.checklist { list-style: none; padding-left: 1rem; }
+img, video { max-width: 100%; }
+.missing { color: #a00; font-size: 13px; }
+@media (prefers-color-scheme: dark) {
+  body { background: #111; color: #eee; }
+  header { border-color: #333; color: #aaa; }
+  pre { background: #222; }
+  blockquote { border-color: #555; }
+  .missing { color: #f77; }
+  a { color: #6af; }
+}
+</style>
+</head>
+<body>
+<header>
+<p><a href="../../index.html">All notes</a> · {{ folder }}{% if modified %} · <time>{{ modified }}</time>{% endif %}</p>
+</header>
+<main>
+{{ body|safe }}
+</main>
+</body>
+</html>
