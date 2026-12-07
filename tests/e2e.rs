@@ -283,18 +283,20 @@ fn cocoa_secs(unix: i64) -> i64 {
     unix - 978_307_200
 }
 
+const CALENDAR_SCHEMA: &str = "CREATE TABLE Calendar (ROWID INTEGER PRIMARY KEY, title TEXT);
+    CREATE TABLE Location (ROWID INTEGER PRIMARY KEY, title TEXT, address TEXT);
+    CREATE TABLE CalendarItem (ROWID INTEGER PRIMARY KEY, summary TEXT, description TEXT, location_id INTEGER,
+        start_date REAL, end_date REAL, all_day INTEGER, calendar_id INTEGER, unique_identifier TEXT, url TEXT,
+        orig_item_id INTEGER, orig_date REAL, hidden INTEGER);
+    CREATE TABLE Recurrence (owner_id INTEGER, frequency INTEGER, interval INTEGER, count INTEGER, end_date REAL);";
+
 /// Calendar "Work" holds a weekly dentist visit (one occurrence moved), an all-day event, a hidden
 /// event and an event whose start date no calendar can hold. "Empty" has no events.
 fn calendar_db() -> Vec<u8> {
     let (start, end, all_day_end) = (1_709_301_600, 1_709_305_200, 1_709_337_599);
     let (all_day, moved, moved_from) = (1_709_251_200, 1_710_514_800, 1_710_511_200);
     sqlite_bytes(&format!(
-        "CREATE TABLE Calendar (ROWID INTEGER PRIMARY KEY, title TEXT);
-         CREATE TABLE Location (ROWID INTEGER PRIMARY KEY, title TEXT, address TEXT);
-         CREATE TABLE CalendarItem (ROWID INTEGER PRIMARY KEY, summary TEXT, description TEXT, location_id INTEGER,
-            start_date REAL, end_date REAL, all_day INTEGER, calendar_id INTEGER, unique_identifier TEXT, url TEXT,
-            orig_item_id INTEGER, orig_date REAL, hidden INTEGER);
-         CREATE TABLE Recurrence (owner_id INTEGER, frequency INTEGER, interval INTEGER, count INTEGER, end_date REAL);
+        "{CALENDAR_SCHEMA}
          INSERT INTO Calendar VALUES (1, 'Work'), (2, 'Empty');
          INSERT INTO Location VALUES (1, 'Clinic', '1 Main St');
          INSERT INTO CalendarItem VALUES
@@ -305,7 +307,7 @@ fn calendar_db() -> Vec<u8> {
            (5, 'Far future', NULL, NULL, 1e15, 1e15, 0, 1, 'far-uid', NULL, 0, NULL, 0),
            (6, 'Lost', NULL, NULL, {s}, {e}, 0, 99, 'lost-uid', NULL, 0, NULL, 0),
            (7, 'Plain', NULL, NULL, {p}, {p}, 0, 1, 'plain-uid', NULL, 0, 0, 0);
-         INSERT INTO Recurrence VALUES (1, 2, 1, 4, NULL), (2, 1, 2, 0, {u});",
+         INSERT INTO Recurrence VALUES (1, 2, 1, 4, {u}), (2, 1, 2, 0, {u});",
         s = cocoa_secs(start),
         e = cocoa_secs(end),
         a = cocoa_secs(all_day),
@@ -1280,7 +1282,8 @@ fn export_calendar() {
     assert!(ics.contains("DESCRIPTION:Bring forms\r\n"));
     assert!(ics.contains("URL:https://example.com/d\r\n"));
     assert!(ics.contains("DTSTART:20240301T140000Z\r\nDTEND:20240301T150000Z\r\n"));
-    assert!(ics.contains("RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4\r\n"));
+    // The weekly rule stores COUNT and an end date too. RFC 5545 allows only one: COUNT wins.
+    assert!(ics.contains("RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=4\r\n"), "{ics}");
     // No COUNT when it is 0. UNTIL has the type of DTSTART.
     assert!(ics.contains("RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20240310\r\n"), "{ics}");
     // All-day: iOS stores the last day, iCalendar wants the day after.
@@ -1297,6 +1300,58 @@ fn export_calendar() {
     assert!(ics.find("DTSTART:20240301T140000Z") < ics.find("RECURRENCE-ID"));
     // Sorted by start: the all-day event (midnight) comes before the 2pm visit.
     assert!(ics.find("DTSTART;VALUE=DATE:20240301") < ics.find("DTSTART:20240301T140000Z"));
+}
+
+/// A backup whose only calendar "Work" holds `items` (CalendarItem rows) and `recurrences`.
+fn with_calendar(t: &Tmp, items: &str, recurrences: &str) -> PathBuf {
+    let db = sqlite_bytes(&format!(
+        "{CALENDAR_SCHEMA}
+         INSERT INTO Calendar VALUES (1, 'Work');
+         INSERT INTO CalendarItem VALUES {items};
+         INSERT INTO Recurrence VALUES {recurrences};"
+    ));
+    with_file(t, CALENDAR_DB, db)
+}
+
+#[test]
+fn export_calendar_all_day_moved_occurrence() {
+    let t = Tmp::new("export-calendar-allday-moved");
+    let (day, moved, from) = (cocoa_secs(1_709_251_200), cocoa_secs(1_709_942_400), cocoa_secs(1_709_856_000));
+    let b = with_calendar(
+        &t,
+        &format!(
+            "(1, 'Gym', NULL, NULL, {day}, {day} + 86399, 1, 1, 'gym-uid', NULL, 0, NULL, 0),
+             (2, 'Gym', NULL, NULL, {moved}, {moved} + 86399, 1, 1, 'gym-moved', NULL, 1, {from}, 0)"
+        ),
+        "(1, 2, 1, 4, NULL)",
+    );
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "calendar"]);
+    let ics = fs::read_to_string(out.join("calendar/Work-1.ics")).unwrap();
+    // RECURRENCE-ID has the type of DTSTART.
+    assert!(ics.contains("RECURRENCE-ID;VALUE=DATE:20240308\r\n"), "{ics}");
+}
+
+#[test]
+fn export_calendar_end_past_the_last_date_is_skipped() {
+    let t = Tmp::new("export-calendar-max-end");
+    let s = cocoa_secs(1_709_301_600);
+    // 262142-12-31 23:59:59, the last second chrono can hold. An all-day DTEND is the day after: out of range.
+    let last = cocoa_secs(8_210_266_876_799);
+    let b = with_calendar(
+        &t,
+        &format!(
+            "(1, 'Plain', NULL, NULL, {s}, {s} + 3600, 0, 1, 'plain-uid', NULL, 0, NULL, 0),
+             (2, 'Edge', NULL, NULL, {s}, {last}, 1, 1, 'edge-uid', NULL, 0, NULL, 0)"
+        ),
+        "(9, 1, 1, 0, NULL)",
+    );
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "calendar"]);
+    assert!(text.contains("calendar: 1 calendars, 1 events, 1 skipped\n"), "{text}");
+    let ics = fs::read_to_string(out.join("calendar/Work-1.ics")).unwrap();
+    assert!(ics.contains("SUMMARY:Plain\r\n") && !ics.contains("Edge"), "{ics}");
+    assert_eq!(ics.matches("BEGIN:VEVENT").count(), ics.matches("END:VEVENT").count(), "{ics}");
 }
 
 #[test]
@@ -1325,6 +1380,34 @@ fn export_calls() {
     assert!(csv.contains(",out,yes,61,phone,+15550101234,Alice"), "{csv}");
     assert!(csv.contains(",in,no,0,facetime-audio,bob@example.com,\"Bob, Jr.\""), "{csv}");
     assert!(csv.contains("\"+1 555 \"\"x\"\", y\""), "{csv}");
+}
+
+/// The standard backup with the file `name` replaced by `data`.
+fn with_file(t: &Tmp, name: &str, data: Vec<u8>) -> PathBuf {
+    let mut c = contents();
+    for (n, item) in c.iter_mut() {
+        if n == name {
+            *item = Item::File(data.clone(), 3);
+        }
+    }
+    let b = t.0.join("backup");
+    make_backup_with(&b, c);
+    b
+}
+
+#[test]
+fn export_calls_empty_table_writes_header() {
+    let t = Tmp::new("export-calls-empty");
+    let db = sqlite_bytes(
+        "CREATE TABLE ZCALLRECORD (Z_PK INTEGER PRIMARY KEY, ZDATE REAL, ZDURATION REAL, ZORIGINATED INTEGER,
+            ZANSWERED INTEGER, ZCALLTYPE INTEGER, ZADDRESS BLOB);",
+    );
+    let b = with_file(&t, CALLS_DB, db);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "calls"]);
+    assert!(text.contains("calls: 0 calls\n"), "{text}");
+    let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
+    assert_eq!(csv, "date,direction,answered,duration_s,type,number,name\n");
 }
 
 #[test]

@@ -56,9 +56,6 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     // A call with no usable date goes last: a fake date would put it in the wrong place.
     calls.sort_by_key(|(d, pk, _)| (d.is_none(), *d, *pk));
     let undated = calls.iter().filter(|c| c.0.is_none()).count();
-    if calls.is_empty() {
-        return Ok("0 calls".into());
-    }
     let mut csv = csv_row(&["date", "direction", "answered", "duration_s", "type", "number", "name"]);
     csv.push('\n');
     for (_, _, row) in &calls {

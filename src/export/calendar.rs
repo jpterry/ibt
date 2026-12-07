@@ -46,6 +46,14 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
             continue;
         };
         let end = date(8)?;
+        // iOS stores an all-day event's last day; iCalendar wants the day after. Past chrono's range it is no date.
+        let all_day_end = match end.filter(|_| all_day).map(|e| e.checked_add_signed(Duration::days(1))) {
+            Some(None) => {
+                skipped += 1;
+                continue;
+            }
+            e => e.flatten(),
+        };
         let id: Option<i64> = r.get(0)?;
         let body = &mut cals
             .entry(id)
@@ -56,14 +64,18 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
         line("BEGIN:VEVENT".into());
         line(format!("UID:{}", t(&text(10)?)));
         if let Some(d) = date(11)? {
-            line(format!("RECURRENCE-ID:{}", d.format(STAMP)));
+            // RECURRENCE-ID has the type of DTSTART.
+            match all_day {
+                true => line(format!("RECURRENCE-ID;VALUE=DATE:{}", d.format("%Y%m%d"))),
+                false => line(format!("RECURRENCE-ID:{}", d.format(STAMP))),
+            }
         }
         // The start, not the export time, so the same backup gives the same bytes.
         line(format!("DTSTAMP:{}", start.format(STAMP)));
         if all_day {
             line(format!("DTSTART;VALUE=DATE:{}", start.format("%Y%m%d")));
-            if let Some(e) = end {
-                line(format!("DTEND;VALUE=DATE:{}", (e + Duration::days(1)).format("%Y%m%d")));
+            if let Some(e) = all_day_end {
+                line(format!("DTEND;VALUE=DATE:{}", e.format("%Y%m%d")));
             }
         } else {
             line(format!("DTSTART:{}", start.format(STAMP)));
@@ -98,10 +110,13 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
             if !name.is_empty() {
                 let mut rule =
                     format!("RRULE:FREQ={name};INTERVAL={}", r.get::<_, Option<i64>>(13)?.unwrap_or(1).max(1));
-                if let Some(n) = r.get::<_, Option<i64>>(14)?.filter(|n| *n > 0) {
+                let count = r.get::<_, Option<i64>>(14)?.filter(|n| *n > 0);
+                if let Some(n) = count {
                     rule.push_str(&format!(";COUNT={n}"));
                 }
-                if let Some(u) = r.get::<_, Option<f64>>(15)?.filter(|v| *v > 0.0).and_then(cocoa) {
+                // RFC 5545: COUNT and UNTIL MUST NOT both be set. iOS can store both; COUNT wins.
+                let until = r.get::<_, Option<f64>>(15)?.filter(|v| count.is_none() && *v > 0.0).and_then(cocoa);
+                if let Some(u) = until {
                     // UNTIL has the type of DTSTART.
                     rule.push_str(&format!(";UNTIL={}", u.format(if all_day { "%Y%m%d" } else { STAMP })));
                 }
