@@ -331,7 +331,7 @@ The page keeps:
 
 The page's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the page keeps the time it was written.
 
-The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A missing or failed attachment shows `[missing: <type>]` on the page. A table that cannot be read also counts as a failed attachment, but the page shows `[table]` for it. None of these stop the export.
+The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A missing or failed attachment shows `[missing: <type>]` on the page. A drawing that is not in the backup shows `[drawing not in backup]`. iOS often keeps a drawing only in iCloud. Open the note on the device, then back up again. A table that cannot be read also counts as a failed attachment, but the page shows `[table]` for it. None of these stop the export.
 
 Known limits:
 

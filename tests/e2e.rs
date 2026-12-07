@@ -1835,6 +1835,18 @@ fn export_notes_html() {
 }
 
 #[test]
+fn export_notes_drawing_not_in_backup() {
+    let t = Tmp::new("export-notes-no-drawing");
+    let b = t.0.join("backup");
+    make_backup_with(&b, contents().into_iter().filter(|(p, _)| !p.ends_with("FallbackImage.png")).collect());
+    let out = t.0.join("out");
+    ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    let page = fs::read_to_string(out.join("notes/Work/Rich-4/index.html")).unwrap();
+    assert!(page.contains("[drawing not in backup]"), "{page}");
+    assert!(!page.contains("[missing: com.apple.drawing.2]"), "{page}");
+}
+
+#[test]
 fn export_notes_attachment_failure_is_counted() {
     let t = Tmp::new("export-notes-fail");
     let b = fixture(&t);

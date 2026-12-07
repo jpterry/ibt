@@ -421,7 +421,11 @@ impl Attacher<'_, '_> {
         self.count += 1;
         let Some((from, name)) = file else {
             self.copies.missing += 1;
-            return missing;
+            // iOS often keeps a drawing only in iCloud, with no saved image: say so in plain words.
+            return match DRAWINGS.contains(&u) {
+                true => "<span class=\"missing\">[drawing not in backup]</span>".into(),
+                false => missing,
+            };
         };
         let local = format!("{n}-{}", safe_name(&name));
         if !self.copies.copy(
