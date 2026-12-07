@@ -13,8 +13,10 @@ chrono = "0.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crabapple = "0.4.8"
 idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair"] }
+imessage-database = "5.0.1"
 libc = "0.2.191"
 memchr = "2.8.3"
+minijinja = "3"
 plist = "1.10"
 rpassword = "7.5.5"
 rusqlite = { version = "0.41", features = ["bundled"] }

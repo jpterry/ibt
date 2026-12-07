@@ -170,6 +170,7 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps              # every data type the backup has
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
+ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ```
 
 `-b` takes a backup or an `extract` folder. An `extract` folder needs no password. Both give byte-identical output.
@@ -177,6 +178,7 @@ ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 | Data | Source in the backup | Output |
 |---|---|---|
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
+| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
 
 Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type and then `done -> OUT`. The lines hold counts only, never names or text. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
@@ -191,6 +193,30 @@ Known limits:
 - Related names, instant messaging accounts, social profiles and custom dates are not exported.
 - A contact with no name uses its organization as the display name.
 - The photo is labeled JPEG without a check of the bytes.
+
+### messages
+
+`sms` is an alias. The command reads iMessage and SMS from `sms.db` and its `-wal`, with the `imessage-database` crate.
+
+```
+messages/index.html                                  all conversations, newest first
+messages/<title>-<chat id>/index.html                one conversation, oldest message first
+messages/<title>-<chat id>/attachments/<id>-<name>   the attachment files, copied as they are
+```
+
+`index.html` lists each conversation with its title, its message count and the date of its last message. Click a title to open the conversation.
+
+A conversation page shows the participants and then each message: the sender, the date and time, the text and the attachments. The sender is `Me` for your messages. For others it is the contact name, else the phone number or email. An image, video or audio attachment plays in the page. Other files are links. Tapbacks show under the message they react to, as `<emoji> <sender>`. An unsent message shows `(unsent)`.
+
+The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. Times use the local time zone of the Mac. Set `TZ` to change it.
+
+Known limits:
+
+- No conversion: HEIC, CAF and AMR files are copied as they are. Some browsers cannot show them.
+- An attachment that is not in the backup (iCloud only, or its blob is gone) shows `[missing: <name>]`. The summary line counts it.
+- An edited message shows its final text only. The edit history is not shown.
+- The page layout is built in. There is no flag to use your own templates.
+- Polls, app messages, link previews and stickers show only their text and attachments.
 
 ## Back up and restore over USB
 

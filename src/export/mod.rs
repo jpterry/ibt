@@ -10,11 +10,14 @@ use crate::source::Source;
 pub use contacts::Names;
 
 pub mod contacts;
+pub mod messages;
 
 /// What `export` can write. Variant order is run order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub enum Data {
     Contacts,
+    #[value(alias = "sms")]
+    Messages,
 }
 
 impl Data {
@@ -27,12 +30,14 @@ impl Data {
     pub fn db(&self) -> &'static str {
         match self {
             Data::Contacts => "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
+            Data::Messages => "HomeDomain/Library/SMS/sms.db",
         }
     }
 
     fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
         match self {
             Data::Contacts => contacts::export(src, out, names),
+            Data::Messages => messages::export(src, out, names),
         }
     }
 }

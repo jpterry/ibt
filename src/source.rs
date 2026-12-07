@@ -104,12 +104,13 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Stream DOMAIN/PATH to `dest`. `Ok(false)` when the entry is absent or has no bytes here.
+    /// Stream DOMAIN/PATH to `dest`. `Ok(false)` when the entry is absent or has no bytes here
+    /// (iCloud-only, `not-local`, or its blob file is gone from the backup folder).
     pub fn copy_to(&self, name: &str, dest: &Path) -> Result<bool> {
         let mut from: Box<dyn io::Read> = match self {
             Source::Backup { backup, files, .. } => match files.get(name) {
-                // An empty blob is an iCloud file that is not on the device.
-                Some(e) if fs::metadata(backup.backup_path.join(e.source()))?.len() > 0 => {
+                // An empty blob is an iCloud file that is not on the device. A lost blob has no bytes either.
+                Some(e) if fs::metadata(backup.backup_path.join(e.source())).is_ok_and(|m| m.len() > 0) => {
                     Box::new(backup.decrypt_entry_stream(e)?)
                 }
                 _ => return Ok(false),

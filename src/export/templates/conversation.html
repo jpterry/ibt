@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+body { font: 15px/1.4 -apple-system, system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 1rem; background: #fff; color: #111; }
+header { border-bottom: 1px solid #ddd; margin-bottom: 1rem; }
+h1 { font-size: 1.4rem; margin: .5rem 0; }
+.message { margin: .6rem 0; max-width: 75%; }
+.from-me { margin-left: auto; text-align: right; }
+.meta { font-size: 12px; color: #666; }
+.bubble { display: inline-block; padding: .4rem .7rem; border-radius: 1rem; background: #e9e9eb; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; }
+.from-me .bubble { background: #0a7cff; color: #fff; }
+.unsent { font-style: italic; opacity: .7; }
+.attachment { margin-top: .25rem; }
+.attachment img, .attachment video { max-width: 100%; border-radius: .6rem; }
+.missing { color: #a00; font-size: 13px; }
+.reactions { font-size: 12px; color: #444; margin-top: .15rem; }
+@media (prefers-color-scheme: dark) {
+  body { background: #111; color: #eee; }
+  header { border-color: #333; }
+  .bubble { background: #2c2c2e; }
+  .meta, .reactions { color: #aaa; }
+  .missing { color: #f77; }
+  a { color: #6af; }
+}
+</style>
+</head>
+<body>
+<header>
+<h1>{{ title }}</h1>
+<p>{{ participants|join(", ") }}</p>
+<p><a href="../index.html">All conversations</a></p>
+</header>
+<main>
+{%- for m in messages %}
+<div class="message{% if m.from_me %} from-me{% endif %}">
+<div class="meta"><span class="sender">{{ m.sender }}</span> · <time>{{ m.date }}</time></div>
+{%- if m.unsent %}
+<div class="bubble unsent">(unsent)</div>
+{%- elif m.text %}
+<div class="bubble">{{ m.text }}</div>
+{%- endif %}
+{%- for a in m.attachments %}
+<div class="attachment {{ a.kind }}">
+{%- if a.missing %}<span class="missing">[missing: {{ a.name }}]</span>
+{%- elif a.kind == "image" %}<a href="attachments/{{ a.href }}"><img src="attachments/{{ a.href }}" alt="{{ a.name }}"></a>
+{%- elif a.kind == "video" %}<video controls src="attachments/{{ a.href }}"></video>
+{%- elif a.kind == "audio" %}<audio controls src="attachments/{{ a.href }}"></audio>
+{%- else %}<a href="attachments/{{ a.href }}">{{ a.name }}</a>
+{%- endif %}</div>
+{%- endfor %}
+{%- if m.reactions %}
+<div class="reactions">{{ m.reactions|join(" · ") }}</div>
+{%- endif %}
+</div>
+{%- endfor %}
+</main>
+</body>
+</html>

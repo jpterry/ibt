@@ -47,4 +47,3 @@
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
 - Ideas, not requested: a `pack` command that builds a backup from an export, symlink targets in `extract`, an audit of `mis.db` provisioning profiles, keychain owner names for classes 6-8.
-- SMS and other app databases: a separate future project. See `imessage-exporter` (macOS mode plus `-r`) on `extract` output.

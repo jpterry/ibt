@@ -97,6 +97,8 @@ Some places to start:
 | Notes | `AppDomainGroup-group.com.apple.notes` |
 | An app's data | `AppDomain-<app id>` |
 
+To read messages as web pages, run `ibt -b "$O" export /Volumes/ibt-vault/apps messages`. It needs no password. It writes one HTML page per conversation, with the attachments beside it. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
+
 ## 8. Eject when done
 
 ```sh

@@ -177,9 +177,104 @@ fn address_images() -> Vec<u8> {
     )
 }
 
+/// A SQLite database built from `sql`, plus a WAL that holds the rows of `wal_sql`: the bytes
+/// of the database and of its -wal, read while the writer is still open.
+fn sqlite_with_wal(sql: &str, wal_sql: &str) -> (Vec<u8>, Vec<u8>) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("ibt-e2e-{}-wal-{n}.db", std::process::id()));
+    let wal = PathBuf::from(format!("{}-wal", path.display()));
+    let _ = fs::remove_file(&path);
+    fs::write(&path, sqlite_bytes(sql)).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())).unwrap();
+    db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    db.execute_batch(wal_sql).unwrap();
+    let out = (fs::read(&path).unwrap(), fs::read(&wal).unwrap());
+    drop(db);
+    let _ = fs::remove_file(&path);
+    out
+}
+
+const SMS_DB: &str = "HomeDomain/Library/SMS/sms.db";
+const SMS_IMAGE: &str = "MediaDomain/Library/SMS/Attachments/ab/12/IMG_0001.JPG";
+const SMS_EVICTED: &str = "MediaDomain/Library/SMS/Attachments/cd/34/IMG_0002.HEIC";
+const SMS_AUDIO: &str = "MediaDomain/Library/SMS/Attachments/ef/56/Audio Message.caf";
+const IMAGE_BYTES: &[u8] = b"\xff\xd8\xff\xe0 not really a jpeg";
+const AUDIO_BYTES: &[u8] = b"caff not really audio";
+
+/// Messages fixture. Chat 1 (iMessage) and chat 2 (SMS) are Alice under two handle rows with the
+/// same id: one conversation. Chat 3 is "Book club" with Bob, the newest conversation.
+/// Message 10 is only in sms.db-wal.
+fn sms_db() -> (Vec<u8>, Vec<u8>) {
+    // Messages epoch: 2001-01-01 UTC, in nanoseconds. 730994700 s is 2024-03-01 14:05 UTC.
+    let at = |secs: i64| (730_994_700 + secs) * 1_000_000_000;
+    let guid = |n: u32| format!("00000000-0000-0000-0000-{n:012}");
+    // Fully unsent: one body part, listed in `rp`.
+    let unsent = plist_bin(&dict(vec![
+        ("otr", dict(vec![("0", dict(vec![("le", Value::Integer(5.into()))]))])),
+        ("rp", Value::Array(vec![Value::Integer(0.into())])),
+    ]));
+    let msg = |id: u32, text: &str, handle: u32, me: u32, date: i64, extra: &str| {
+        format!(
+            "INSERT INTO message (ROWID, guid, text, service, handle_id, date, is_from_me, item_type,
+                 associated_message_guid, associated_message_type, date_edited, message_summary_info)
+             VALUES ({id}, '{}', {text}, 'iMessage', {handle}, {}, {me}, 0, {extra});",
+            guid(id),
+            at(date)
+        )
+    };
+    let plain = "NULL, 0, 0, NULL";
+    let schema = "
+        CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, service TEXT, handle_id INTEGER,
+            destination_caller_id TEXT, subject TEXT, date INTEGER, date_read INTEGER, date_delivered INTEGER,
+            is_from_me INTEGER, is_read INTEGER, item_type INTEGER, other_handle INTEGER, share_status INTEGER,
+            share_direction INTEGER, group_title TEXT, group_action_type INTEGER, associated_message_guid TEXT,
+            associated_message_type INTEGER, balloon_bundle_id TEXT, expressive_send_style_id TEXT,
+            thread_originator_guid TEXT, thread_originator_part TEXT, date_edited INTEGER,
+            associated_message_emoji TEXT, attributedBody BLOB, message_summary_info BLOB, payload_data BLOB);
+        CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT, service TEXT, person_centric_id TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, chat_identifier TEXT, service_name TEXT,
+            display_name TEXT);
+        CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
+        CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+        CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, guid TEXT, filename TEXT, uti TEXT, mime_type TEXT,
+            transfer_name TEXT, total_bytes INTEGER, is_sticker INTEGER, hide_attachment INTEGER);
+        CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
+        INSERT INTO handle VALUES (1, '+15550101234', 'iMessage', NULL), (2, 'bob@example.com', 'iMessage', NULL),
+            (3, '+15550101234', 'SMS', NULL);
+        INSERT INTO chat VALUES (1, 'c1', '+15550101234', 'iMessage', NULL), (2, 'c2', '+15550101234', 'SMS', ''),
+            (3, 'c3', 'chat33', 'iMessage', 'Book club');
+        INSERT INTO chat_handle_join VALUES (1, 1), (2, 3), (3, 2);
+        INSERT INTO attachment VALUES
+            (1, 'a1', '~/Library/SMS/Attachments/ab/12/IMG_0001.JPG', 'public.jpeg', 'image/jpeg', 'IMG_0001.JPG', 30, 0, 0),
+            (2, 'a2', '~/Library/SMS/Attachments/cd/34/IMG_0002.HEIC', 'public.heic', 'image/heic', 'IMG_0002.HEIC', 0, 0, 0),
+            (3, 'a3', '/var/mobile/Library/SMS/Attachments/ef/56/Audio Message.caf', 'com.apple.coreaudio-format',
+                NULL, NULL, 21, 0, 0);
+        INSERT INTO message_attachment_join VALUES (2, 1), (3, 2), (6, 3);
+        INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (1, 7), (1, 8), (3, 9);
+    ";
+    let mut sql = schema.to_string();
+    sql += &msg(1, "'hi <b>'", 1, 0, 0, plain);
+    sql += &msg(2, "'hello'", 0, 1, 60, plain);
+    sql += &msg(3, "char(65532)", 1, 0, 120, plain);
+    sql += &msg(4, "NULL", 1, 0, 180, &format!("'p:0/{}', 2000, 0, NULL", guid(2)));
+    sql += &msg(5, "NULL", 0, 1, 240, &format!("NULL, 0, {}, x'{}'", at(250), hex(&unsent)));
+    sql += &msg(6, "'via sms'", 3, 0, 300, plain);
+    // A like from me on message 1, then taken back: it must not show.
+    sql += &msg(7, "NULL", 0, 1, 360, &format!("'p:0/{}', 2001, 0, NULL", guid(1)));
+    sql += &msg(8, "NULL", 0, 1, 420, &format!("'p:0/{}', 3001, 0, NULL", guid(1)));
+    // 2024-03-03 10:00 UTC.
+    sql += &msg(9, "'book time'", 2, 0, 158_100, plain);
+    // 2024-03-02 09:00 UTC.
+    let wal = msg(10, "'in-wal message'", 1, 0, 68_100, plain) + "INSERT INTO chat_message_join VALUES (1, 10);";
+    sqlite_with_wal(&sql, &wal)
+}
+
 fn contents() -> Vec<(String, Item)> {
     let p = |s: &str| s.to_string();
     let file = |v: &Value| Item::File(plist_bin(v), 3);
+    let sms = sms_db();
     vec![
         (p("HomeDomain/Library"), Item::Dir),
         (p("HomeDomain/Library/Preferences"), Item::Dir),
@@ -209,6 +304,11 @@ fn contents() -> Vec<(String, Item)> {
         (p("HomeDomain/Library/AddressBook"), Item::Dir),
         (p(ADDRESS_BOOK), Item::File(address_book(), 3)),
         (p(ADDRESS_IMAGES), Item::File(address_images(), 3)),
+        (p(SMS_DB), Item::File(sms.0, 3)),
+        (format!("{SMS_DB}-wal"), Item::File(sms.1, 3)),
+        (p(SMS_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
+        (p(SMS_EVICTED), Item::Evicted),
+        (p(SMS_AUDIO), Item::File(AUDIO_BYTES.to_vec(), 3)),
     ]
 }
 
@@ -320,7 +420,8 @@ fn hex(b: &[u8]) -> String {
 /// Run ibt on `-b backup`. `None` runs it with no password and no stdin: a prompt would fail the test.
 fn ibt_with(backup: &Path, args: &[&str], password: Option<&str>) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ibt"));
-    cmd.arg("-b").arg(backup).args(args).env_remove("IBT_PASSWORD_FILE").env_remove("IBT_TMPDIR");
+    // TZ=UTC fixes the local times that exporters print.
+    cmd.arg("-b").arg(backup).args(args).env_remove("IBT_PASSWORD_FILE").env_remove("IBT_TMPDIR").env("TZ", "UTC");
     match password {
         Some(p) => cmd.env("IBT_PASSWORD", p),
         None => cmd.env_remove("IBT_PASSWORD"),
@@ -421,7 +522,7 @@ fn verify_finds_missing_and_extra() {
     let b = fixture(&t);
     let out = ok(&b, &["verify"]);
     assert!(out.contains("0 missing, 0 extra"), "{out}");
-    assert!(out.contains("1 iCloud-only"), "{out}");
+    assert!(out.contains("2 iCloud-only"), "{out}");
     assert!(out.contains("encrypted: yes") && out.contains("byte-identical"), "{out}");
 
     let id = hex(&Sha1::digest(APP_DOC.replacen('/', "-", 1)));
@@ -491,8 +592,8 @@ fn read_only_commands_take_extract_folder() {
     assert!(info.contains("Test Phone") && info.contains("encrypted: no (extract folder)"), "{info}");
     let line = |t: &str| t.lines().find(|l| l.starts_with("domain types:")).map(String::from);
     let want = line(&ok(&b, &["info"]));
-    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll.
-    assert_eq!(want.as_deref(), Some("domain types: 6"));
+    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media.
+    assert_eq!(want.as_deref(), Some("domain types: 7"));
     assert_eq!(line(&info), want, "{info}");
     // index.tsv does not record the protection class.
     let long = ok_nopw(&ex, &["ls", "-l", "--kind", "file"]);
@@ -763,15 +864,16 @@ fn only_file(dir: &Path) -> PathBuf {
     files[0].clone()
 }
 
-/// The one folder in `dir`, not counting the `.ibt-tmp` temp base.
-fn only_subdir(dir: &Path) -> PathBuf {
-    let dirs: Vec<_> = fs::read_dir(dir)
+/// Folders in `dir`, sorted, not counting the `.ibt-tmp` temp base.
+fn subdirs(dir: &Path) -> Vec<String> {
+    let mut v: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_dir() && p.file_name().unwrap() != ".ibt-tmp")
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(dirs.len(), 1, "{dirs:?}");
-    dirs[0].clone()
+    v.sort();
+    v
 }
 
 /// File names in `dir`, sorted.
@@ -790,6 +892,13 @@ fn list(dir: &Path) -> Vec<String> {
 fn without_contacts() -> Vec<(String, Item)> {
     let mut c = contents();
     c.retain(|(n, _)| !n.contains("AddressBook"));
+    c
+}
+
+/// The standard entries without any app data that `export` reads.
+fn without_app_data() -> Vec<(String, Item)> {
+    let mut c = without_contacts();
+    c.retain(|(n, _)| !n.contains("/SMS/"));
     c
 }
 
@@ -831,13 +940,13 @@ fn export_contacts() {
 fn export_nothing_fails_fast() {
     let t = Tmp::new("export-nothing");
     let b = t.0.join("backup");
-    make_backup_with(&b, without_contacts());
+    make_backup_with(&b, without_app_data());
     let out = t.0.join("out");
     let o = out.to_str().unwrap();
-    assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts");
+    assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts\n");
     assert!(!out.exists(), "OUT must not be created");
     // No DATA means every data type, so the message names them all.
-    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts");
+    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages");
     assert!(!out.exists(), "OUT must not be created");
 }
 
@@ -862,14 +971,15 @@ fn export_without_data_means_everything() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap()]);
-    for d in ["contacts"] {
+    for d in ["contacts", "messages"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     assert!(text.lines().last().unwrap().starts_with("done -> "), "{text}");
-    assert_eq!(only_subdir(&out).file_name().unwrap(), "contacts");
-    // Counts only: no name, number or address from the data reaches the output.
+    assert_eq!(subdirs(&out), ["contacts", "messages"]);
+    // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
-    for secret in ["Alice", "Bob", "555", "example.com", "Main St"] {
+    assert!(text.contains("messages: 2 conversations, 7 messages, 3 attachments (1 missing)"), "{text}");
+    for secret in ["Alice", "Bob", "555", "example.com", "Main St", "hi <b>", "hello", "book", "IMG_", "Audio"] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
 }
@@ -893,6 +1003,78 @@ fn export_failure_keeps_going() {
     assert!(String::from_utf8_lossy(&r.stdout).contains("done -> "));
 }
 
+#[test]
+fn export_messages() {
+    let t = Tmp::new("export-messages");
+    let out = export_both(&t, &["messages"]);
+    let dir = out.join("messages");
+    // Chat 2 (SMS) merges into chat 1: one folder for Alice. Chat 3 has a display name.
+    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Book club-3"]);
+    let idx = fs::read_to_string(dir.join("index.html")).unwrap();
+    let page = fs::read_to_string(dir.join("Alice Smith-1/index.html")).unwrap();
+    assert!(page.contains("Alice Smith"), "name from contacts, not the number");
+    assert!(!page.contains("+15550101234"));
+    assert!(page.contains("hi &lt;b&gt;") && !page.contains("hi <b>"), "text is escaped");
+    assert!(page.contains("in-wal message"), "a row only in sms.db-wal");
+    assert!(page.contains("via sms"), "the SMS chat is merged");
+    assert!(page.contains("2024-03-01 14:05"), "local time, TZ=UTC");
+    assert!(page.contains("(unsent)"));
+    // The tapback shows under its target, not as a bubble. The like taken back does not show.
+    assert!(page.contains("❤️ Alice Smith"));
+    assert!(!page.contains("👍"));
+    assert!(page.find("hello").unwrap() < page.find("❤️ Alice Smith").unwrap());
+    assert!(page.find("❤️ Alice Smith").unwrap() < page.find("[missing: IMG_0002.HEIC]").unwrap());
+    assert_eq!(page.matches("class=\"message").count(), 6);
+    assert!(page.matches("class=\"message from-me").count() == 2, "hello and the unsent one are mine");
+    assert!(page.contains(">Me<"));
+    assert!(page.find("hi &lt;b&gt;").unwrap() < page.find("in-wal message").unwrap(), "oldest first");
+    assert!(page.find("via sms").unwrap() < page.find("in-wal message").unwrap(), "oldest first");
+    // Attachments: copied as they are, named <rowid>-<transfer name, else file name>.
+    let att = dir.join("Alice Smith-1/attachments");
+    assert_eq!(list(&att), ["1-IMG_0001.JPG", "3-Audio Message.caf"]);
+    assert_eq!(fs::read(att.join("1-IMG_0001.JPG")).unwrap(), IMAGE_BYTES);
+    assert_eq!(fs::read(att.join("3-Audio Message.caf")).unwrap(), AUDIO_BYTES);
+    assert!(page.contains("<img src=\"attachments/1-IMG_0001.JPG\""), "{page}");
+    assert!(page.contains("<audio controls src=\"attachments/3-Audio Message.caf\""), "{page}");
+    assert!(page.contains("[missing: IMG_0002.HEIC]"), "the evicted attachment");
+    // The index: newest first, with message count and last date.
+    let book = fs::read_to_string(dir.join("Book club-3/index.html")).unwrap();
+    assert!(book.contains("book time") && book.contains("Bob, Jr."));
+    assert!(idx.contains("href=\"Alice Smith-1/index.html\"") && idx.contains("href=\"Book club-3/index.html\""));
+    assert!(idx.find("Book club-3").unwrap() < idx.find("Alice Smith-1").unwrap(), "newest first");
+    assert!(idx.contains("2024-03-02 09:00") && idx.contains("2024-03-03 10:00"), "{idx}");
+    assert!(idx.contains(">6<") && idx.contains(">1<"), "message counts: {idx}");
+}
+
+#[test]
+fn export_messages_summary_and_missing_blob() {
+    let t = Tmp::new("export-messages-blob");
+    let b = fixture(&t);
+    // A blob file lost from the backup folder is a missing attachment, not a failed export.
+    let (domain, path) = SMS_IMAGE.split_once('/').unwrap();
+    let id = hex(&Sha1::digest(format!("{domain}-{path}")));
+    fs::remove_file(b.join(&id[..2]).join(&id)).unwrap();
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "messages"]);
+    assert!(text.contains("messages: 2 conversations, 7 messages, 3 attachments (2 missing)"), "{text}");
+    let page = fs::read_to_string(out.join("messages/Alice Smith-1/index.html")).unwrap();
+    assert!(page.contains("[missing: IMG_0001.JPG]"));
+}
+
+#[test]
+fn export_missing_kind_is_not_an_error() {
+    let t = Tmp::new("export-missing-kind");
+    let b = t.0.join("backup");
+    make_backup_with(&b, without_contacts());
+    let out = t.0.join("out");
+    // `sms` is an alias of `messages`.
+    let text = ok(&b, &["export", out.to_str().unwrap(), "contacts", "sms"]);
+    assert!(text.contains("contacts: not in this backup"), "{text}");
+    assert!(out.join("messages/index.html").exists());
+    // No address book: the title is the handle.
+    assert!(out.join("messages/+15550101234-1/index.html").exists(), "{:?}", subdirs(&out.join("messages")));
+}
+
 /// Needs IBT_REAL_BACKUP, a password and IBT_TMPDIR (the output is plaintext). Prints no content.
 #[test]
 fn export_all_on_real_backup() {
@@ -910,7 +1092,7 @@ fn export_all_on_real_backup() {
     let stdout = String::from_utf8_lossy(&r.stdout).into_owned();
     let _ = fs::remove_dir_all(&out);
     assert!(r.status.success(), "export of the real backup failed: {}", String::from_utf8_lossy(&r.stderr));
-    for d in ["contacts"] {
+    for d in ["contacts", "messages"] {
         assert!(stdout.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}");
     }
 }
