@@ -71,6 +71,8 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     let mut msgs = Message::rows(&mut stmt, [])?.collect::<Result<Vec<_>, _>>()?;
     // The query sorts by date only. Rowid breaks ties, so a backup and its extract agree.
     msgs.sort_by_key(|m| (m.date, m.rowid));
+    // A row joined to two chats of one merged conversation comes twice, side by side after the sort. Keep one.
+    msgs.dedup_by(|a, b| a.rowid == b.rowid && a.chat_rowid().map(rep) == b.chat_rowid().map(rep));
 
     // Tapbacks by target GUID, in date order: a removal cancels the earlier add.
     let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
@@ -86,13 +88,16 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         }
     }
 
-    let mut convs: BTreeMap<i32, Conversation> = BTreeMap::new();
-    let (mut count, mut attached, mut missing) = (0, 0, 0);
+    // `None` holds the messages in no chat, as imessage-exporter's "Orphaned" does.
+    let mut convs: BTreeMap<Option<i32>, Conversation> = BTreeMap::new();
+    let (mut count, mut attached, mut missing, mut failed) = (0, 0, 0, 0);
     for m in msgs.iter().filter(|m| !m.is_tapback()) {
-        // ponytail: a message with no chat (deleted, not recoverable) has no page.
-        let Some(chat) = m.chat_rowid() else { continue };
-        let id = rep(chat);
+        let id = m.chat_rowid().map(rep);
         let conv = convs.entry(id).or_insert_with(|| {
+            let Some(id) = id else {
+                let title = "Orphaned".to_string();
+                return Conversation { folder: safe_name(&title), title, people: vec![], last: 0, messages: vec![] };
+            };
             let people = people(&group[&id], &members, &who);
             let title = title(&group[&id], &chats, &people);
             Conversation { folder: format!("{}-{id}", safe_name(&title)), title, people, last: 0, messages: vec![] }
@@ -105,12 +110,25 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
                 .map_or("attachment".into(), |n| n.to_string_lossy());
             let file = format!("{}-{}", a.rowid, safe_name(&name));
             let dest = out.join(&conv.folder).join("attachments").join(&file);
-            let copied = match a.filename.as_deref().and_then(source_name) {
-                Some(from) => src.copy_to(&from, &dest)?,
-                None => false,
-            };
             attached += 1;
-            missing += usize::from(!copied);
+            let copied = match a.filename.as_deref().and_then(source_name).map(|from| src.copy_to(&from, &dest)) {
+                Some(Ok(true)) => true,
+                Some(Err(e)) => {
+                    // The error text can hold a path, so print only its kind.
+                    let kind = e.root_cause().downcast_ref::<std::io::Error>().map(|e| format!("{:?}", e.kind()));
+                    eprintln!(
+                        "messages: attachment {}: {}",
+                        a.rowid,
+                        kind.as_deref().unwrap_or("cannot read or decrypt")
+                    );
+                    failed += 1;
+                    false
+                }
+                _ => {
+                    missing += 1;
+                    false
+                }
+            };
             let kind = match a.mime_type() {
                 MediaType::Image(_) => "image",
                 MediaType::Video(_) => "video",
@@ -151,7 +169,10 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         rows.push(context! { href => href(&c.folder), title => &c.title, count => c.messages.len(), last => last });
     }
     write(&out.join("index.html"), &env.get_template("index.html")?.render(context! { conversations => rows })?)?;
-    Ok(format!("{} conversations, {count} messages, {attached} attachments ({missing} missing)", convs.len()))
+    Ok(format!(
+        "{} conversations, {count} messages, {attached} attachments ({missing} missing, {failed} failed)",
+        convs.len()
+    ))
 }
 
 /// Participant names of the merged chats, sorted, each once.

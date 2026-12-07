@@ -123,8 +123,11 @@ impl<'a> Source<'a> {
         fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")))?;
         // Plaintext: owner only.
         let mut to = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(dest)?;
-        io::copy(&mut from, &mut to)?;
-        to.flush()?;
+        // A read or decrypt error part way leaves no half-written file behind.
+        if let Err(e) = io::copy(&mut from, &mut to).and_then(|_| to.flush()) {
+            let _ = fs::remove_file(dest);
+            return Err(e.into());
+        }
         Ok(true)
     }
 

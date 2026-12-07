@@ -202,18 +202,20 @@ Known limits:
 messages/index.html                                  all conversations, newest first
 messages/<title>-<chat id>/index.html                one conversation, oldest message first
 messages/<title>-<chat id>/attachments/<id>-<name>   the attachment files, copied as they are
+messages/Orphaned/index.html                         messages that belong to no chat, if any
 ```
 
 `index.html` lists each conversation with its title, its message count and the date of its last message. Click a title to open the conversation.
 
 A conversation page shows the participants and then each message: the sender, the date and time, the text and the attachments. The sender is `Me` for your messages. For others it is the contact name, else the phone number or email. An image, video or audio attachment plays in the page. Other files are links. Tapbacks show under the message they react to, as `<emoji> <sender>`. An unsent message shows `(unsent)`.
 
-The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. Times use the local time zone of the Mac. Set `TZ` to change it.
+The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. A message in both chats shows once. Times use the local time zone of the Mac. Set `TZ` to change it.
 
 Known limits:
 
 - No conversion: HEIC, CAF and AMR files are copied as they are. Some browsers cannot show them.
-- An attachment that is not in the backup (iCloud only, or its blob is gone) shows `[missing: <name>]`. The summary line counts it.
+- An attachment that is not in the backup (iCloud only, or its blob is gone) shows `[missing: <name>]`. The summary line counts it as missing.
+- An attachment that cannot be read or decrypted also shows `[missing: <name>]`. The summary line counts it as failed, and stderr gets `messages: attachment <id>: <error kind>`. The export goes on and exits 0.
 - An edited message shows its final text only. The edit history is not shown.
 - The page layout is built in. There is no flag to use your own templates.
 - Polls, app messages, link previews and stickers show only their text and attachments.

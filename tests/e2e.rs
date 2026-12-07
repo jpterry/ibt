@@ -204,8 +204,8 @@ const IMAGE_BYTES: &[u8] = b"\xff\xd8\xff\xe0 not really a jpeg";
 const AUDIO_BYTES: &[u8] = b"caff not really audio";
 
 /// Messages fixture. Chat 1 (iMessage) and chat 2 (SMS) are Alice under two handle rows with the
-/// same id: one conversation. Chat 3 is "Book club" with Bob, the newest conversation.
-/// Message 10 is only in sms.db-wal.
+/// same id: one conversation. Message 6 is joined to both. Chat 3 is "Book club" with Bob, the
+/// newest conversation. Message 10 is only in sms.db-wal. Message 11 is in no chat.
 fn sms_db() -> (Vec<u8>, Vec<u8>) {
     // Messages epoch: 2001-01-01 UTC, in nanoseconds. 730994700 s is 2024-03-01 14:05 UTC.
     let at = |secs: i64| (730_994_700 + secs) * 1_000_000_000;
@@ -252,7 +252,7 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
             (3, 'a3', '/var/mobile/Library/SMS/Attachments/ef/56/Audio Message.caf', 'com.apple.coreaudio-format',
                 NULL, NULL, 21, 0, 0);
         INSERT INTO message_attachment_join VALUES (2, 1), (3, 2), (6, 3);
-        INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (1, 7), (1, 8), (3, 9);
+        INSERT INTO chat_message_join VALUES (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (1, 6), (1, 7), (1, 8), (3, 9);
     ";
     let mut sql = schema.to_string();
     sql += &msg(1, "'hi <b>'", 1, 0, 0, plain);
@@ -266,6 +266,8 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
     sql += &msg(8, "NULL", 0, 1, 420, &format!("'p:0/{}', 3001, 0, NULL", guid(1)));
     // 2024-03-03 10:00 UTC.
     sql += &msg(9, "'book time'", 2, 0, 158_100, plain);
+    // No chat_message_join row. 2024-02-01 14:05 UTC.
+    sql += &msg(11, "'lost one'", 1, 0, -2_505_600, plain);
     // 2024-03-02 09:00 UTC.
     let wal = msg(10, "'in-wal message'", 1, 0, 68_100, plain) + "INSERT INTO chat_message_join VALUES (1, 10);";
     sqlite_with_wal(&sql, &wal)
@@ -978,7 +980,7 @@ fn export_without_data_means_everything() {
     assert_eq!(subdirs(&out), ["contacts", "messages"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
-    assert!(text.contains("messages: 2 conversations, 7 messages, 3 attachments (1 missing)"), "{text}");
+    assert!(text.contains("messages: 3 conversations, 8 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     for secret in ["Alice", "Bob", "555", "example.com", "Main St", "hi <b>", "hello", "book", "IMG_", "Audio"] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
@@ -1009,7 +1011,7 @@ fn export_messages() {
     let out = export_both(&t, &["messages"]);
     let dir = out.join("messages");
     // Chat 2 (SMS) merges into chat 1: one folder for Alice. Chat 3 has a display name.
-    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Book club-3"]);
+    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Book club-3", "Orphaned"]);
     let idx = fs::read_to_string(dir.join("index.html")).unwrap();
     let page = fs::read_to_string(dir.join("Alice Smith-1/index.html")).unwrap();
     assert!(page.contains("Alice Smith"), "name from contacts, not the number");
@@ -1017,6 +1019,7 @@ fn export_messages() {
     assert!(page.contains("hi &lt;b&gt;") && !page.contains("hi <b>"), "text is escaped");
     assert!(page.contains("in-wal message"), "a row only in sms.db-wal");
     assert!(page.contains("via sms"), "the SMS chat is merged");
+    assert_eq!(page.matches("via sms").count(), 1, "a message in both merged chats shows once");
     assert!(page.contains("2024-03-01 14:05"), "local time, TZ=UTC");
     assert!(page.contains("(unsent)"));
     // The tapback shows under its target, not as a bubble. The like taken back does not show.
@@ -1044,6 +1047,31 @@ fn export_messages() {
     assert!(idx.find("Book club-3").unwrap() < idx.find("Alice Smith-1").unwrap(), "newest first");
     assert!(idx.contains("2024-03-02 09:00") && idx.contains("2024-03-03 10:00"), "{idx}");
     assert!(idx.contains(">6<") && idx.contains(">1<"), "message counts: {idx}");
+    // A message in no chat is not dropped: it has its own folder, last in the index (oldest).
+    let orphaned = fs::read_to_string(dir.join("Orphaned/index.html")).unwrap();
+    assert!(orphaned.contains("lost one") && orphaned.contains("2024-02-01 14:05"));
+    assert!(idx.contains("href=\"Orphaned/index.html\""));
+    assert!(idx.find("Alice Smith-1").unwrap() < idx.find("Orphaned").unwrap(), "newest first");
+}
+
+#[test]
+fn export_messages_attachment_failure_is_counted() {
+    let t = Tmp::new("export-messages-fail");
+    let b = fixture(&t);
+    // Garbage that is not a whole number of AES blocks: the blob cannot be decrypted.
+    let (domain, path) = SMS_AUDIO.split_once('/').unwrap();
+    let id = hex(&Sha1::digest(format!("{domain}-{path}")));
+    fs::write(b.join(&id[..2]).join(&id), [7u8; 17]).unwrap();
+    let out = t.0.join("out");
+    let r = ibt(&b, &["export", out.to_str().unwrap(), "messages"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
+    assert!(r.status.success(), "one attachment must not fail the run: {stderr}");
+    assert!(stdout.contains("3 attachments (1 missing, 1 failed)"), "{stdout}");
+    let line = stderr.lines().find(|l| l.starts_with("messages: attachment 3: ")).expect("a line for attachment 3");
+    assert!(!line.contains("Audio") && !line.contains(".caf") && !line.contains('/'), "{line}");
+    let conv = out.join("messages/Alice Smith-1");
+    assert!(fs::read_to_string(conv.join("index.html")).unwrap().contains("[missing: Audio Message.caf]"));
+    assert_eq!(list(&conv.join("attachments")), ["1-IMG_0001.JPG"], "no half-written file");
 }
 
 #[test]
@@ -1056,7 +1084,7 @@ fn export_messages_summary_and_missing_blob() {
     fs::remove_file(b.join(&id[..2]).join(&id)).unwrap();
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "messages"]);
-    assert!(text.contains("messages: 2 conversations, 7 messages, 3 attachments (2 missing)"), "{text}");
+    assert!(text.contains("messages: 3 conversations, 8 messages, 3 attachments (2 missing, 0 failed)"), "{text}");
     let page = fs::read_to_string(out.join("messages/Alice Smith-1/index.html")).unwrap();
     assert!(page.contains("[missing: IMG_0001.JPG]"));
 }
