@@ -2081,7 +2081,7 @@ fn export_notes() {
     assert_eq!(subdirs(&notes), ["Work"]);
     assert_eq!(subdirs(&notes.join("Work")), ["Plan-2", "Rich-4"]);
     let plan = notes.join("Work/Plan-2/index.html");
-    assert_eq!(list(&notes.join("Work/Plan-2")), ["index.html"]);
+    assert_eq!(list(&notes.join("Work/Plan-2")), ["index.html", "note.json"]);
     let page = fs::read_to_string(&plan).unwrap();
     assert!(page.contains("<p>Plan</p><p>step 1</p>"), "{page}");
     assert!(page.contains("<title>Plan</title>") && page.contains("href=\"../../index.html\""), "{page}");
@@ -2142,6 +2142,62 @@ fn export_notes_drawing_not_in_backup() {
     let page = fs::read_to_string(out.join("notes/Work/Rich-4/index.html")).unwrap();
     assert!(page.contains("[drawing not in backup]"), "{page}");
     assert!(!page.contains("[missing: com.apple.drawing.2]"), "{page}");
+}
+
+#[test]
+fn export_notes_json() {
+    let t = Tmp::new("export-notes-json");
+    let out = export_both(&t, &["notes"]);
+    let notes = out.join("notes");
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+    let idx = read(&notes.join("index.json"));
+    assert_eq!(idx["version"], 1);
+    let folders = idx["folders"].as_array().unwrap();
+    assert_eq!(folders.iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), subdirs(&notes));
+    let listed: Vec<_> = folders[0]["notes"].as_array().unwrap().iter().collect();
+    assert_eq!(listed.iter().map(|n| n["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Plan", "Rich"]);
+    assert_eq!(listed.len(), subdirs(&notes.join("Work")).len(), "one entry per note folder");
+    for n in &listed {
+        let note = read(&notes.join(n["path"].as_str().unwrap()));
+        assert_eq!((&note["version"], &note["title"], &note["folder"]), (&1.into(), &n["title"], &"Work".into()));
+        assert_eq!(note["modified"], n["modified"]);
+        assert_eq!(n["modified"].as_str().unwrap().len(), 25, "{n}");
+    }
+    assert_eq!(listed[1]["path"], "Work/Rich-4/note.json");
+    let dir = notes.join("Work/Rich-4");
+    let rich = read(&dir.join("note.json"));
+    assert_eq!(rich["text"], "Rich\nBold https\nItem\n\n", "decoded text without U+FFFC");
+    let html = rich["html"].as_str().unwrap();
+    assert!(html.starts_with("<h1>Rich</h1>"), "{html}");
+    assert!(fs::read_to_string(dir.join("index.html")).unwrap().contains(html), "the page's body");
+    let a =
+        |path: Option<&str>, ty: &str, missing: bool| serde_json::json!({"path": path, "type": ty, "missing": missing});
+    let want = [
+        a(Some("attachments/1-photo.jpg"), "public.jpeg", false),
+        a(Some("attachments/2-FallbackImage.png"), "com.apple.drawing.2", false),
+        a(None, "public.url", false),
+        a(None, "com.apple.notes.inlinetextattachment.hashtag", false),
+        a(None, "com.apple.notes.table", false),
+        a(None, "public.png", true),
+        a(None, "com.adobe.pdf", true),
+        a(Some("attachments/8-FallbackPDF.pdf"), "com.apple.paper.doc.scan", false),
+        a(Some("attachments/9-memo.m4a"), "com.apple.m4a-audio", false),
+        a(Some("attachments/10-clip.mov"), "com.apple.quicktime-movie", false),
+        a(Some("attachments/11-list.docx"), "org.openxmlformats.wordprocessingml.document", false),
+        // The table that cannot be read is lost content.
+        a(None, "com.apple.notes.table", true),
+    ];
+    assert_eq!(rich["attachments"], serde_json::json!(want));
+    for p in want.iter().filter_map(|a| a["path"].as_str()) {
+        assert!(dir.join(p).is_file(), "{p}");
+    }
+    // A drawing that is not in the backup.
+    let b = t.0.join("no-drawing");
+    make_backup_with(&b, contents().into_iter().filter(|(p, _)| !p.ends_with("FallbackImage.png")).collect());
+    let out = t.0.join("no-drawing-out");
+    ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    let rich = read(&out.join("notes/Work/Rich-4/note.json"));
+    assert_eq!(rich["attachments"][1], a(None, "com.apple.drawing.2", true));
 }
 
 #[test]

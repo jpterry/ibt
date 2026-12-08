@@ -210,7 +210,7 @@ ibt -b "$O" export "$O/exports" --all
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics` and `.json`, one pair per calendar |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
-| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
+| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
 
 Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
@@ -358,11 +358,13 @@ Output: one HTML page per note, in one folder per Notes folder, with the note's 
 
 ```
 notes/index.html
+notes/index.json
 notes/<folder>/<title>-<id>/index.html
+notes/<folder>/<title>-<id>/note.json
 notes/<folder>/<title>-<id>/attachments/<n>-<name>
 ```
 
-- `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first.
+- `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first. `index.json` and `note.json` hold the same data as JSON.
 - `<folder>`: the Notes folder name. A note with no folder, or whose folder is missing, goes to `notes/Notes`. Notes in Recently Deleted are exported too. They go to the folder named by that folder's title, like any other folder.
 - `<title>`: the note title. A note with no title is named `_-<id>`.
 - `<id>`: the note's row number. Two notes with the same title do not collide.
@@ -383,6 +385,8 @@ The page keeps:
 The page's modified time is the note's modified date, or its created date if there is no modified date. If neither is a date, the page keeps the time it was written.
 
 The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A missing or failed attachment shows `[missing: <type>]` on the page. A drawing that is not in the backup shows `[drawing not in backup]`. iOS often keeps a drawing only in iCloud. Open the note on the device, then back up again. A table that cannot be read also counts as a failed attachment, but the page shows `[table]` for it. None of these stop the export.
+
+JSON: `index.json` is `{"version": 1, "folders": [...]}`, in the `index.html` order. Each folder has `name` and `notes`. Each note has `title`, `path` and `modified`. `path` is `<folder>/<title>-<id>/note.json`. `note.json` is `{"version": 1, "title", "folder", "modified", "text", "html", "attachments": [...]}`. `text` is the plain text of the note, without the attachment marks (U+FFFC). `html` is the body that the page shows. `attachments` lists each attachment in note order, also the ones the page shows inline. An attachment is `{path, type, missing}`. `type` is the attachment's UTI. `path` is `attachments/<n>-<name>`, or `null` when no file was copied. A table, a link, a hashtag or a mention has no file. `missing` is `true` when the summary line counts the attachment as missing or failed. A table that cannot be read is `missing` too. Dates are RFC 3339 in the local time zone, or `null` when missing. Paths are not URL-encoded. The JSON files keep the time they were written.
 
 Known limits:
 
