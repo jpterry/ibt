@@ -234,7 +234,7 @@ fn main() -> Result<()> {
                 println!("set IBT_PASSWORD or IBT_PASSWORD_FILE to check the password after backup");
                 return Ok(());
             }
-            let b = Backup::open(&dir, &Authentication::Password(password()?)).context("open new backup")?;
+            let b = open_backup(&dir, &password()?)?;
             return verify(&b, &dir);
         }
         Cmd::Restore { dir, udid } => {
@@ -242,7 +242,7 @@ fn main() -> Result<()> {
             let pw = password()?;
             // The device is erased before the restore starts. Catch a wrong password or an
             // incomplete backup now, while the device still holds its data.
-            verify(&Backup::open(dir, &Authentication::Password(pw.clone())).context("open backup")?, dir)?;
+            verify(&open_backup(dir, &pw)?, dir)?;
             return rt()?.block_on(device::restore(udid.as_deref(), dir, pw));
         }
         _ => {}
@@ -259,9 +259,7 @@ fn main() -> Result<()> {
     // One prompt serves both the backup and the keybag.
     let pw = (!from_extract || wants_keys).then(password).transpose()?;
     let backup = match &pw {
-        Some(p) if !from_extract => {
-            Some(Backup::open(&cli.backup, &Authentication::Password(p.clone())).context("open backup")?)
-        }
+        Some(p) if !from_extract => Some(open_backup(&cli.backup, p)?),
         _ => None,
     };
     // crabapple does not expose its class keys, so the password-derived key is computed a second
@@ -702,6 +700,10 @@ fn check_repack(backup: &Backup, dir: &Path) -> Result<()> {
 /// appearing in shell history or command lines.
 fn password() -> Result<String> {
     stored_password().unwrap_or_else(|| Ok(rpassword::prompt_password("Backup password: ")?))
+}
+
+fn open_backup(dir: &Path, pw: &str) -> Result<Backup> {
+    Backup::open(dir, &Authentication::Password(pw.to_string())).context("open backup")
 }
 
 /// IBT_PASSWORD, then IBT_PASSWORD_FILE. None if neither is set.

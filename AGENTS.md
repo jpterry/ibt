@@ -17,9 +17,9 @@
 - `src/main.rs`: CLI (clap), per-process `TMPDIR`, `extract`, `verify`, `check_repack`.
 - `src/repack.rs`: delete entries and edit plists, re-encrypt Manifest.db, reopen and verify.
 - `src/detect/`: rules that add fixes to a repack `Plan`. One module per rule.
-- `src/source.rs`: one reader for a backup or an `extract` folder (`Source`, `Entry`). Read-only commands and `export` use it.
+- `src/source.rs`: one reader for a backup or an `extract` folder (`Source`, `Entry`). Read-only commands and `export` use it. `Source::sqlite` gives an open private copy of a database, with its WAL.
 - `src/keybag.rs`: class keys from the backup keybag in `Manifest.plist`, for `passwords`.
-- `src/export/`: `export` command. `mod.rs` has `Data`, `Options` (`--deleted`, `--app-logins` and the class keys for `passwords`), the `Exporter` trait, `run` and the shared helpers. There is one module per data type. Every exporter also writes JSON beside its files, from typed `Serialize` records, with `write_json` and `rfc3339` in `mod.rs`. Paths are relative to the JSON file. A missing date or a file that was not copied is `null`. `index.rs` writes `OUT/index.html` and `index.json` after each run, from the JSON of every type folder in OUT. It replaces only its own `index.html` (marker first line).
+- `src/export/`: `export` command. `mod.rs` has `Data`, `Options` (`--deleted`, `--app-logins` and the class keys for `passwords`), the `Exporter` trait, `Cx` (what `export` gets: source, OUT folder, names, options), `run` and the shared helpers (`csv_row`, `csv_time`, `yes_no`, `has_tables` and others). Every exporter is a unit struct. There is one module per data type. Every exporter also writes JSON beside its files, from typed `Serialize` records, with `write_json` and `rfc3339` in `mod.rs`. Paths are relative to the JSON file. A missing date or a file that was not copied is `null`. `index.rs` writes `OUT/index.html` and `index.json` after each run, from the JSON of every type folder in OUT. It replaces only its own `index.html` (marker first line).
 - `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
 - `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
 - `src/scan.rs`: content search.
