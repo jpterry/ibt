@@ -61,13 +61,15 @@ Export app data into open formats. Some uses:
 - Move contacts (vCard) and calendars (iCalendar) to another phone or app.
 - Open your call history in a spreadsheet.
 - Keep your voicemail audio.
+- Copy your photos and videos out with their real dates. `--all` leaves photos out: name `photos`.
 - Read the data in an old backup of a phone that you no longer have.
 
 Exports can be very large, so check the size first. `export` with no DATA and no `--all` is an error. [Details](docs/reference.md#export-app-data):
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes nothing
-ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has, except photos
+ibt -b "$B" export /Volumes/vault/apps photos    # photos and videos, often tens of GB
 ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
 ibt -b /Volumes/vault/out export /Volumes/vault/out/exports --all   # from an extract folder, beside it
 ```

@@ -447,6 +447,40 @@ fn voice_memos_db() -> Vec<u8> {
     )
 }
 
+const PHOTOS_DB: &str = "CameraRollDomain/Media/PhotoData/Photos.sqlite";
+const DCIM: &str = "CameraRollDomain/Media/DCIM/100APPLE";
+
+/// Photos fixture. 1: a photo with an unsafe original name, a +1 h offset, a place and two albums
+/// (a third album is trashed). 2: a video with no offset. 3: trashed. 4: hidden, file not in the
+/// backup, no extra attributes. 5: ZDIRECTORY climbs out of DCIM (no file). 6: same name and time
+/// as 1. The album join is Z_27ASSETS; Z_26ASSETS is a decoy that links assets to something else.
+fn photos_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZKIND INTEGER, ZDIRECTORY TEXT, ZFILENAME TEXT,
+            ZDATECREATED TIMESTAMP, ZLATITUDE FLOAT, ZLONGITUDE FLOAT, ZTRASHEDSTATE INTEGER, ZHIDDEN INTEGER);
+         CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZASSET INTEGER,
+            ZORIGINALFILENAME VARCHAR, ZTIMEZONEOFFSET INTEGER);
+         CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZTITLE VARCHAR, ZKIND INTEGER, ZTRASHEDSTATE INTEGER);
+         CREATE TABLE Z_26ASSETS (Z_26MEMORIES INTEGER, Z_3ASSETS INTEGER);
+         CREATE TABLE Z_27ASSETS (Z_27ALBUMS INTEGER, Z_3ASSETS INTEGER);
+         INSERT INTO ZASSET VALUES
+            (1, 0, 'DCIM/100APPLE', 'IMG_0001.HEIC', 730994400, 51.5, -0.12, 0, 0),
+            (2, 1, 'DCIM/100APPLE', 'IMG_0002.MOV', 725758200, -180, -180, 0, 0),
+            (3, 0, 'DCIM/100APPLE', 'IMG_0003.HEIC', 730994500, -180, -180, 1, 0),
+            (4, 0, 'PhotoData/CPLAssets/group1', 'IMG_0004.JPG', 736214400, -180, -180, 0, 1),
+            (5, 0, 'DCIM/..', 'x.JPG', 733622400, -180, -180, 0, 0),
+            (6, 0, 'DCIM/100APPLE', 'IMG_0006.HEIC', 730994400, -180, -180, 0, 0);
+         INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES
+            (11, 1, 'Beach/day.HEIC', 3600),
+            (12, 2, 'IMG_0002.MOV', NULL),
+            (13, 3, 'IMG_0003.HEIC', 0),
+            (16, 6, 'Beach/day.HEIC', 3600);
+         INSERT INTO ZGENERICALBUM VALUES (1, 'Zoo', 2, 0), (2, 'Trip', 2, 0), (3, 'Old', 2, 1), (4, NULL, 3999, 0);
+         INSERT INTO Z_26ASSETS VALUES (1, 2), (2, 4);
+         INSERT INTO Z_27ASSETS VALUES (1, 1), (2, 1), (3, 1), (4, 1), (2, 6);",
+    )
+}
+
 const SAFARI_DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
 
 /// Safari fixture: Favorites (two bookmarks, one in a subfolder), a menu with a title that needs
@@ -726,6 +760,15 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
         (p("HomeDomain/Library/Safari"), Item::Dir),
         (p(SAFARI_DB), Item::File(safari_db(), 3)),
+        (p("CameraRollDomain/Media/DCIM"), Item::Dir),
+        (p(DCIM), Item::Dir),
+        (p("CameraRollDomain/Media/PhotoData"), Item::Dir),
+        (p(PHOTOS_DB), Item::File(photos_db(), 3)),
+        (format!("{DCIM}/IMG_0001.HEIC"), Item::File(b"heic one".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0002.MOV"), Item::File(b"mov two".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0003.HEIC"), Item::File(b"heic trashed".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0006.HEIC"), Item::File(b"heic six".to_vec(), 3)),
+        (p("CameraRollDomain/Media/DCIM/../x.JPG"), Item::File(b"outside".to_vec(), 3)),
     ]
 }
 
@@ -1034,7 +1077,15 @@ fn empty_selection_fails_fast() {
     assert_fails(&b, &["scan", "x", "--domain", "NoSuchDomain"], "--domain NoSuchDomain matches no files");
     assert_fails(&b, &["scan", "x", "--max-size", "1"], "none under --max-size 1");
     // A domain that holds only folders has no files to scan: not the size filter's fault.
-    assert_fails(&b, &["scan", "x", "--domain", "CameraRollDomain"], "--domain CameraRollDomain matches no files");
+    let folders_only = t.0.join("folders-only");
+    let mut c = contents();
+    c.retain(|(n, i)| !n.starts_with("CameraRollDomain/") || matches!(i, Item::Dir));
+    make_backup_with(&folders_only, c);
+    assert_fails(
+        &folders_only,
+        &["scan", "x", "--domain", "CameraRollDomain"],
+        "--domain CameraRollDomain matches no files",
+    );
     // An OUT that already exists is not ours to remove.
     let pre = t.0.join("pre");
     fs::create_dir(&pre).unwrap();
@@ -1120,7 +1171,7 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, and `exports/`.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 10] = [
+    const DATA: [&str; 11] = [
         "contacts",
         "messages",
         "calendar",
@@ -1130,6 +1181,7 @@ fn split(out: &Path) -> (Files, Files) {
         "whatsapp",
         "voice-memos",
         "safari",
+        "photos",
         "exports",
     ];
     tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
@@ -1463,6 +1515,7 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("WhatsApp")
             && !n.contains("VoiceMemos")
             && !n.contains("/Safari")
+            && !n.contains("CameraRollDomain/Media/")
     });
     c
 }
@@ -1883,6 +1936,74 @@ fn export_safari() {
 }
 
 #[test]
+fn export_photos() {
+    let t = Tmp::new("export-photos");
+    let out = export_both(&t, &["photos"]);
+    let dir = out.join("photos");
+    assert_eq!(subdirs(&dir), ["2023", "2024"]);
+    assert_eq!(list(&dir), ["photos.csv", "photos.json"]);
+    let (one, six, video) = (
+        "2024/2024-03-01_150000-Beach_day.HEIC",
+        "2024/2024-03-01_150000-Beach_day-6.HEIC",
+        "2023/2023-12-31_233000-IMG_0002.MOV",
+    );
+    assert_eq!(list(&dir.join("2024")), ["2024-03-01_150000-Beach_day-6.HEIC", "2024-03-01_150000-Beach_day.HEIC"]);
+    assert_eq!(list(&dir.join("2023")), ["2023-12-31_233000-IMG_0002.MOV"]);
+    assert_eq!(fs::read(dir.join(one)).unwrap(), b"heic one");
+    assert_eq!(fs::read(dir.join(six)).unwrap(), b"heic six");
+    assert_eq!(fs::read(dir.join(video)).unwrap(), b"mov two");
+    // From the backup a stream copy, from the extract a clone: both get the photo's date and mode 0600.
+    for o in [&out, &t.0.join("out-ex")] {
+        let meta = fs::metadata(o.join("photos").join(one)).unwrap();
+        assert_eq!(meta.modified().unwrap(), UNIX_EPOCH + Duration::from_secs(1_709_301_600));
+        assert_eq!(meta.st_mode() & 0o777, 0o600);
+    }
+    let csv = fs::read_to_string(dir.join("photos.csv")).unwrap();
+    assert_eq!(
+        csv.lines().collect::<Vec<_>>(),
+        [
+            "date,file,original_name,kind,latitude,longitude,albums,hidden",
+            &format!("2023-12-31 23:30:00,{video},IMG_0002.MOV,video,,,,no"),
+            &format!("2024-03-01 15:00:00,{one},Beach/day.HEIC,photo,51.5,-0.12,Trip; Zoo,no"),
+            &format!("2024-03-01 15:00:00,{six},Beach/day.HEIC,photo,,,Trip,no"),
+            "2024-04-01 00:00:00,,,photo,,,,no",
+            "2024-05-01 00:00:00,,,photo,,,,yes",
+        ]
+    );
+    let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("photos.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let l = json["photos"].as_array().unwrap();
+    assert_eq!(l.len(), 5);
+    assert_eq!(
+        l[1],
+        serde_json::json!({"date": "2024-03-01T15:00:00+01:00", "file": one, "original_name": "Beach/day.HEIC",
+            "kind": "photo", "latitude": 51.5, "longitude": -0.12, "albums": ["Trip", "Zoo"], "hidden": false})
+    );
+    assert_eq!(
+        l[0],
+        serde_json::json!({"date": "2023-12-31T23:30:00+00:00", "file": video, "original_name": "IMG_0002.MOV",
+            "kind": "video", "latitude": null, "longitude": null, "albums": [], "hidden": false})
+    );
+    assert!(l[3]["file"].is_null() && l[3]["original_name"].is_null());
+    assert_eq!(l[4]["hidden"], true);
+    assert!(l[4]["file"].is_null());
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "photos"]);
+    assert!(text.contains("photos: 4 photos, 1 videos (2 missing, 0 failed), 1 trashed skipped\n"), "{text}");
+}
+
+#[test]
+fn export_all_leaves_photos_out() {
+    let t = Tmp::new("export-all-photos");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    assert!(!out.join("photos").exists(), "--all must not export photos");
+    let line = text.lines().find(|l| l.starts_with("  photos     ")).expect("a photos line in the estimate");
+    assert!(line.starts_with("  photos     not in --all (") && line.ends_with("B)"), "{line}");
+    assert!(!text.lines().any(|l| l.starts_with("photos: ")), "{text}");
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -1990,7 +2111,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos, safari"
+            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos, safari, photos"
         ),
         "{err}"
     );
@@ -2118,7 +2239,8 @@ fn export_all_writes_every_type() {
         "step",
         "Hiking",
         "Pushy",
-        "photo",
+        "photo.jpg",
+        "Beach",
     ] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }

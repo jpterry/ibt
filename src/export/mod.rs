@@ -17,6 +17,7 @@ pub mod contacts;
 pub mod messages;
 pub mod notes;
 mod notes_table;
+pub mod photos;
 pub mod safari;
 pub mod voice_memos;
 pub mod voicemail;
@@ -36,6 +37,7 @@ pub enum Data {
     #[value(name = "voice-memos")]
     VoiceMemos,
     Safari,
+    Photos,
 }
 
 /// One data type's exporter. The trait is the whole interface `run` and the size estimate use.
@@ -61,7 +63,13 @@ impl Data {
             Data::Whatsapp => &whatsapp::Whatsapp,
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
+            Data::Photos => &photos::Photos,
         }
+    }
+
+    /// Photos can be hundreds of GB, so `--all` leaves them out: the user names them.
+    pub fn in_all(&self) -> bool {
+        *self != Data::Photos
     }
 }
 
@@ -78,7 +86,8 @@ fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
 
 /// Print the size estimate, then write each selected data type to OUT/<data>.
 /// One that fails does not stop the others. With `estimate_only`, stop after the estimate.
-pub fn run(src: &Source, data: &[Data], out: &Path, estimate_only: bool) -> Result<()> {
+/// With `all`, the estimate also shows the size of each type that `--all` leaves out.
+pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool) -> Result<()> {
     let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
@@ -89,6 +98,10 @@ pub fn run(src: &Source, data: &[Data], out: &Path, estimate_only: bool) -> Resu
         println!("  {:<10} {}", d.exporter().name(), size.map_or("not in this backup".into(), human));
     }
     println!("  {:<10} {}", "total", human(sizes.iter().flatten().sum()));
+    for d in Data::value_variants().iter().filter(|d| all && !d.in_all()) {
+        let size = estimate(src, d.exporter()).map_or("not in this backup".into(), human);
+        println!("  {:<10} not in --all ({size})", d.exporter().name());
+    }
     if estimate_only {
         return Ok(());
     }

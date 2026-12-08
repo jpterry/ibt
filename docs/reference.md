@@ -183,13 +183,14 @@ An export from an `extract` folder on the same APFS volume clones the files it c
 | Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
 | Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
 | Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
+| Keep your photos and videos | `photos` | The files in `photos/<year>/` in any viewer. `photos.csv` lists dates, places and albums. Not in `--all`. |
 | Read the data from a script | any type | the `.json` files |
 
 The input can be a recent backup or an old one from a phone that you no longer have.
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
-ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except photos
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
@@ -199,6 +200,7 @@ ibt -b "$B" export /Volumes/vault/apps notes
 ibt -b "$B" export /Volumes/vault/apps whatsapp
 ibt -b "$B" export /Volumes/vault/apps voice-memos
 ibt -b "$B" export /Volumes/vault/apps safari
+ibt -b "$B" export /Volumes/vault/apps photos       # not in --all
 ```
 
 `-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
@@ -222,8 +224,9 @@ ibt -b "$O" export "$O/exports" --all
 | `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
 | `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
 | `safari` | `HomeDomain/Library/Safari/Bookmarks.db` | `safari/bookmarks.html` and `bookmarks.json` |
+| `photos` | `CameraRollDomain/Media/PhotoData/Photos.sqlite`, originals in `CameraRollDomain/Media` | `photos/<year>/` files, `photos.csv` and `photos.json` |
 
-Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
+Name the data to export, or pass `--all` for every type except `photos`. Photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
 `export` first prints a size estimate for the selected types, from the backup's file list. It decrypts nothing but Manifest.db. `--estimate` prints it and stops: nothing is made in OUT, and a backup without the data does not fail.
 
@@ -233,7 +236,10 @@ estimate (from the backup list, can be a little high):
   messages   76.0 GB
   calls      not in this backup
   total      76.2 GB
+  photos     not in --all (48.3 GB)
 ```
+
+With `--all`, the last line shows the size of the photos that `--all` leaves out. It is not in the total.
 
 The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder. Sizes below 1 GB are rounded down.
 
@@ -494,6 +500,30 @@ safari/bookmarks.json    the same data as JSON
 JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
 
 The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.
+
+### photos
+
+Not in `--all`. Name it: `export OUT photos`. It is often tens of GB. From an `extract` folder on the same APFS volume, the files are clones and use almost no extra space. Check the size with `--estimate` first.
+
+```
+photos/<year>/<date>-<name>     the original file, copied as it is (HEIC, JPG, MOV and so on)
+photos/photos.csv               date,file,original_name,kind,latitude,longitude,albums,hidden
+photos/photos.json              the same list as JSON
+```
+
+- `<date>` is `YYYY-MM-DD_HHMMSS`. `<name>` is the file name from the camera or import (`original_name`), else the name in the backup. If two files get the same name, the second gets `-<id>` before the extension.
+- `date`: the time where the photo was taken, when iOS kept its time zone. Else the local time of the Mac (set `TZ` to change it). Each copied file gets this date as its modified time.
+- `file`: relative to `photos/`. Empty when the file is not in the backup. iOS can keep an original only in iCloud.
+- `kind`: `photo` or `video`.
+- `latitude`, `longitude`: empty when the photo has no place.
+- `albums`: the names of your albums that hold it, separated by `; `.
+- `hidden`: `yes` for a photo in the Hidden album. Hidden photos are exported.
+
+JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden}]}`. `date` is RFC 3339 with the photo's own offset. A missing value is `null`. `albums` is a list. `hidden` is `true` or `false`. Rows are in date order.
+
+Photos in Recently Deleted are skipped. Edited versions, the video half of a Live Photo, shared albums, faces and memories are not exported. The estimate counts `CameraRollDomain/Media/DCIM` and `Photos.sqlite` only. Originals in other folders under `Media`, such as `PhotoData`, are copied too, so the real size can be larger.
+
+The summary line is `<n> photos, <v> videos (<x> missing, <y> failed), <t> trashed skipped`.
 
 ## Back up and restore over USB
 
