@@ -245,6 +245,28 @@ The estimate adds up every file the exporter can read. An export can skip files,
 
 Each data type gets its own folder, `OUT/<data>`. After the estimate, `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
+### Index
+
+After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `index.html` to start. It lists every type folder in OUT, from this run and from earlier runs. Each row links the main file of the type and shows its counts. `--estimate` writes no index.
+
+| Data | Link | Counts |
+|---|---|---|
+| `contacts` | `contacts/contacts.vcf` | `contacts` |
+| `messages`, `whatsapp` | `<data>/index.html` | `conversations`, `messages` |
+| `calendar` | `calendar/`, and each `.ics` file | `calendars`, `events` |
+| `calls` | `calls/calls.csv` | `calls` |
+| `voicemail` | `voicemail/voicemail.csv` | `voicemails` |
+| `notes` | `notes/index.html` | `notes` |
+| `voice-memos` | `voice-memos/voice-memos.csv` | `voice_memos` |
+| `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list` |
+| `photos` | `photos/photos.csv` | `photos`, `videos` |
+
+The counts come from the JSON of each type. A JSON file that is missing or cannot be read gives counts of 0.
+
+`index.json`: `{version, exports: [{type, path, counts}]}`. `path` is relative to OUT. `counts` maps each name in the table to a number.
+
+The first line of `index.html` is `<!-- ibt export index -->`. `export` replaces an `index.html` only if it starts with that line. If OUT has another `index.html` or `index.json`, `export` does not change it, writes no index, and prints `index: not written: OUT has an index file that export did not write` to stderr. The run does not fail. If OUT is an extract folder, the index links only to the type folders, never into `files/`.
+
 ### JSON
 
 Every export also writes JSON beside its other files. There is no flag. A backup and its extract folder give the same bytes.

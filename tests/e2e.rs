@@ -1179,10 +1179,10 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 }
 
 /// The files of an extract and of exports in one OUT. Exports are the folders named by a data
-/// type, and `exports/`.
+/// type, `exports/`, and the export index.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 11] = [
+    const DATA: [&str; 13] = [
         "contacts",
         "messages",
         "calendar",
@@ -1194,6 +1194,8 @@ fn split(out: &Path) -> (Files, Files) {
         "safari",
         "photos",
         "exports",
+        "index.html",
+        "index.json",
     ];
     tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
 }
@@ -2218,6 +2220,92 @@ fn export_never_overwrites() {
     assert!(!again.status.success());
     assert!(err.contains("contacts: FAIL") && err.contains(out.join("contacts").to_str().unwrap()), "{err}");
     assert_eq!(fs::read(out.join("contacts/contacts.vcf")).unwrap(), first);
+}
+
+fn index_json(out: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(out.join("index.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn export_index() {
+    const MARK: &str = "<!-- ibt export index -->\n";
+    let t = Tmp::new("export-index");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    ok(&b, &["export", o, "calls"]);
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.starts_with(MARK), "{html}");
+    assert!(html.contains(r#"href="calls/calls.csv""#), "{html}");
+    // A second run where one type fails still rewrites the index, from every type folder in OUT.
+    let r = ibt(&b, &["export", o, "calls", "contacts"]);
+    assert!(!r.status.success());
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.starts_with(MARK));
+    for link in ["calls/calls.csv", "contacts/contacts.vcf"] {
+        assert!(html.contains(&format!(r#"href="{link}""#)), "{link}: {html}");
+    }
+    assert!(html.contains("6 calls") && html.contains("2 contacts"), "{html}");
+    assert_eq!(
+        index_json(&out),
+        serde_json::json!({"version": 1, "exports": [
+            {"type": "contacts", "path": "contacts/contacts.vcf", "counts": {"contacts": 2}},
+            {"type": "calls", "path": "calls/calls.csv", "counts": {"calls": 6}},
+        ]})
+    );
+    assert_eq!(fs::metadata(out.join("index.html")).unwrap().st_mode() & 0o777, 0o600);
+
+    // An index.html that export did not write stays as it is.
+    let mine = t.0.join("mine");
+    fs::create_dir_all(&mine).unwrap();
+    fs::write(mine.join("index.html"), "my page\n").unwrap();
+    let text = ok(&b, &["export", mine.to_str().unwrap(), "calls"]);
+    assert!(text.contains("index: not written: OUT has an index file that export did not write"), "{text}");
+    assert_eq!(fs::read_to_string(mine.join("index.html")).unwrap(), "my page\n");
+    assert!(!mine.join("index.json").exists());
+
+    // Every type, with the counts of its summary line. A later run replaces the index.
+    let all = t.0.join("all");
+    ok(&b, &["export", all.to_str().unwrap(), "--all"]);
+    ok(&b, &["export", all.to_str().unwrap(), "photos"]);
+    let counts: Vec<_> = index_json(&all)["exports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (e["type"].as_str().unwrap().to_string(), e["path"].as_str().unwrap().to_string(), e["counts"].clone())
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("contacts", "contacts/contacts.vcf", serde_json::json!({"contacts": 2})),
+            ("messages", "messages/index.html", serde_json::json!({"conversations": 3, "messages": 9})),
+            ("calendar", "calendar/", serde_json::json!({"calendars": 2, "events": 5})),
+            ("calls", "calls/calls.csv", serde_json::json!({"calls": 6})),
+            ("voicemail", "voicemail/voicemail.csv", serde_json::json!({"voicemails": 2})),
+            ("notes", "notes/index.html", serde_json::json!({"notes": 2})),
+            ("whatsapp", "whatsapp/index.html", serde_json::json!({"conversations": 3, "messages": 15})),
+            ("voice-memos", "voice-memos/voice-memos.csv", serde_json::json!({"voice_memos": 3})),
+            ("safari", "safari/bookmarks.html", serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2})),
+            ("photos", "photos/photos.csv", serde_json::json!({"photos": 7, "videos": 1})),
+        ]
+        .map(|(a, b, c)| (a.to_string(), b.to_string(), c))
+    );
+    let html = fs::read_to_string(all.join("index.html")).unwrap();
+    for ics in ["calendar/Orphaned.ics", "calendar/Work-1.ics"] {
+        assert!(html.contains(&format!(r#"href="{ics}""#)), "{ics}: {html}");
+    }
+
+    // In an extract folder, the index links only the type folders, never files/.
+    let x = t.0.join("x");
+    ok(&b, &["extract", x.to_str().unwrap()]);
+    ok_nopw(&x, &["export", x.to_str().unwrap(), "calls"]);
+    let html = fs::read_to_string(x.join("index.html")).unwrap();
+    assert!(!html.contains("files/") && html.contains(r#"href="calls/calls.csv""#), "{html}");
+    assert!(
+        index_json(&x)["exports"].as_array().unwrap().iter().all(|e| e["path"].as_str().unwrap().starts_with("calls/"))
+    );
 }
 
 #[test]

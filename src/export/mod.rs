@@ -14,6 +14,7 @@ pub mod calendar;
 pub mod calls;
 mod chat;
 pub mod contacts;
+mod index;
 pub mod messages;
 pub mod notes;
 mod notes_table;
@@ -139,6 +140,10 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
                 failed += 1;
             }
         }
+    }
+    // ponytail: an index that cannot be written is reported, not counted: every type it lists is already written.
+    if let Err(e) = index::write_index(out) {
+        eprintln!("index: FAIL {e:#}");
     }
     println!("done -> {}", out.display());
     if failed > 0 {
