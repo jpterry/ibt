@@ -50,9 +50,10 @@ Names:
 Message content by `ZMESSAGETYPE`:
 
 - Text is `ZTEXT`.
-- A message with a media item gets one attachment. Its file name is `<ZWAMEDIAITEM.Z_PK>-<file name of ZMEDIALOCALPATH>`. `kind` comes from the extension: `jpg jpeg png gif heic webp` image, `mp4 mov m4v 3gp` video, `opus ogg m4a aac mp3 caf amr wav` audio, else other. `name` is `ZTITLE` when set, else the file name. No local path: `missing: true`, `path: null`, `name` from `ZTITLE` or `"attachment"`.
-- Type 5 (location): text `Location: <lat>, <lon>` (6 decimals), plus a link line is not added.
-- Type 4 (contact card): text `Contact: <ZVCARDNAME>`.
+- Many text messages (type 0, link previews) and system rows also have a `ZMEDIAITEM` row with no file. So: a message gets an attachment when its media item has a `ZMEDIALOCALPATH`. A message of a media type (1 image, 2 video, 3 audio, 8 document, 11 GIF, 15 sticker) whose media item has no `ZMEDIALOCALPATH` gets a missing attachment. Other messages get no attachment.
+- An attachment's file name is `<ZWAMEDIAITEM.Z_PK>-<file name of ZMEDIALOCALPATH>`. `kind` comes from the extension: `jpg jpeg png gif heic webp` image, `mp4 mov m4v 3gp` video, `opus ogg m4a aac mp3 caf amr wav` audio, else other. `name` is `ZTITLE` when set, else the file name. No local path: `missing: true`, `path: null`, `name` from `ZTITLE` or `"attachment"`.
+- Type 5 (location): text `Location: <lat>, <lon>` (6 decimals). Photos also carry coordinates. Only type 5 shows them.
+- Type 4 (contact card): text `Contact: <ZVCARDNAME>`. Other types also fill `ZVCARDNAME` with an internal value. Only type 4 shows it.
 - Type 14 (deleted): `unsent: true`.
 - Type 6 and 10 (group and system events): `system: true`, sender `""`, text `ZTEXT` if set, else `group event` (6) or `system message` (10).
 - Any other message with no text and no media item is skipped. The summary counts it as skipped.
