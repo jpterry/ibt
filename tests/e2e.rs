@@ -431,6 +431,22 @@ fn voicemail_db_with(rows: &str) -> Vec<u8> {
     ))
 }
 
+const VM_DIR: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings";
+const VM_DB: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db";
+
+/// Voice memo fixture: an m4a, a qta whose title holds a `/`, and one whose ZPATH climbs out of
+/// Recordings/ (no file). Rows are out of date order on purpose.
+fn voice_memos_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE ZCLOUDRECORDING (Z_PK INTEGER PRIMARY KEY, ZDATE REAL, ZDURATION REAL,
+            ZCUSTOMLABEL TEXT, ZPATH TEXT, ZEVICTIONDATE REAL);
+         INSERT INTO ZCLOUDRECORDING VALUES
+            (3, 730994520, 3, 'Gone', '../a.m4a', NULL),
+            (2, 730994460.5, 5, 'Idea/2', 'b.qta', NULL),
+            (1, 730994400, 12.7, 'Standup, daily', 'a.m4a', NULL);",
+    )
+}
+
 const NOTES_DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
 const NOTE_MTIME: u64 = 1_709_301_600;
 
@@ -675,6 +691,10 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{NOTES_MEDIA_DIR}/M-DOC/list.docx"), Item::File(b"doc".to_vec(), 3)),
         (p(WA_DB), Item::File(whatsapp_db(), 3)),
         (p(WA_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
+        (p(VM_DB), Item::File(voice_memos_db(), 3)),
+        (format!("{VM_DIR}/a.m4a"), Item::File(b"m4a audio".to_vec(), 3)),
+        (format!("{VM_DIR}/b.qta"), Item::File(b"qta audio".to_vec(), 3)),
+        (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
     ]
 }
 
@@ -1069,7 +1089,8 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, and `exports/`.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 8] = ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "exports"];
+    const DATA: [&str; 9] =
+        ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos", "exports"];
     tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
 }
 
@@ -1099,7 +1120,7 @@ fn extract_then_export_share_out() {
     let (extract, exports) = split(&x);
     assert_eq!(
         subdirs(&x.join("exports")),
-        ["calendar", "calls", "contacts", "messages", "notes", "voicemail", "whatsapp"]
+        ["calendar", "calls", "contacts", "messages", "notes", "voice-memos", "voicemail", "whatsapp"]
     );
     assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
     assert_eq!(extract, before, "export must not touch the extract");
@@ -1399,6 +1420,7 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("/Voicemail")
             && !n.contains("group.com.apple.notes")
             && !n.contains("WhatsApp")
+            && !n.contains("VoiceMemos")
     });
     c
 }
@@ -1743,6 +1765,36 @@ fn export_voicemail_json() {
 }
 
 #[test]
+fn export_voice_memos() {
+    let t = Tmp::new("export-voice-memos");
+    let out = export_both(&t, &["voice-memos"]);
+    let dir = out.join("voice-memos");
+    let (a, b) = ("2024-03-01_1400-Standup, daily-1.m4a", "2024-03-01_1401-Idea_2-2.qta");
+    assert_eq!(list(&dir), [a, b, "voice-memos.csv", "voice-memos.json"]);
+    assert_eq!(fs::read(dir.join(a)).unwrap(), b"m4a audio");
+    assert_eq!(fs::read(dir.join(b)).unwrap(), b"qta audio");
+    let csv = fs::read_to_string(dir.join("voice-memos.csv")).unwrap();
+    let rows: Vec<&str> = csv.lines().collect();
+    assert_eq!(rows[0], "date,title,duration_s,file");
+    assert_eq!(rows[1], format!("2024-03-01 14:00:00,\"Standup, daily\",12,\"{a}\""));
+    assert_eq!(rows[2], format!("2024-03-01 14:01:00,Idea/2,5,{b}"));
+    assert_eq!(rows[3], "2024-03-01 14:02:00,Gone,3,");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("voice-memos.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let l = json["voice_memos"].as_array().unwrap();
+    assert_eq!(l.len(), 3);
+    assert_eq!(l[0]["date"], "2024-03-01T14:00:00+00:00");
+    assert_eq!(l[0]["title"], "Standup, daily");
+    assert_eq!(l[0]["duration_s"], 12);
+    assert_eq!(l[0]["file"], a);
+    assert_eq!(l[1]["file"], b);
+    assert!(l[2]["file"].is_null());
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "voice-memos"]);
+    assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)\n"), "{text}");
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -1850,7 +1902,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp"
+            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos"
         ),
         "{err}"
     );
@@ -1858,7 +1910,10 @@ fn export_needs_data_or_all() {
     assert_fails(&b, &["export", o, "--all", "calls"], "cannot be used with");
     assert!(!out.exists(), "OUT must not be created");
     ok(&b, &["export", o, "--all"]);
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail", "whatsapp"]);
+    assert_eq!(
+        subdirs(&out),
+        ["calendar", "calls", "contacts", "messages", "notes", "voice-memos", "voicemail", "whatsapp"]
+    );
 }
 
 #[test]
@@ -1930,19 +1985,23 @@ fn export_all_writes_every_type() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp"] {
+    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
     let done = text.lines().position(|l| l.starts_with("done -> ")).expect("a done line");
     assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail", "whatsapp"]);
+    assert_eq!(
+        subdirs(&out),
+        ["calendar", "calls", "contacts", "messages", "notes", "voice-memos", "voicemail", "whatsapp"]
+    );
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(

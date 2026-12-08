@@ -181,6 +181,7 @@ An export from an `extract` folder on the same APFS volume clones the files it c
 | Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
 | Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
+| Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
 | Read the data from a script | any type | the `.json` files |
 
 The input can be a recent backup or an old one from a phone that you no longer have.
@@ -195,6 +196,7 @@ ibt -b "$B" export /Volumes/vault/apps calls
 ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
 ibt -b "$B" export /Volumes/vault/apps whatsapp
+ibt -b "$B" export /Volumes/vault/apps voice-memos
 ```
 
 `-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
@@ -216,6 +218,7 @@ ibt -b "$O" export "$O/exports" --all
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv`, `voicemail.json` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
 | `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
+| `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
 
 Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
@@ -451,6 +454,25 @@ Known limits:
 - Calls, reactions, edit history, polls and status updates are not exported.
 - Files are copied as they are. Opus voice notes do not play in some browsers.
 - The page layout is built in. There is no flag to use your own templates.
+
+### voice-memos
+
+Output: the audio files and `voice-memos/voice-memos.csv`, one row per recording.
+
+```
+voice-memos/<date>-<title>-<id>.m4a     the audio, copied as it is (`.qta` for some recordings)
+voice-memos/voice-memos.csv             date,title,duration_s,file
+voice-memos/voice-memos.json            the same list as JSON
+```
+
+- `date`: local time of the Mac, `YYYY-MM-DD HH:MM:SS`. Set `TZ` to change it. In the file name it is `YYYY-MM-DD_HHMM`.
+- `title`: the name of the recording in Voice Memos.
+- `duration_s`: whole seconds, rounded down.
+- `file`: empty when the audio is not in the backup. iOS can keep a recording only in iCloud.
+
+JSON: `{"version": 1, "voice_memos": [{date, title, duration_s, file}]}`. `date` is RFC 3339 in the local time zone. `file` is `null` when no audio was copied. Rows are in date order.
+
+The source is `CloudRecordings.db` in `AppDomainGroup-group.com.apple.VoiceMemos.shared`. Folder names are encrypted in the database, so folders are not exported. The summary line is `<n> voice memos (<x> missing, <y> failed)`.
 
 ## Back up and restore over USB
 
