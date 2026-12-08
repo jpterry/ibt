@@ -12,7 +12,7 @@ use chrono::{DateTime, FixedOffset, Local, SecondsFormat, Utc};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, num, safe_name, write, write_json};
+use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, safe_name, write, write_json};
 use crate::source::Source;
 
 const MEDIA: &str = "CameraRollDomain/Media";
@@ -21,7 +21,7 @@ const MEDIA: &str = "CameraRollDomain/Media";
 struct Photo {
     date: Option<String>,
     file: Option<String>,
-    original_name: Option<String>,
+    original_name: String,
     kind: &'static str,
     latitude: Option<f64>,
     longitude: Option<f64>,
@@ -58,8 +58,7 @@ fn album_join(db: &Connection) -> Result<Option<(String, String, String)>> {
 /// not one plain component, means no file.
 fn source_name(dir: Option<&str>, file: Option<&str>) -> Option<String> {
     let (dir, file) = (dir?, file?);
-    let plain = |s: &str| !matches!(s, "" | "." | "..");
-    (dir.split('/').all(plain) && plain(file) && !file.contains('/')).then(|| format!("{MEDIA}/{dir}/{file}"))
+    (dir.split('/').all(plain) && plain(file)).then(|| format!("{MEDIA}/{dir}/{file}"))
 }
 
 impl Exporter for Photos {
@@ -165,6 +164,7 @@ impl Exporter for Photos {
             let file = format!("{year}/{stamp}-{name}");
             let dest = out.join(&file);
             let copied = copies.copy(src, r.from.as_deref(), &dest, format_args!("photos: asset {}", r.id));
+            copies.check()?;
             if let (true, Some(d)) = (copied, r.date) {
                 // The bytes are what matter: a file that keeps its copy time is not a failure.
                 let set = fs::File::options().write(true).open(&dest).and_then(|f| f.set_modified(SystemTime::from(d)));
@@ -175,7 +175,7 @@ impl Exporter for Photos {
             let p = Photo {
                 date: when.map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, false)),
                 file: copied.then_some(file),
-                original_name: r.original.clone(),
+                original_name: r.original.clone().unwrap_or_default(),
                 kind: if r.video { "video" } else { "photo" },
                 latitude: r.lat,
                 longitude: r.lon,
@@ -186,7 +186,7 @@ impl Exporter for Photos {
             csv.push_str(&csv_row(&[
                 &when.map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default(),
                 p.file.as_deref().unwrap_or(""),
-                p.original_name.as_deref().unwrap_or(""),
+                &p.original_name,
                 p.kind,
                 &n(p.latitude),
                 &n(p.longitude),

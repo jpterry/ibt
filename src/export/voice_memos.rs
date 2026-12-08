@@ -7,7 +7,7 @@ use chrono::{DateTime, Local, Utc};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, num, rfc3339, safe_name, write, write_json};
+use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, rfc3339, safe_name, write, write_json};
 use crate::source::Source;
 
 const DIR: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings";
@@ -26,6 +26,12 @@ struct MemosFile {
 }
 
 pub struct VoiceMemos;
+
+/// DOMAIN/PATH of a recording. ZPATH is untrusted: anything but one plain name means no file,
+/// never a path outside Recordings/.
+fn source_name(p: &str) -> Option<String> {
+    plain(p).then(|| format!("{DIR}/{p}"))
+}
 
 impl Exporter for VoiceMemos {
     fn name(&self) -> &'static str {
@@ -72,9 +78,9 @@ impl Exporter for VoiceMemos {
                 safe_name(title),
                 safe_name(ext)
             );
-            // ZPATH is untrusted: a separator or `..` means no file, never a path outside Recordings/.
-            let from = zpath.as_deref().filter(|p| !p.contains('/') && !p.contains("..")).map(|p| format!("{DIR}/{p}"));
+            let from = zpath.as_deref().and_then(source_name);
             let copied = copies.copy(src, from.as_deref(), &out.join(&file), format_args!("voice-memos: audio {id}"));
+            copies.check()?;
             voice_memos.push(Memo {
                 date: rfc3339(*date),
                 title: title.clone(),
@@ -93,5 +99,19 @@ impl Exporter for VoiceMemos {
         write(&out.join("voice-memos.csv"), &csv)?;
         write_json(&out.join("voice-memos.json"), &MemosFile { voice_memos })?;
         Ok(format!("{} voice memos ({} missing, {} failed)", list.len(), copies.missing, copies.failed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_name_rejects_only_unsafe_components() {
+        assert_eq!(source_name("a.m4a").as_deref(), Some(format!("{DIR}/a.m4a").as_str()));
+        assert_eq!(source_name("a..m4a").as_deref(), Some(format!("{DIR}/a..m4a").as_str()));
+        for bad in ["", ".", "..", "../a.m4a", "x/a.m4a", "/a.m4a"] {
+            assert_eq!(source_name(bad), None, "{bad:?}");
+        }
     }
 }

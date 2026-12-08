@@ -2018,7 +2018,8 @@ fn export_photos() {
         serde_json::json!({"date": "2023-12-31T23:30:00+00:00", "file": video, "original_name": "IMG_0002.MOV",
             "kind": "video", "latitude": null, "longitude": null, "albums": [], "hidden": false})
     );
-    assert!(l[6]["file"].is_null() && l[6]["original_name"].is_null());
+    assert!(l[6]["file"].is_null());
+    assert_eq!(l[6]["original_name"], "");
     assert_eq!(l[7]["hidden"], true);
     assert!(l[7]["file"].is_null());
     let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "photos"]);

@@ -185,6 +185,7 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             attached += 1;
             let from = local.and_then(media_name);
             let copied = copies.copy(src, from.as_deref(), &dest, format_args!("whatsapp: attachment {pk}"));
+            copies.check()?;
             let kind = file.as_deref().map_or(
                 match kind {
                     1 | 15 => "image",

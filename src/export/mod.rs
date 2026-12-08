@@ -183,17 +183,25 @@ pub fn safe_name(s: &str) -> String {
 pub struct Copies {
     pub missing: usize,
     pub failed: usize,
+    full: bool,
 }
 
 impl Copies {
     /// Copy DOMAIN/PATH `name` to `dest`. No name, or no bytes in the source, counts as missing.
     /// A read or decrypt error counts as failed and prints `what` with the error kind only:
-    /// the error text can hold a path. The run goes on either way.
+    /// the error text can hold a path. The run goes on either way, unless the disk is full:
+    /// then no more copies are tried, and `check` stops the export.
     pub fn copy(&mut self, src: &Source, name: Option<&str>, dest: &Path, what: impl Display) -> bool {
+        if self.full {
+            self.failed += 1;
+            return false;
+        }
         match name.map(|n| src.copy_to(n, dest)) {
             Some(Ok(true)) => true,
             Some(Err(e)) => {
-                let kind = e.root_cause().downcast_ref::<std::io::Error>().map(|e| format!("{:?}", e.kind()));
+                let io = e.root_cause().downcast_ref::<std::io::Error>();
+                self.full = io.is_some_and(disk_full);
+                let kind = io.map(|e| format!("{:?}", e.kind()));
                 eprintln!("{what}: {}", kind.as_deref().unwrap_or("cannot read or decrypt"));
                 self.failed += 1;
                 false
@@ -204,6 +212,24 @@ impl Copies {
             }
         }
     }
+
+    /// Err once a copy found the disk full. A half export is of no use, and `run` removes its folder.
+    pub fn check(&self) -> Result<()> {
+        if self.full {
+            bail!("the disk is full");
+        }
+        Ok(())
+    }
+}
+
+/// True when the error means no space is left on the disk or under the user's quota.
+fn disk_full(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+}
+
+/// One plain path component from an untrusted database: not empty, `.` or `..`, and no `/`.
+pub fn plain(s: &str) -> bool {
+    !matches!(s, "" | "." | "..") && !s.contains('/')
 }
 
 /// Plaintext: owner only, and never over an existing file.
@@ -380,5 +406,15 @@ mod tests {
         assert_eq!(cocoa(86400.5).unwrap().to_rfc3339(), "2001-01-02T00:00:00.500+00:00");
         assert_eq!(cocoa(1e15), None);
         assert_eq!(cocoa(f64::NAN), None);
+    }
+
+    #[test]
+    fn disk_full_errors() {
+        use std::io::{Error, ErrorKind};
+        assert!(disk_full(&Error::from_raw_os_error(libc::ENOSPC)));
+        assert!(disk_full(&Error::from_raw_os_error(libc::EDQUOT)));
+        assert!(disk_full(&Error::from(ErrorKind::StorageFull)));
+        assert!(!disk_full(&Error::from(ErrorKind::NotFound)));
+        assert!(!disk_full(&Error::from_raw_os_error(libc::EIO)));
     }
 }

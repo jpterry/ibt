@@ -134,6 +134,7 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             attached += 1;
             let from = a.filename.as_deref().and_then(source_name);
             let copied = copies.copy(src, from.as_deref(), &dest, format_args!("messages: attachment {}", a.rowid));
+            copies.check()?;
             let kind = match a.mime_type() {
                 MediaType::Image(_) => "image",
                 MediaType::Video(_) => "video",

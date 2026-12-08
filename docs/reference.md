@@ -172,6 +172,8 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 
 An export from an `extract` folder on the same APFS volume clones the files it copies. A clone uses almost no extra space. On another volume, ibt copies the bytes.
 
+The bytes are the same either way. The modified time can differ. A clone keeps the modified time of the file in the extract folder. A copy gets the time of the copy. Photos with a date always get the photo date.
+
 | To do this | Export | Then open |
 |---|---|---|
 | Read and keep your messages | `messages` | `messages/index.html` in a web browser |
@@ -245,6 +247,8 @@ The estimate adds up every file the exporter can read. An export can skip files,
 
 Each data type gets its own folder, `OUT/<data>`. After the estimate, `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
+If the disk fills up, ibt stops that type. It removes the folder of that type and prints `<data>: FAIL the disk is full`. The other types still run. Check the free space with `--estimate` first.
+
 ### Index
 
 After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `index.html` to start. It lists every type folder in OUT, from this run and from earlier runs. Each row links the main file of the type and shows its counts. `--estimate` writes no index.
@@ -273,7 +277,7 @@ Every export also writes JSON beside its other files. There is no flag. A backup
 
 - One top-level object. Its first key is `"version": 1`.
 - Keys are `snake_case`. The file is pretty-printed with 2-space indent and a final newline.
-- A time is RFC 3339 in the local time zone of the Mac, with its offset, to the second: `2026-12-07T14:03:00-08:00`. `TZ` changes it. A missing or invalid date is `null`.
+- A time is RFC 3339 in the local time zone of the Mac, with its offset, to the second: `2026-12-07T14:03:00-08:00`. `TZ` changes it. A photo date uses the photo's own offset when the library has one. A missing or invalid date is `null`.
 - Missing text is `""`. A yes/no value is `true` or `false`. A count or duration is a number.
 - An all-day date is `YYYY-MM-DD`.
 - A file path is relative to the JSON file.
@@ -503,7 +507,11 @@ voice-memos/voice-memos.json            the same list as JSON
 
 JSON: `{"version": 1, "voice_memos": [{date, title, duration_s, file}]}`. `date` is RFC 3339 in the local time zone. `file` is `null` when no audio was copied. Rows are in date order.
 
+A recording with a missing or invalid date has an empty `date` field, `unknown-date` in its file name, and comes last.
+
 The source is `CloudRecordings.db` in `AppDomainGroup-group.com.apple.VoiceMemos.shared`. Folder names are encrypted in the database, so folders are not exported. The summary line is `<n> voice memos (<x> missing, <y> failed)`.
+
+Audio that is not in the backup is missing. Audio that cannot be read or decrypted is failed: stderr gets `voice-memos: audio <id>: <error kind>`, and the export goes on. Both leave `file` empty.
 
 ### safari
 
@@ -533,6 +541,7 @@ photos/photos.csv               date,file,original_name,kind,latitude,longitude,
 photos/photos.json              the same list as JSON
 ```
 
+- `<year>` and `<date>` are `unknown-date` for a photo with a missing or invalid date: `photos/unknown-date/unknown-date-<name>`. ibt does not set the modified time of such a file.
 - `<date>` is `YYYY-MM-DD_HHMMSS`. `<name>` is the file name from the camera or import (`original_name`), else the name in the backup. If two files get the same name, the second gets `-<id>` before the extension. Names that differ only in case count as the same. If that name is also taken, `-<id>` is added again until the name is free. A photo never replaces another.
 - `date`: the time where the photo was taken, when iOS kept its time zone. Else the local time of the Mac (set `TZ` to change it). Each copied file gets this date as its modified time.
 - `file`: relative to `photos/`. Empty when the file is not in the backup. iOS can keep an original only in iCloud.
@@ -541,11 +550,13 @@ photos/photos.json              the same list as JSON
 - `albums`: the names of your own albums that hold it, separated by `; `. Smart albums and folders are not listed.
 - `hidden`: `yes` for a photo in the Hidden album. Hidden photos are exported.
 
-JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden}]}`. `date` is RFC 3339 with the photo's own offset. A missing value is `null`. `albums` is a list. `hidden` is `true` or `false`. Rows are in date order.
+JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden}]}`. `date` is RFC 3339 with the photo's own offset when the library has one, else the local offset of the Mac. A missing `date`, `file`, `latitude` or `longitude` is `null`. A missing `original_name` is `""`. `albums` is a list. `hidden` is `true` or `false`. Rows are in date order. Photos without a date come last.
 
-Photos in Recently Deleted are skipped. Edited versions, the video half of a Live Photo, shared albums, faces and memories are not exported. The estimate counts `CameraRollDomain/Media/DCIM` and `Photos.sqlite` only. Originals in other folders under `Media`, such as `PhotoData`, are copied too, so the real size can be larger.
+Photos in Recently Deleted are skipped. Edited versions, the video half of a Live Photo, shared albums, faces and memories are not exported. The estimate counts `CameraRollDomain/Media/DCIM` and `Photos.sqlite` only. Originals in other folders under `Media`, such as `PhotoData`, are copied too, so the real size can be larger. The estimate can also be too high. It counts all of `DCIM`, also files that are not exported, such as the video half of a Live Photo.
 
 The summary line is `<n> photos, <v> videos (<x> missing, <y> failed), <t> trashed skipped`.
+
+A file that is not in the backup is missing. A file that cannot be read or decrypted is failed: stderr gets `photos: asset <id>: <error kind>`, and the export goes on. Both leave `file` empty. If ibt cannot set the modified time of a copied file, stderr gets `photos: asset <id>: set time: <error kind>`. The file is still exported and is not counted as failed.
 
 ## Back up and restore over USB
 

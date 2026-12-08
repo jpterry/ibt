@@ -636,6 +636,7 @@ fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
             n += 1;
             att.draw(a, n, pk, &note_dir)
         });
+        att.copies.check()?;
         let page = env.get_template("note.html")?.render(context! {
             title => &title, folder => &folder, modified => local(modified), body => &body,
         })?;

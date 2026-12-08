@@ -77,6 +77,7 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         );
         let from = format!("HomeDomain/Library/Voicemail/{id}.amr");
         let copied = copies.copy(src, Some(&from), &out.join(&file), format_args!("voicemail: audio {id}"));
+        copies.check()?;
         voicemails.push(Message {
             date: rfc3339(date),
             number,
