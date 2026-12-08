@@ -45,6 +45,7 @@
 
 ## Open threads
 
-- Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
+- Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned. It waits until the user has a spare device and a backup to sacrifice. `pack` waits too.
+- Export roadmap, in this order: `reminders` (in `--all`), Safari history (in the `safari` export), `health` (opt-in, not in `--all`) and `passwords` (opt-in, never in `--all`, with a warning).
 - Export: not possible for Signal (iOS keeps its database out of backups, and the key is this-device-only) or Telegram (no files in a test backup).
 - Ideas, not requested: a `pack` command that builds a backup from an export, symlink targets in `extract`, an audit of `mis.db` provisioning profiles, keychain owner names for classes 6-8.
