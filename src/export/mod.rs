@@ -7,7 +7,7 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::source::Source;
+use crate::{keybag::ClassKeys, source::Source};
 pub use contacts::Names;
 
 pub mod calendar;
@@ -19,6 +19,7 @@ mod index;
 pub mod messages;
 pub mod notes;
 mod notes_table;
+pub mod passwords;
 pub mod photos;
 pub mod reminders;
 pub mod safari;
@@ -42,6 +43,7 @@ pub enum Data {
     VoiceMemos,
     Safari,
     Health,
+    Passwords,
     Photos,
 }
 
@@ -71,13 +73,15 @@ impl Data {
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
             Data::Health => &health::Health,
+            Data::Passwords => &passwords::Passwords { keys: None },
             Data::Photos => &photos::Photos { deleted: false },
         }
     }
 
-    /// Photos can be hundreds of GB and health is millions of rows, so `--all` leaves them out: the user names them.
+    /// Photos can be hundreds of GB, health is millions of rows and passwords is every saved
+    /// password in plain text, so `--all` leaves them out: the user names them.
     pub fn in_all(&self) -> bool {
-        !matches!(self, Data::Health | Data::Photos)
+        !matches!(self, Data::Health | Data::Passwords | Data::Photos)
     }
 }
 
@@ -92,11 +96,17 @@ fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
     Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
 }
 
+/// Choices for some types. `deleted`: photos also exports the photos in Recently Deleted.
+/// `keys`: the backup keybag's class keys, which passwords needs.
+pub struct Options<'a> {
+    pub deleted: bool,
+    pub keys: Option<&'a ClassKeys>,
+}
+
 /// Print the size estimate, then write each selected data type to OUT/<data>.
 /// One that fails does not stop the others. With `estimate_only`, stop after the estimate.
 /// With `all`, the estimate also shows the size of each type that `--all` leaves out.
-/// With `deleted`, photos also exports the photos in Recently Deleted.
-pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool, deleted: bool) -> Result<()> {
+pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool, opts: &Options) -> Result<()> {
     let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
@@ -124,8 +134,9 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
     });
     let mut failed = 0;
     for (d, size) in sel.iter().zip(&sizes) {
-        let e = match d {
-            Data::Photos if deleted => &photos::Photos { deleted: true },
+        let e: &dyn Exporter = match d {
+            Data::Photos if opts.deleted => &photos::Photos { deleted: true },
+            Data::Passwords => &passwords::Passwords { keys: opts.keys },
             _ => d.exporter(),
         };
         let (name, dir) = (e.name(), out.join(e.name()));

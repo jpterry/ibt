@@ -1,0 +1,177 @@
+//! Website passwords (`inet` keychain items) as a CSV file in the Apple Passwords import format,
+//! which 1Password and Bitwarden also read, and one JSON file. Opt-in: every saved password in plain text.
+
+use std::{collections::HashMap, path::Path};
+
+use aes_gcm::{
+    AesGcm, KeyInit,
+    aead::{Aead, consts::U0},
+    aes::Aes256,
+};
+use aes_kw::KwAes256;
+use anyhow::{Context, Result};
+use plist::Value;
+use serde::Serialize;
+
+use super::{Exporter, Names, csv_row, write, write_json};
+use crate::{keybag::ClassKeys, source::Source};
+
+const KEYCHAIN: &str = "KeychainDomain/keychain-backup.plist";
+
+#[derive(Serialize)]
+struct Password {
+    title: String,
+    url: String,
+    username: String,
+    password: String,
+    notes: String,
+}
+
+#[derive(Serialize)]
+struct PasswordsFile<'a> {
+    passwords: &'a [Password],
+}
+
+/// `keys`: the backup keybag's class keys. Without them the export fails.
+pub struct Passwords<'a> {
+    pub keys: Option<&'a ClassKeys>,
+}
+
+impl Exporter for Passwords<'_> {
+    fn name(&self) -> &'static str {
+        "passwords"
+    }
+
+    fn db(&self) -> &'static str {
+        KEYCHAIN
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &[KEYCHAIN]
+    }
+
+    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
+        let keys = self.keys.context("needs the backup password")?;
+        eprintln!("passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.");
+        let Some(bytes) = src.read(KEYCHAIN) else { return Ok("not in this backup".into()) };
+        let kc: plist::Dictionary = plist::from_bytes(&bytes).context("read the keychain")?;
+        let (mut rows, mut device_only, mut unreadable) = (vec![], 0, 0);
+        // ponytail: `genp` (app tokens and other app secrets) is not exported. It has no URL to import by.
+        for item in kc.get("inet").and_then(Value::as_array).into_iter().flatten() {
+            let data = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data).unwrap_or_default();
+            match decrypt(data, keys) {
+                Some(plain) => rows.push(password(&attrs(&plain))),
+                // Classes 9 to 12 are this device only: the backup keybag cannot unwrap their keys.
+                None if data
+                    .get(4..8)
+                    .is_some_and(|c| (9..=12).contains(&u32::from_le_bytes(c.try_into().unwrap()))) =>
+                {
+                    device_only += 1
+                }
+                None => unreadable += 1,
+            }
+        }
+        rows.sort_by(|a, b| (&a.title, &a.username, &a.url).cmp(&(&b.title, &b.username, &b.url)));
+        let mut csv = String::from("Title,URL,Username,Password,Notes,OTPAuth\n");
+        for p in &rows {
+            csv += &csv_row(&[&p.title, &p.url, &p.username, &p.password, &p.notes, ""]);
+            csv.push('\n');
+        }
+        write(&out.join("passwords.csv"), &csv)?;
+        write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;
+        let mut s = format!("{} passwords ({device_only} this-device-only skipped)", rows.len());
+        if unreadable > 0 {
+            s += &format!(", {unreadable} could not be read");
+        }
+        Ok(s)
+    }
+}
+
+/// A version 3 item: version, class and wrapped key length (u32 LE), the item key wrapped with
+/// the class key (AES-KW), then AES-256-GCM with the tag at the end. iOS uses no IV: GCM's
+/// J0 is then GHASH of an empty IV, a zero block. None for another version or any failure.
+fn decrypt(data: &[u8], keys: &ClassKeys) -> Option<Vec<u8>> {
+    let at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let (3, class, len) = (at(0)?, at(4)?, at(8)? as usize) else { return None };
+    let mut key = [0u8; 32];
+    KwAes256::new(keys.get(&class)?.as_slice().try_into().ok()?).unwrap_key(data.get(12..12 + len)?, &mut key).ok()?;
+    AesGcm::<Aes256, U0>::new(&key.into()).decrypt(&Default::default(), data.get(12 + len..)?).ok()
+}
+
+/// One DER element: tag, body, the bytes after it.
+fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, b) = b.split_first()?;
+    let (&l, b) = b.split_first()?;
+    let (len, b) = match l {
+        0..0x80 => (l as usize, b),
+        _ => {
+            let (n, b) = b.split_at_checked((l & 0x7f) as usize).filter(|(n, _)| n.len() <= 4)?;
+            (n.iter().fold(0, |a, x| a << 8 | *x as usize), b)
+        }
+    };
+    let (body, rest) = b.split_at_checked(len)?;
+    Some((tag, body, rest))
+}
+
+/// The item attributes: a DER SET of SEQUENCE {UTF8String key, value}. Values stay raw bytes.
+fn attrs(der: &[u8]) -> HashMap<&str, &[u8]> {
+    let mut out = HashMap::new();
+    let Some((_, mut set, _)) = tlv(der) else { return out };
+    while let Some((_, pair, rest)) = tlv(set) {
+        set = rest;
+        if let Some((_, k, v)) = tlv(pair)
+            && let Some((_, v, _)) = tlv(v)
+            && let Ok(k) = str::from_utf8(k)
+        {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
+fn password(a: &HashMap<&str, &[u8]>) -> Password {
+    let text = |k| String::from_utf8_lossy(a.get(k).copied().unwrap_or_default()).into_owned();
+    // `ptcl` is a FourCharCode INTEGER, so its bytes are the four letters, like `htps`.
+    let (scheme, default) = if a.get("ptcl") == Some(&&b"http"[..]) { ("http", 80) } else { ("https", 443) };
+    let port = a.get("port").filter(|b| b.len() <= 4).map_or(0, |b| b.iter().fold(0u32, |n, x| n << 8 | *x as u32));
+    let port = if port == 0 || port == default { String::new() } else { format!(":{port}") };
+    let host = text("srvr");
+    Password {
+        url: format!("{scheme}://{host}{port}{}", text("path")),
+        title: host,
+        username: text("acct"),
+        password: text("v_Data"),
+        notes: text("icmt"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aes_gcm::aes::cipher::BlockCipherEncrypt;
+
+    use super::*;
+
+    /// iOS encrypts with no IV. Then J0 is zero and the first block is XORed with AES(K, 0...01),
+    /// as in the iphone-dataprotection keychain tool. This pins it, apart from the aes-gcm internals.
+    #[test]
+    fn no_iv_means_counter_one() {
+        let key = [7u8; 32];
+        let sealed = AesGcm::<Aes256, U0>::new(&key.into()).encrypt(&Default::default(), &[0u8; 16][..]).unwrap();
+        let mut ks = [0u8; 16];
+        ks[15] = 1;
+        let mut block = ks.into();
+        Aes256::new(&key.into()).encrypt_block(&mut block);
+        assert_eq!(&sealed[..16], block.as_slice());
+    }
+
+    #[test]
+    fn der_long_lengths_and_bad_input() {
+        let body = vec![b'a'; 200];
+        let mut el = vec![0x0c, 0x81, 200];
+        el.extend(&body);
+        assert_eq!(tlv(&el), Some((0x0c, &body[..], &[][..])));
+        assert_eq!(tlv(&[0x0c, 0x05, b'a']), None);
+        assert_eq!(tlv(&[0x0c, 0x85, 1, 1, 1, 1, 1]), None);
+        assert!(attrs(&[0x31, 0x02, 0x30]).is_empty());
+    }
+}

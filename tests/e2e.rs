@@ -119,12 +119,69 @@ fn mbfile(mode: u64, size: u64, class: u32, key: Option<Vec<u8>>) -> Vec<u8> {
     ]))
 }
 
-/// A keychain item header: version, then protection class, both little-endian u32.
-fn keychain_item(class: u32) -> Value {
-    let mut data = 7u32.to_le_bytes().to_vec();
+/// DER: tag, length (short or long form), body.
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    match body.len() {
+        n if n < 128 => out.push(n as u8),
+        n => {
+            let len: Vec<u8> = (n as u32).to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
+            out.push(0x80 | len.len() as u8);
+            out.extend(len);
+        }
+    }
+    out.extend(body);
+    out
+}
+
+/// A DER INTEGER, shortest two's complement form.
+fn der_int(n: u32) -> Vec<u8> {
+    let b = [0].into_iter().chain(n.to_be_bytes()).collect::<Vec<_>>();
+    let i = (0..4).find(|&i| !(b[i] == 0 && b[i + 1] < 0x80)).unwrap_or(4);
+    der(0x02, &b[i..])
+}
+
+/// A keychain item as iOS writes it to keychain-backup.plist (version 3): version, class and
+/// wrapped key length (u32 LE), the item key wrapped with the class key, then the attributes
+/// (a DER SET of SEQUENCE {UTF8String key, value}) in AES-256-GCM with no IV and the tag at the end.
+fn keychain_item(class: u32, attrs: &[(&str, Vec<u8>)]) -> Value {
+    use aes_gcm::aead::{Aead, consts::U0};
+    let plain = der(
+        0x31,
+        &attrs.iter().flat_map(|(k, v)| der(0x30, &[der(0x0c, k.as_bytes()), v.clone()].concat())).collect::<Vec<_>>(),
+    );
+    let key = bytes(&format!("item{class}{}", attrs.len()), 32);
+    let gcm = <aes_gcm::AesGcm<aes_gcm::aes::Aes256, U0> as aes_gcm::KeyInit>::new(key.as_slice().try_into().unwrap());
+    let wrapped = wrap(&class_key(class), &key);
+    let mut data = 3u32.to_le_bytes().to_vec();
     data.extend(class.to_le_bytes());
-    data.extend(bytes("item", 48));
-    dict(vec![("v_Data", Value::Data(data))])
+    data.extend((wrapped.len() as u32).to_le_bytes());
+    data.extend(wrapped);
+    data.extend(gcm.encrypt(&Default::default(), plain.as_slice()).unwrap());
+    dict(vec![("v_Data", Value::Data(data)), ("v_PersistentRef", Value::Data(bytes("ref", 12)))])
+}
+
+/// A website password (`inet`) with fake values only.
+fn inet(class: u32, host: &str, user: &str, pass: &str, ptcl: &[u8; 4], port: u32, path: &str) -> Value {
+    let s = |v: &str| der(0x0c, v.as_bytes());
+    keychain_item(
+        class,
+        &[
+            ("agrp", s("com.apple.cfnetwork")),
+            ("cdat", der(0x18, b"20240301100000.000Z")),
+            ("srvr", s(host)),
+            ("acct", s(user)),
+            ("ptcl", der_int(u32::from_be_bytes(*ptcl))),
+            ("port", der_int(port)),
+            ("path", s(path)),
+            ("v_Data", der(0x04, pass.as_bytes())),
+        ],
+    )
+}
+
+/// Each class key, the same in the keybag and in the items it protects.
+fn class_key(c: u32) -> Vec<u8> {
+    bytes(&format!("class{c}"), 32)
 }
 
 /// A SQLite database built from `sql`, as bytes.
@@ -826,8 +883,22 @@ fn contents() -> Vec<(String, Item)> {
         (
             p(KEYCHAIN),
             file(&dict(vec![
-                ("genp", Value::Array(vec![keychain_item(7), keychain_item(9)])),
-                ("inet", Value::Array(vec![keychain_item(10)])),
+                (
+                    "genp",
+                    Value::Array(vec![keychain_item(
+                        9,
+                        &[("svce", der(0x0c, b"fake-service")), ("v_Data", der(0x04, b"fake-genp-secret"))],
+                    )]),
+                ),
+                (
+                    "inet",
+                    Value::Array(vec![
+                        inet(7, "shop.example.invalid", "fake-user-2", "fake-pass-two", b"http", 8080, "/signin"),
+                        inet(6, "login.example.test", "fake-user-1", "fake-pass,one", b"htps", 443, ""),
+                        // This device only: its class key needs the device key, so it cannot be read.
+                        inet(10, "device.example.test", "fake-user-3", "fake-pass-three", b"htps", 0, ""),
+                    ]),
+                ),
             ])),
         ),
         (p("AppDomain-com.example.app/Documents"), Item::Dir),
@@ -902,7 +973,6 @@ fn make_backup_with(dir: &Path, contents: Vec<(String, Item)>) {
     let mut master = [0u8; 32];
     pbkdf2::pbkdf2_hmac::<Sha1>(&pw, &salt, 1, &mut master);
 
-    let class_key = |c: u32| bytes(&format!("class{c}"), 32);
     let mut bag = vec![];
     tlv(&mut bag, b"VERS", &3u32.to_be_bytes());
     tlv(&mut bag, b"TYPE", &1u32.to_be_bytes());
@@ -912,13 +982,16 @@ fn make_backup_with(dir: &Path, contents: Vec<(String, Item)>) {
     tlv(&mut bag, b"ITER", &1u32.to_be_bytes());
     tlv(&mut bag, b"DPSL", &dpsl);
     tlv(&mut bag, b"DPIC", &1u32.to_be_bytes());
-    for c in 1..=4u32 {
+    // Classes 1-4 protect files, 6-11 keychain items. 9-11 are this device only.
+    for c in (1..=4u32).chain(6..=11) {
         tlv(&mut bag, b"UUID", &bytes(&format!("uuid{c}"), 16));
         tlv(&mut bag, b"CLAS", &c.to_be_bytes());
-        // 2: wrapped with the password key only (no device key).
-        tlv(&mut bag, b"WRAP", &2u32.to_be_bytes());
+        // 2: wrapped with the password key only. 3: the key is first encrypted with the device key,
+        // which no backup holds, then wrapped with the password key. Any bytes stand in for that.
+        let (w, key) = if c < 9 { (2u32, class_key(c)) } else { (3, bytes(&format!("device{c}"), 32)) };
+        tlv(&mut bag, b"WRAP", &w.to_be_bytes());
         tlv(&mut bag, b"KTYP", &0u32.to_be_bytes());
-        tlv(&mut bag, b"WPKY", &wrap(&master, &class_key(c)));
+        tlv(&mut bag, b"WPKY", &wrap(&master, &key));
     }
 
     let db_path = dir.join("plain-Manifest.db");
@@ -1375,7 +1448,7 @@ fn audit_backup_and_export() {
     ok(&b, &["extract", out.to_str().unwrap()]);
     for dir in [&b, &out] {
         let a = ok(dir, &["audit", "--all"]);
-        assert!(a.contains("3 items. 2 are \"this device only\""), "{a}");
+        assert!(a.contains("4 items. 2 are \"this device only\""), "{a}");
         assert!(a.contains(MANAGED), "{a}");
         assert!(a.contains("com.gone.app"), "orphan app data: {a}");
         assert!(a.contains("IsSupervised"), "{a}");
@@ -1581,7 +1654,8 @@ fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// Export DATA from the backup and from an extract of it. Requires the same files and bytes
-/// (ignoring `.ibt-tmp`), and no password for the extract folder. Returns the backup's OUT.
+/// (ignoring `.ibt-tmp`), and no password for the extract folder, unless DATA has passwords.
+/// Returns the backup's OUT.
 fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
     let b = fixture(t);
     let (ex, from_backup, from_extract) = (t.0.join("ex"), t.0.join("out"), t.0.join("out-ex"));
@@ -1595,7 +1669,7 @@ fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
         }
     };
     run(&b, &from_backup, true);
-    run(&ex, &from_extract, false);
+    run(&ex, &from_extract, data.contains(&"passwords"));
     let want = tree(&from_backup);
     assert!(!want.is_empty(), "the export wrote nothing");
     assert_eq!(want, tree(&from_extract), "a backup and its extract folder must export the same bytes");
@@ -2405,6 +2479,61 @@ fn export_all_leaves_health_out() {
 }
 
 #[test]
+fn export_passwords() {
+    let t = Tmp::new("export-passwords");
+    let out = export_both(&t, &["passwords"]);
+    let dir = out.join("passwords");
+    assert_eq!(list(&dir), ["passwords.csv", "passwords.json"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("passwords.csv")).unwrap(),
+        "Title,URL,Username,Password,Notes,OTPAuth\n\
+         login.example.test,https://login.example.test,fake-user-1,\"fake-pass,one\",,\n\
+         shop.example.invalid,http://shop.example.invalid:8080/signin,fake-user-2,fake-pass-two,,\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("passwords.json")).unwrap()).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"version": 1, "passwords": [
+            {"title": "login.example.test", "url": "https://login.example.test", "username": "fake-user-1",
+             "password": "fake-pass,one", "notes": ""},
+            {"title": "shop.example.invalid", "url": "http://shop.example.invalid:8080/signin", "username": "fake-user-2",
+             "password": "fake-pass-two", "notes": ""}
+        ]})
+    );
+    // From the backup and from its extract: a warning, counts only, no secret in any output.
+    let (b, ex) = (t.0.join("backup"), t.0.join("ex"));
+    for (src, o) in [(&b, "out2"), (&ex, "out3")] {
+        let text = ok(src, &["export", t.0.join(o).to_str().unwrap(), "passwords"]);
+        assert!(
+            text.contains(
+                "passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("passwords: 2 passwords (1 this-device-only skipped)\n"), "{text}");
+        for secret in ["example.test", "example.invalid", "fake-user", "fake-pass", "fake-genp", "fake-service"] {
+            assert!(!text.contains(secret), "{secret} in the output: {text}");
+        }
+    }
+    // An extract folder needs the password for passwords. No stdin, no password: it fails.
+    let o = t.0.join("out4");
+    assert!(!ibt_nopw(&ex, &["export", o.to_str().unwrap(), "passwords"]).status.success());
+    assert!(!o.join("passwords").exists());
+}
+
+#[test]
+fn export_all_leaves_passwords_out() {
+    let t = Tmp::new("export-all-passwords");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    assert!(!out.join("passwords").exists(), "--all must not export passwords");
+    assert!(text.lines().any(|l| l.starts_with("  passwords  not in --all (")), "{text}");
+    assert!(!text.contains("passwords: "), "{text}");
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -2512,7 +2641,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, reminders, calls, voicemail, notes, whatsapp, voice-memos, safari, health, photos"
+            "name the data to export, or use --all: contacts, messages, calendar, reminders, calls, voicemail, notes, whatsapp, voice-memos, safari, health, passwords, photos"
         ),
         "{err}"
     );

@@ -19,6 +19,7 @@ mod audit;
 mod detect;
 mod device;
 mod export;
+mod keybag;
 mod repack;
 mod scan;
 mod source;
@@ -60,15 +61,16 @@ enum Cmd {
         filter: Filter,
     },
     /// Write app data as plain files into OUT/<data>: contacts, messages, calendar, reminders,
-    /// calls, voicemail, notes, whatsapp, voice-memos, safari, health and photos. Name the DATA, or use --all for
-    /// every type but health and photos. -b takes a backup or an extract folder.
+    /// calls, voicemail, notes, whatsapp, voice-memos, safari, health, passwords and photos. Name the DATA, or use
+    /// --all for every type but health, passwords and photos. -b takes a backup or an extract folder.
+    /// passwords needs the backup password, also from an extract folder.
     /// OUT can be an extract folder or a folder in it, such as X/exports, but not its files
     /// folder or a backup folder. Output is plaintext: point OUT inside an encrypted disk image.
     Export {
         out: PathBuf,
         data: Vec<export::Data>,
-        /// Export every type but health and photos, which can be millions of rows or hundreds of GB:
-        /// name them to export them. The estimate still shows their size. Can be very large.
+        /// Export every type but health, passwords and photos (millions of rows, every saved
+        /// password in plain text, hundreds of GB): name them to export them. The estimate still shows their size. Can be very large.
         #[arg(long, conflicts_with = "data")]
         all: bool,
         /// Print the size estimate and stop. Writes nothing to OUT.
@@ -238,11 +240,29 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    // An `extract` folder (index.tsv) needs no password. Commands that need the real backup refuse it.
+    // An `extract` folder (index.tsv) needs no password, except to export passwords: keychain items
+    // are encrypted again with the keybag class keys. Commands that need the real backup refuse it.
     let backup_only = cli.cmd.backup_only();
-    let backup = match !backup_only && cli.backup.join("index.tsv").exists() {
-        true => None,
-        false => Some(open(&cli.backup, cli.cmd.name())?),
+    let from_extract = !backup_only && cli.backup.join("index.tsv").exists();
+    let wants_keys =
+        matches!(&cli.cmd, Cmd::Export { data, estimate: false, .. } if data.contains(&export::Data::Passwords));
+    if !from_extract {
+        require_backup(&cli.backup, cli.cmd.name())?;
+    }
+    // One prompt serves both the backup and the keybag.
+    let pw = (!from_extract || wants_keys).then(password).transpose()?;
+    let backup = match &pw {
+        Some(p) if !from_extract => {
+            Some(Backup::open(&cli.backup, &Authentication::Password(p.clone())).context("open backup")?)
+        }
+        _ => None,
+    };
+    let keys = match &pw {
+        Some(p) if wants_keys => {
+            let m = fs::read(cli.backup.join("Manifest.plist")).context("read Manifest.plist")?;
+            Some(keybag::class_keys(&m, p)?)
+        }
+        _ => None,
     };
     if !backup_only {
         let src = match &backup {
@@ -285,7 +305,8 @@ fn main() -> Result<()> {
                 }
             }
             Cmd::Export { out, data, all, estimate, deleted } => {
-                let res = export::run(&src, &data, all, &out, estimate, deleted);
+                let opts = export::Options { deleted, keys: keys.as_ref() };
+                let res = export::run(&src, &data, all, &out, estimate, &opts);
                 if res.is_err() {
                     undo_made(&made, &cleanup.0);
                 }
@@ -584,11 +605,6 @@ fn write_file(backup: &Backup, e: &BackupFileEntry, dest: &Path) -> Result<Writt
     // Live SQLite DBs change between iOS recording Size and copying the bytes, so the
     // manifest size can be stale. PKCS7 padding already verified the content decrypted.
     Ok(if n == e.metadata.size { Written::Exact } else { Written::SizeDiff(n) })
-}
-
-fn open(path: &Path, cmd: &str) -> Result<Backup> {
-    require_backup(path, cmd)?;
-    Backup::open(path, &Authentication::Password(password()?)).context("open backup")
 }
 
 /// Check the folder before the password prompt: a wrong folder is the common mistake.

@@ -188,6 +188,7 @@ The bytes are the same either way. The modified time can differ. A clone keeps t
 | Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
 | Look up a page you visited | `safari` | Open `safari/history.csv` in a spreadsheet. One row per visit. |
 | Chart your steps, heart rate, sleep and workouts | `health` | `health/daily.csv` and the other CSV files in a spreadsheet. Open a route `.gpx` in a map app. Not in `--all`. |
+| Move your saved website passwords to another password manager | `passwords` | Import `passwords/passwords.csv` into Apple Passwords, 1Password or Bitwarden, then delete it. Not in `--all`. |
 | Keep your photos and videos | `photos` | The files in `photos/<year>/` in any viewer. `photos.csv` lists dates, places and albums. Not in `--all`. |
 | Read the data from a script | any type | the `.json` files |
 
@@ -195,7 +196,7 @@ The input can be a recent backup or an old one from a phone that you no longer h
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
-ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except health and photos
+ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except health, passwords and photos
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
@@ -207,10 +208,11 @@ ibt -b "$B" export /Volumes/vault/apps whatsapp
 ibt -b "$B" export /Volumes/vault/apps voice-memos
 ibt -b "$B" export /Volumes/vault/apps safari
 ibt -b "$B" export /Volumes/vault/apps health       # not in --all
+ibt -b "$B" export /Volumes/vault/apps passwords    # not in --all, plain text
 ibt -b "$B" export /Volumes/vault/apps photos       # not in --all
 ```
 
-`-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
+`-b` takes a backup or an extract folder. An extract folder needs no password, except for `passwords`. Both give byte-identical output.
 
 OUT can be an extract folder or a folder in it. This is the usual way to keep exports beside an extract:
 
@@ -233,9 +235,10 @@ ibt -b "$O" export "$O/exports" --all
 | `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
 | `safari` | `HomeDomain/Library/Safari/Bookmarks.db` and `History.db` | `safari/bookmarks.html`, `bookmarks.json`, `history.csv` and `history.json` |
 | `health` | `HealthDomain/Health/healthdb_secure.sqlite`, source names in `HealthDomain/Health/healthdb.sqlite` | `health/<type>.csv` and `.json` per type, `daily.csv`, `daily.json`, `workouts.csv`, `workouts.json` and `routes/<start>-<activity>.gpx` |
+| `passwords` | `KeychainDomain/keychain-backup.plist`, keys from the keybag in `Manifest.plist` | `passwords/passwords.csv` and `passwords.json` |
 | `photos` | `CameraRollDomain/Media/PhotoData/Photos.sqlite`, originals in `CameraRollDomain/Media` | `photos/<year>/` files, `photos.csv` and `photos.json` |
 
-Name the data to export, or pass `--all` for every type except `health` and `photos`. Health data can be millions of rows and photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
+Name the data to export, or pass `--all` for every type except `health`, `passwords` and `photos`. Health data can be millions of rows, passwords are every saved password in plain text, and photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
 `export` first prints a size estimate for the selected types, from the backup's file list. It decrypts nothing but Manifest.db. `--estimate` prints it and stops: nothing is made in OUT, and a backup without the data does not fail.
 
@@ -246,6 +249,7 @@ estimate (from the backup list, can be a little high):
   calls      not in this backup
   total      76.2 GB
   health     not in --all (820 MB)
+  passwords  not in --all (1 MB)
   photos     not in --all (48.3 GB)
 ```
 
@@ -273,6 +277,7 @@ After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `ind
 | `voice-memos` | `voice-memos/voice-memos.csv` | `voice_memos` |
 | `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list`, `history_visits` |
 | `health` | `health/daily.csv` | `samples`, `types`, `workouts` |
+| `passwords` | `passwords/passwords.csv` | `passwords` |
 | `photos` | `photos/photos.csv` | `photos`, `videos` |
 
 The counts come from the JSON of each type. A JSON file that is missing or cannot be read gives counts of 0.
@@ -553,7 +558,7 @@ safari/history.json     the same data as JSON
 
 JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
 
-The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. When the backup has `History.db`, the line ends with `, <v> history visits`. Open tabs, iCloud tabs and passwords are not exported.
+The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. When the backup has `History.db`, the line ends with `, <v> history visits`. Open tabs and iCloud tabs are not exported. Saved passwords are in `passwords`.
 
 History has one row per visit, oldest first. The date is local time. `loaded` is `yes` or `no`. A visit that is a redirect step stays in the list. A backup with no `History.db` writes no history files. JSON: `{"version": 1, "visits": [{date, title, url, loaded}]}`, with `loaded` as `true` or `false`.
 
@@ -607,6 +612,27 @@ JSON: `{"version": 1, "type": ..., "unit": ..., "samples": [{start, end, value, 
 Not exported: the points inside a sample (for example the heart rate a watch records every few seconds during a workout), ECGs, clinical records, medications, state of mind and audiograms.
 
 The summary line is `<s> samples in <t> types, <w> workouts (<r> routes), <u> unknown types skipped`.
+
+### passwords
+
+Warning: this writes your saved passwords as plain text. Keep OUT in an encrypted disk image. Import the CSV file, then delete it. Before it writes, `export` prints to stderr: `passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.`
+
+Not in `--all`. Name it: `export OUT passwords`. It needs the backup password, also from an extract folder: the keychain items are encrypted again with the class keys in the backup keybag. The extract folder has the keybag in its copy of `Manifest.plist`.
+
+```
+passwords/passwords.csv    Title,URL,Username,Password,Notes,OTPAuth
+passwords/passwords.json   the same passwords as JSON
+```
+
+- The CSV file is the Apple Passwords import format. 1Password and Bitwarden also import it.
+- One row per website password (`inet` item), sorted by title, then user name. `Title` is the host. `URL` is built from the protocol, host, port and path, for example `https://example.com` or `http://example.com:8080/login`. `Notes` is the item comment, often empty. `OTPAuth` is always empty.
+- Items that are "this device only" (classes 9 to 11) are skipped and counted. Their class keys also need the device key, which is never in a backup.
+- Not exported: app passwords and tokens (`genp`), Wi-Fi passwords, certificates, keys and verification codes.
+- ibt reads keychain items of version 3, the version that current iOS writes to a backup. An item of another version, or one that does not decrypt, is counted as `could not be read`.
+
+JSON: `{"version": 1, "passwords": [{title, url, username, password, notes}]}`.
+
+The summary line is `<n> passwords (<d> this-device-only skipped)`. When some items could not be read, it ends with `, <f> could not be read`. It never shows a host, a user name or a password.
 
 ### photos
 

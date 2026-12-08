@@ -180,6 +180,7 @@ fn entry(d: Data, dir: &Path) -> Export {
             ];
             ("daily.csv", counts)
         }
+        Data::Passwords => ("passwords.csv", vec![("passwords", len(&json("passwords.json")["passwords"]))]),
         Data::Photos => {
             let p = items(&json("photos.json")["photos"]);
             let videos = p.iter().filter(|p| p["kind"] == "video").count();
