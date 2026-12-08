@@ -161,6 +161,13 @@ fn keychain_item(class: u32, attrs: &[(&str, Vec<u8>)]) -> Value {
     dict(vec![("v_Data", Value::Data(data)), ("v_PersistentRef", Value::Data(bytes("ref", 12)))])
 }
 
+/// The keychain item with another version number in its header.
+fn version(v: u32, mut item: Value) -> Value {
+    let Some(Value::Data(d)) = item.as_dictionary_mut().and_then(|d| d.get_mut("v_Data")) else { unreachable!() };
+    d[..4].copy_from_slice(&v.to_le_bytes());
+    item
+}
+
 /// A website password (`inet`) with fake values only.
 fn inet(class: u32, host: &str, user: &str, pass: &str, ptcl: &[u8; 4], port: u32, path: &str) -> Value {
     let s = |v: &str| der(0x0c, v.as_bytes());
@@ -599,9 +606,15 @@ const HEALTH_SOURCES_DB: &str = "HealthDomain/Health/healthdb.sqlite";
 /// 120 + 30) and the phone on day 2. Heart rate 1.2 count/s, body mass, two sleep stages, two
 /// resting heart rates, a type the table does not know (9999). A running workout (data 20) with
 /// energy and distance statistics and a route of three points, stored out of time order. An
-/// indoor walk (data 22) with no route, whose distance is only in `total_distance` (km).
+/// indoor walk (data 22) with no route, whose distance is only in `total_distance` (km). One route
+/// point has no longitude.
 fn health_db() -> Vec<u8> {
-    sqlite_bytes(
+    health_db_with("")
+}
+
+/// The health fixture, then `extra` SQL: a variant such as an older schema.
+fn health_db_with(extra: &str) -> Vec<u8> {
+    sqlite_bytes(&format!(
         "CREATE TABLE samples (data_id INTEGER PRIMARY KEY, data_type INTEGER, start_date REAL, end_date REAL);
          CREATE TABLE quantity_samples (data_id INTEGER PRIMARY KEY, quantity REAL, original_quantity REAL, original_unit INTEGER);
          CREATE TABLE category_samples (data_id INTEGER PRIMARY KEY, value INTEGER);
@@ -633,8 +646,10 @@ fn health_db() -> Vec<u8> {
          INSERT INTO associations VALUES (1, 20, 21);
          INSERT INTO data_series VALUES (21, 777);
          INSERT INTO location_series_data VALUES
-            (777, 730980060, -0.1, 51.51, 12.5), (777, 730980000, -0.12, 51.5, 10), (777, 730980120, -0.08, 51.52, 15);",
-    )
+            (777, 730980060, -0.1, 51.51, 12.5), (777, 730980000, -0.12, 51.5, 10), (777, 730980120, -0.08, 51.52, 15),
+            (777, 730980090, NULL, 51.515, 13);
+         {extra}"
+    ))
 }
 
 /// The source names. The watch name needs CSV quoting.
@@ -657,7 +672,7 @@ const REM_SCHEMA: &str = "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, 
         ZTIMEZONE VARCHAR, ZCKIDENTIFIER VARCHAR);";
 
 /// Reminders fixture: lists Groceries and Work, a deleted list, a smart list. Reminders: an open one
-/// with an all-day due date, a completed one (priority 1) with a subtask, a title with `,;\` and a
+/// with an all-day due date, a completed one (priority 1) with a subtask that has a completion date but is open, a title with `,;\` and a
 /// newline, a deleted reminder, and one in the deleted list. Entity numbers differ from a real store.
 fn reminders_db() -> Vec<u8> {
     sqlite_bytes(&format!(
@@ -666,7 +681,7 @@ fn reminders_db() -> Vec<u8> {
          INSERT INTO ZREMCDREMINDER VALUES
             (1, 40, 1, 0, 'Buy milk', '2 litres', 730944000, 1, 730980000, 0, NULL, 730976400, 0, 1, NULL, NULL, 'uid-milk'),
             (2, 40, 2, 0, 'Pay bill', NULL, NULL, 0, NULL, 1, 731062800, 730976400, 1, 0, NULL, NULL, 'uid-pay'),
-            (3, 40, 2, 0, 'Find invoice', NULL, 731149200, 0, NULL, 0, NULL, 730976400, 5, 0, 2, NULL, NULL),
+            (3, 40, 2, 0, 'Find invoice', NULL, 731149200, 0, NULL, 0, 731062800, 730976400, 5, 0, 2, NULL, NULL),
             (4, 40, 2, 0, 'A, b; c\\ d' || char(10) || 'line two', NULL, NULL, 0, NULL, 0, NULL, 730976400, 9, 0, NULL, NULL, 'uid-odd'),
             (5, 40, 1, 1, 'Deleted reminder', NULL, NULL, 0, NULL, 0, NULL, 730976400, 0, 0, NULL, NULL, 'uid-del'),
             (6, 40, 3, 0, 'In deleted list', NULL, NULL, 0, NULL, 0, NULL, 730976400, 0, 0, NULL, NULL, 'uid-old');"
@@ -897,6 +912,8 @@ fn contents() -> Vec<(String, Item)> {
                         inet(6, "login.example.test", "fake-user-1", "fake-pass,one", b"htps", 443, ""),
                         // This device only: its class key needs the device key, so it cannot be read.
                         inet(10, "device.example.test", "fake-user-3", "fake-pass-three", b"htps", 0, ""),
+                        // Version 4: a layout ibt does not know, so it cannot be read.
+                        version(4, inet(6, "new.example.test", "fake-user-4", "fake-pass-four", b"htps", 0, "")),
                     ]),
                 ),
             ])),
@@ -1448,7 +1465,7 @@ fn audit_backup_and_export() {
     ok(&b, &["extract", out.to_str().unwrap()]);
     for dir in [&b, &out] {
         let a = ok(dir, &["audit", "--all"]);
-        assert!(a.contains("4 items. 2 are \"this device only\""), "{a}");
+        assert!(a.contains("5 items. 2 are \"this device only\""), "{a}");
         assert!(a.contains(MANAGED), "{a}");
         assert!(a.contains("com.gone.app"), "orphan app data: {a}");
         assert!(a.contains("IsSupervised"), "{a}");
@@ -2201,6 +2218,8 @@ fn export_reminders() {
     assert_eq!(l[0]["completed_date"], "2024-03-02T09:00:00+00:00");
     assert_eq!(l[0]["priority"], 1);
     assert_eq!(l[0]["notes"], "");
+    // A completion date on an open reminder is not written, as in the .ics.
+    assert!(l[1]["completed_date"].is_null(), "{}", l[1]);
     assert_eq!(l[1]["parent"], "uid-pay");
     assert_eq!(l[1]["due"], "2024-03-03T09:00:00+00:00");
     assert_eq!(l[1]["all_day"], false);
@@ -2466,6 +2485,49 @@ fn export_health() {
     assert!(!text.contains("Phone") && !text.contains("Watch"), "{text}");
 }
 
+/// An older Health database without the workout tables: samples and days, no workouts files.
+/// A category value that is not in the table is its number.
+#[test]
+fn export_health_without_workout_tables() {
+    let t = Tmp::new("export-health-old");
+    let b = with_file(
+        &t,
+        HEALTH_DB,
+        health_db_with(
+            "DROP TABLE workout_activities; DROP TABLE workout_statistics;
+             INSERT INTO samples VALUES (12, 63, 730951200, 730953000);
+             INSERT INTO category_samples VALUES (12, 9);",
+        ),
+    );
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "health"]);
+    assert!(
+        text.contains("health: 11 samples in 5 types, 1 unknown types skipped, workouts not in this backup\n"),
+        "{text}"
+    );
+    let dir = out.join("health");
+    let files = list(&dir);
+    assert!(files.contains(&"daily.csv".to_string()) && files.contains(&"steps.csv".to_string()), "{files:?}");
+    assert!(!files.iter().any(|f| f.starts_with("workouts")) && !dir.join("routes").exists(), "{files:?}");
+    assert!(fs::read_to_string(dir.join("sleep.csv")).unwrap().contains(",9,,"));
+    let sleep: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("sleep.json")).unwrap()).unwrap();
+    assert_eq!(sleep["samples"][2]["value"], 9);
+}
+
+/// Without the route tables, workouts are written without routes.
+#[test]
+fn export_health_without_route_tables() {
+    let t = Tmp::new("export-health-noroute");
+    let b = with_file(&t, HEALTH_DB, health_db_with("DROP TABLE location_series_data;"));
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "health"]);
+    assert!(text.contains(", 2 workouts (0 routes), "), "{text}");
+    let dir = out.join("health");
+    let csv = fs::read_to_string(dir.join("workouts.csv")).unwrap();
+    assert!(csv.lines().skip(1).all(|l| l.ends_with(',')), "{csv}");
+    assert!(!dir.join("routes").exists());
+}
+
 #[test]
 fn export_all_leaves_health_out() {
     let t = Tmp::new("export-all-health");
@@ -2511,7 +2573,7 @@ fn export_passwords() {
             ),
             "{text}"
         );
-        assert!(text.contains("passwords: 2 passwords (1 this-device-only skipped)\n"), "{text}");
+        assert!(text.contains("passwords: 2 passwords (1 this-device-only skipped), 1 could not be read\n"), "{text}");
         for secret in ["example.test", "example.invalid", "fake-user", "fake-pass", "fake-genp", "fake-service"] {
             assert!(!text.contains(secret), "{secret} in the output: {text}");
         }

@@ -25,7 +25,10 @@ pub fn class_keys(manifest_plist: &[u8], password: &str) -> Result<ClassKeys> {
         rest = &rest[8 + len..];
         let int = || val.try_into().map(u32::from_be_bytes).ok();
         match tag {
-            b"CLAS" => class = int(),
+            b"CLAS" => {
+                // A record without WRAP must not take the WRAP of the record before it.
+                (class, wrap) = (int(), 0)
+            }
             b"WRAP" if class.is_some() => wrap = int().unwrap_or(0),
             b"WPKY" => {
                 if let (Some(c), 2) = (class.take(), wrap) {
@@ -70,7 +73,8 @@ mod tests {
     }
 
     /// A Manifest.plist with the e2e fixture's keybag shape: one round of each PBKDF2 pass.
-    fn manifest(password: &str) -> Vec<u8> {
+    /// `no_wrap`: a class whose record has no WRAP tag.
+    fn manifest(password: &str, no_wrap: u32) -> Vec<u8> {
         let (dpsl, salt) = ([1u8; 20], [2u8; 20]);
         let mut pw = [0u8; 32];
         pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), &dpsl, 1, &mut pw);
@@ -93,7 +97,9 @@ mod tests {
             KwAes256::new(&master.into()).wrap_key(&k, &mut w).unwrap();
             tlv(&mut bag, b"UUID", &[c as u8; 16]);
             tlv(&mut bag, b"CLAS", &c.to_be_bytes());
-            tlv(&mut bag, b"WRAP", &wrap.to_be_bytes());
+            if c != no_wrap {
+                tlv(&mut bag, b"WRAP", &wrap.to_be_bytes());
+            }
             tlv(&mut bag, b"KTYP", &0u32.to_be_bytes());
             tlv(&mut bag, b"WPKY", &w);
         }
@@ -106,11 +112,18 @@ mod tests {
 
     #[test]
     fn unwraps_password_only_classes() {
-        let keys = class_keys(&manifest("pw"), "pw").unwrap();
+        let keys = class_keys(&manifest("pw", 0), "pw").unwrap();
         let mut got: Vec<_> = keys.keys().copied().collect();
         got.sort();
         assert_eq!(got, [1, 2, 3, 4, 6, 7, 8]);
         assert!(got.iter().all(|c| keys[c] == key(*c)));
-        assert!(class_keys(&manifest("pw"), "wrong").is_err(), "a wrong password is an error");
+        assert!(class_keys(&manifest("pw", 0), "wrong").is_err(), "a wrong password is an error");
+    }
+
+    /// A class record without WRAP does not take the WRAP of the record before it.
+    #[test]
+    fn class_without_wrap_is_skipped() {
+        let keys = class_keys(&manifest("pw", 2), "pw").unwrap();
+        assert!(!keys.contains_key(&2) && keys.contains_key(&1) && keys.contains_key(&3), "{:?}", keys.keys());
     }
 }

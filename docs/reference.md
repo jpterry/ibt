@@ -365,7 +365,7 @@ Output: one iCalendar file per list, `reminders/<list>.ics`. Each reminder is a 
 
 Fields: UID, summary, notes (`DESCRIPTION`), due date, start date, status, completion date, created, priority and the parent of a subtask (`RELATED-TO`). Times are UTC. An all-day reminder gets dates. `PRIORITY` is 1 (high), 5 (medium) or 9 (low), and is left out for none. A reminder with no stored id gets `reminder-<row>`. `DTSTAMP` is the created date, so the same backup always gives the same file.
 
-JSON: each `.ics` has a `.json` file with the same name. It is `{"version": 1, "list": "<name>", "reminders": [...]}`. Each reminder has `title`, `notes`, `due`, `all_day`, `start`, `completed`, `completed_date`, `created`, `priority`, `flagged` and `parent`. Timed values use RFC 3339. `due` and `start` of an all-day reminder use `YYYY-MM-DD`. A missing date is `null`. `priority` is the number iOS stores (0, 1, 5 or 9). `flagged` is only in the JSON. `parent` is the UID of the parent reminder, or `null`.
+JSON: each `.ics` has a `.json` file with the same name. It is `{"version": 1, "list": "<name>", "reminders": [...]}`. Each reminder has `title`, `notes`, `due`, `all_day`, `start`, `completed`, `completed_date`, `created`, `priority`, `flagged` and `parent`. Timed values use RFC 3339. `due` and `start` of an all-day reminder use `YYYY-MM-DD`. A missing date is `null`. `completed_date` is `null` when the reminder is not completed. `priority` is the number iOS stores (0, 1, 5 or 9). `flagged` is only in the JSON. `parent` is the UID of the parent reminder, or `null`.
 
 The source is every `Data-<id>.sqlite` store in the Reminders group, one per account. Their lists are merged.
 
@@ -560,7 +560,7 @@ JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`
 
 The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. When the backup has `History.db`, the line ends with `, <v> history visits`. Open tabs and iCloud tabs are not exported. Saved passwords are in `passwords`.
 
-History has one row per visit, oldest first. The date is local time. `loaded` is `yes` or `no`. A visit that is a redirect step stays in the list. A backup with no `History.db` writes no history files. JSON: `{"version": 1, "visits": [{date, title, url, loaded}]}`, with `loaded` as `true` or `false`.
+History has one row per visit, oldest first. The date is local time. `loaded` is `yes` or `no`. A visit that is a redirect step stays in the list. A backup with no `History.db` writes no history files. A visit whose page row is missing is skipped. JSON: `{"version": 1, "visits": [{date, title, url, loaded}]}`, with `loaded` as `true` or `false`.
 
 ### health
 
@@ -605,13 +605,13 @@ The types and their units:
 - `source`: the app or device that wrote the sample. Empty when it is unknown.
 - `daily.csv`: one row per local day that has one of these values. The sums take the source with the highest total that day. A phone and a watch both count steps, and Health does not add them up. A day that is split between two devices can be a little low. `resting_heart_rate` is the mean of the day. An empty cell means no samples.
 - `workouts.csv`: `distance_m` is from the walking, running or cycling statistics of the workout, else from the total distance that iOS stored. `energy_kcal` is the active energy. `indoor` is `yes` for an indoor workout. `route` is relative to `health/`, empty when the workout has no route.
-- A route file has one `<trkpt>` per location with `lat`, `lon`, `<ele>` (m) and `<time>` (UTC). Two workouts that start in the same second get `-<id>` added to the name of the second route.
+- A route file has one `<trkpt>` per location with `lat`, `lon`, `<ele>` (m) and `<time>` (UTC). Two workouts that start in the same second get `-<id>` added to the name of the second route. A point with no latitude or longitude is skipped. A route that is not linked to a workout is not exported.
 
-JSON: `{"version": 1, "type": ..., "unit": ..., "samples": [{start, end, value, source}]}` per type. `value` is a number, or a string for a category type. `daily.json` is `{"version": 1, "days": [{date, steps, distance_m, active_energy_kcal, flights, exercise_min, resting_heart_rate}]}`. `workouts.json` is `{"version": 1, "workouts": [{start, end, duration_s, activity, distance_m, energy_kcal, source, indoor, route}]}`. A missing date, number or route is `null`.
+JSON: `{"version": 1, "type": ..., "unit": ..., "samples": [{start, end, value, source}]}` per type. `value` is a number, or the value name for a category type. A category value that is not in the table is its number. `daily.json` is `{"version": 1, "days": [{date, steps, distance_m, active_energy_kcal, flights, exercise_min, resting_heart_rate}]}`. `workouts.json` is `{"version": 1, "workouts": [{start, end, duration_s, activity, distance_m, energy_kcal, source, indoor, route}]}`. A missing date, number or route is `null`.
 
 Not exported: the points inside a sample (for example the heart rate a watch records every few seconds during a workout), ECGs, clinical records, medications, state of mind and audiograms.
 
-The summary line is `<s> samples in <t> types, <w> workouts (<r> routes), <u> unknown types skipped`.
+The summary line is `<s> samples in <t> types, <w> workouts (<r> routes), <u> unknown types skipped`. An older Health database can have no workout tables. Then ibt writes no workout files, and the line is `<s> samples in <t> types, <u> unknown types skipped, workouts not in this backup`. When the route tables are missing, the workouts have no routes.
 
 ### passwords
 
@@ -626,7 +626,7 @@ passwords/passwords.json   the same passwords as JSON
 
 - The CSV file is the Apple Passwords import format. 1Password and Bitwarden also import it.
 - One row per website password (`inet` item), sorted by title, then user name. `Title` is the host. `URL` is built from the protocol, host, port and path, for example `https://example.com` or `http://example.com:8080/login`. `Notes` is the item comment, often empty. `OTPAuth` is always empty.
-- Items that are "this device only" (classes 9 to 11) are skipped and counted. Their class keys also need the device key, which is never in a backup.
+- Items that are "this device only" (classes 9 to 12) are skipped and counted. Their class keys also need the device key, which is never in a backup.
 - Not exported: app passwords and tokens (`genp`), Wi-Fi passwords, certificates, keys and verification codes.
 - ibt reads keychain items of version 3, the version that current iOS writes to a backup. An item of another version, or one that does not decrypt, is counted as `could not be read`.
 

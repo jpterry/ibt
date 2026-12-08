@@ -257,6 +257,8 @@ fn main() -> Result<()> {
         }
         _ => None,
     };
+    // crabapple does not expose its class keys, so the password-derived key is computed a second
+    // time for passwords.
     let keys = match &pw {
         Some(p) if wants_keys => {
             let m = fs::read(cli.backup.join("Manifest.plist")).context("read Manifest.plist")?;

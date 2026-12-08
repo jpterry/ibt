@@ -55,19 +55,13 @@ impl Exporter for Passwords<'_> {
         eprintln!("passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.");
         let Some(bytes) = src.read(KEYCHAIN) else { return Ok("not in this backup".into()) };
         let kc: plist::Dictionary = plist::from_bytes(&bytes).context("read the keychain")?;
-        let (mut rows, mut device_only, mut unreadable) = (vec![], 0, 0);
+        let (mut rows, mut n_device_only, mut unreadable) = (vec![], 0, 0);
         // ponytail: `genp` (app tokens and other app secrets) is not exported. It has no URL to import by.
         for item in kc.get("inet").and_then(Value::as_array).into_iter().flatten() {
             let data = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data).unwrap_or_default();
             match decrypt(data, keys) {
                 Some(plain) => rows.push(password(&attrs(&plain))),
-                // Classes 9 to 12 are this device only: the backup keybag cannot unwrap their keys.
-                None if data
-                    .get(4..8)
-                    .is_some_and(|c| (9..=12).contains(&u32::from_le_bytes(c.try_into().unwrap()))) =>
-                {
-                    device_only += 1
-                }
+                None if device_only(data) => n_device_only += 1,
                 None => unreadable += 1,
             }
         }
@@ -79,12 +73,19 @@ impl Exporter for Passwords<'_> {
         }
         write(&out.join("passwords.csv"), &csv)?;
         write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;
-        let mut s = format!("{} passwords ({device_only} this-device-only skipped)", rows.len());
+        let mut s = format!("{} passwords ({n_device_only} this-device-only skipped)", rows.len());
         if unreadable > 0 {
             s += &format!(", {unreadable} could not be read");
         }
         Ok(s)
     }
+}
+
+/// A version 3 item of class 9 to 12 is this device only: the backup keybag cannot unwrap its key.
+/// The class is known only in the version 3 layout.
+fn device_only(data: &[u8]) -> bool {
+    let at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    at(0) == Some(3) && at(4).is_some_and(|c| (9..=12).contains(&c))
 }
 
 /// A version 3 item: version, class and wrapped key length (u32 LE), the item key wrapped with
@@ -162,6 +163,14 @@ mod tests {
         let mut block = ks.into();
         Aes256::new(&key.into()).encrypt_block(&mut block);
         assert_eq!(&sealed[..16], block.as_slice());
+    }
+
+    /// Only a version 3 header is read as a class. Another version of class 9 to 12 is not "this device only".
+    #[test]
+    fn device_only_needs_version_3() {
+        let item = |v: u32, c: u32| [v.to_le_bytes(), c.to_le_bytes()].concat();
+        assert!(device_only(&item(3, 10)) && device_only(&item(3, 12)));
+        assert!(!device_only(&item(4, 10)) && !device_only(&item(3, 8)) && !device_only(&[]));
     }
 
     #[test]

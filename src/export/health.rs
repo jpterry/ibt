@@ -270,9 +270,11 @@ fn samples(
             }
             Kind::Category(names) => {
                 let Some(v) = r.get::<_, Option<i64>>(2)? else { continue };
-                let t =
-                    usize::try_from(v).ok().and_then(|i| names.get(i)).map_or_else(|| v.to_string(), |s| s.to_string());
-                (t.clone(), serde_json::Value::from(t))
+                // A value with no name stays a number, in the JSON too.
+                match usize::try_from(v).ok().and_then(|i| names.get(i)) {
+                    Some(n) => (n.to_string(), serde_json::Value::from(*n)),
+                    None => (v.to_string(), serde_json::Value::from(v)),
+                }
             }
         };
         let f = match &mut files {
@@ -355,7 +357,8 @@ fn gpx(db: &Connection, path: &Path, name: &str, series: i64) -> Result<()> {
     )?;
     let mut rows = q.query([series])?;
     while let Some(r) = rows.next()? {
-        let (lat, lon) = (r.get::<_, f64>(1)?, r.get::<_, f64>(2)?);
+        // A point without a position is not a track point.
+        let (Some(lat), Some(lon)) = (r.get::<_, Option<f64>>(1)?, r.get::<_, Option<f64>>(2)?) else { continue };
         write!(f, "      <trkpt lat=\"{lat}\" lon=\"{lon}\">")?;
         if let Some(ele) = r.get::<_, Option<f64>>(3)? {
             write!(f, "<ele>{ele}</ele>")?;
@@ -370,18 +373,20 @@ fn gpx(db: &Connection, path: &Path, name: &str, series: i64) -> Result<()> {
     Ok(())
 }
 
-/// Writes `workouts.csv`, `workouts.json` and `routes/`. Returns the workout and route counts.
-fn workouts(db: &Connection, out: &Path, sources: &HashMap<i64, String>) -> Result<(usize, usize)> {
+/// Writes `workouts.csv`, `workouts.json` and, with `with_routes`, `routes/`. Returns the workout and route counts.
+fn workouts(db: &Connection, out: &Path, sources: &HashMap<i64, String>, with_routes: bool) -> Result<(usize, usize)> {
     // A route sample is the source of an association whose destination is its workout.
     let mut routes = HashMap::new();
-    let mut q = db.prepare(&format!(
-        "SELECT a.destination_object_id, d.hfd_key FROM associations a
-         JOIN samples r ON r.data_id = a.source_object_id AND r.data_type = {ROUTE}
-         JOIN data_series d ON d.data_id = a.source_object_id ORDER BY a.ROWID"
-    ))?;
-    let mut rows = q.query([])?;
-    while let Some(r) = rows.next()? {
-        routes.entry(r.get::<_, i64>(0)?).or_insert(r.get::<_, i64>(1)?);
+    if with_routes {
+        let mut q = db.prepare(&format!(
+            "SELECT a.destination_object_id, d.hfd_key FROM associations a
+             JOIN samples r ON r.data_id = a.source_object_id AND r.data_type = {ROUTE}
+             JOIN data_series d ON d.data_id = a.source_object_id ORDER BY a.ROWID"
+        ))?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            routes.entry(r.get::<_, i64>(0)?).or_insert(r.get::<_, i64>(1)?);
+        }
     }
     let stat = |types: &str| {
         format!(
@@ -495,14 +500,34 @@ impl Exporter for Health {
             types += (n > 0) as usize;
         }
         daily(out, days)?;
-        let (w, r) = workouts(&db, out, &sources)?;
+        // Older iOS versions do not have every table.
+        let has = |tables: &[&str]| -> Result<bool> {
+            let q = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1";
+            for t in tables {
+                if db.query_row(q, [t], |r| r.get::<_, i64>(0))? == 0 {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        let w = match has(&["workouts", "workout_activities", "workout_statistics"])? {
+            true => Some(workouts(&db, out, &sources, has(&["associations", "data_series", "location_series_data"])?)?),
+            false => None,
+        };
         let known: Vec<String> = TYPES.iter().map(|t| t.0).chain([WORKOUT, ROUTE]).map(|i| i.to_string()).collect();
         let unknown: i64 = db.query_row(
             &format!("SELECT count(DISTINCT data_type) FROM samples WHERE data_type NOT IN ({})", known.join(", ")),
             [],
             |r| r.get(0),
         )?;
-        Ok(format!("{total} samples in {types} types, {w} workouts ({r} routes), {unknown} unknown types skipped"))
+        Ok(match w {
+            Some((w, r)) => {
+                format!("{total} samples in {types} types, {w} workouts ({r} routes), {unknown} unknown types skipped")
+            }
+            None => format!(
+                "{total} samples in {types} types, {unknown} unknown types skipped, workouts not in this backup"
+            ),
+        })
     }
 }
 

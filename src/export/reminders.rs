@@ -102,7 +102,7 @@ impl Todo {
             all_day: self.all_day,
             start: when(self.start),
             completed: self.completed,
-            completed_date: rfc3339(self.completed_date),
+            completed_date: rfc3339(self.completed_date.filter(|_| self.completed)),
             created: rfc3339(self.created),
             priority: self.priority,
             flagged: self.flagged,
