@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -116,7 +116,19 @@ impl<'a> Source<'a> {
                 _ => return Ok(false),
             },
             Source::Export { root, local, .. } => match local.contains(name) {
-                true => Box::new(fs::File::open(root.join(name))?),
+                true => {
+                    fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")))?;
+                    // A clone shares blocks, so it is instant and free. It carries the source
+                    // mtime, which no exporter reads; the mode is reset to match a stream copy.
+                    // clonefile never overwrites, so drop an old dest first. Falls back to a
+                    // stream copy off APFS or across volumes.
+                    let _ = fs::remove_file(dest);
+                    if crate::apfs::clone(&root.join(name), dest).is_ok() {
+                        fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
+                        return Ok(true);
+                    }
+                    Box::new(fs::File::open(root.join(name))?)
+                }
                 false => return Ok(false),
             },
         };
@@ -232,5 +244,49 @@ mod tests {
         assert!(!src.copy_to("HomeDomain/b", &dir.join("o/b")).unwrap());
         assert!(!dir.join("o/b").exists());
         assert_eq!(src.entries().len(), 2);
+    }
+
+    /// Bytes a file holds that no other file shares. 0 for a full clone.
+    fn private_size(p: &Path) -> i64 {
+        use std::os::unix::ffi::OsStrExt;
+        const FSOPT_ATTR_CMN_EXTENDED: u64 = 0x20;
+        const ATTR_CMNEXT_PRIVATESIZE: u32 = 0x8;
+        let path = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: zeroed attrlist is valid; buf is large enough for length + one off_t.
+        let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
+        al.bitmapcount = libc::ATTR_BIT_MAP_COUNT as u16;
+        al.forkattr = ATTR_CMNEXT_PRIVATESIZE;
+        let mut buf = [0u8; 16];
+        let rc = unsafe {
+            libc::getattrlist(
+                path.as_ptr(),
+                &mut al as *mut _ as *mut libc::c_void,
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len(),
+                FSOPT_ATTR_CMN_EXTENDED as u32,
+            )
+        };
+        assert_eq!(rc, 0, "getattrlist: {}", io::Error::last_os_error());
+        i64::from_ne_bytes(buf[4..12].try_into().unwrap())
+    }
+
+    #[test]
+    fn copy_to_clones_from_an_extract() {
+        let data = vec![7u8; 1 << 20];
+        let dir = export("clone", &[("ok", "HomeDomain/big", &data)]);
+        let src = Source::export(&dir).unwrap();
+        let from = dir.join("files/HomeDomain/big");
+        let mode = fs::metadata(&from).unwrap().permissions().mode();
+        let dest = dir.join("o/big");
+        assert!(src.copy_to("HomeDomain/big", &dest).unwrap());
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&from).unwrap(), data);
+        assert_eq!(fs::metadata(&from).unwrap().permissions().mode(), mode);
+        assert_eq!(private_size(&dest), 0, "dest is a copy, not a clone");
+        // An existing dest is replaced, as before.
+        fs::write(&dest, b"old").unwrap();
+        assert!(src.copy_to("HomeDomain/big", &dest).unwrap());
+        assert_eq!(fs::read(&dest).unwrap(), data);
     }
 }
