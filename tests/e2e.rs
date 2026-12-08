@@ -1964,6 +1964,64 @@ fn export_messages() {
 }
 
 #[test]
+fn export_messages_json() {
+    let t = Tmp::new("export-messages-json");
+    let out = export_both(&t, &["messages"]);
+    let dir = out.join("messages");
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+    let raw = fs::read_to_string(dir.join("index.json")).unwrap();
+    let at = |k: &str| raw.find(&format!("\"{k}\":")).unwrap();
+    assert!(at("title") < at("path") && at("path") < at("messages") && at("messages") < at("last"), "spec key order");
+    let idx = read(&dir.join("index.json"));
+    assert_eq!(idx["version"], 1);
+    let convs = idx["conversations"].as_array().unwrap();
+    assert_eq!(convs.len(), subdirs(&dir).len(), "one entry per conversation folder");
+    let titles: Vec<_> = convs.iter().map(|c| c["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Book club", "Alice Smith", "Orphaned"], "the index.html order");
+    let (mut reactions, mut copied, mut missing) = (0, 0, 0);
+    for c in convs {
+        let path = dir.join(c["path"].as_str().unwrap());
+        let conv = read(&path);
+        assert_eq!(conv["version"], 1);
+        assert_eq!(conv["title"], c["title"]);
+        let msgs = conv["messages"].as_array().unwrap();
+        assert_eq!(c["messages"], msgs.len());
+        let page = fs::read_to_string(path.with_file_name("index.html")).unwrap();
+        assert_eq!(msgs.len(), page.matches("class=\"message").count());
+        assert_eq!(c["last"], msgs.last().unwrap()["date"]);
+        for m in msgs {
+            for r in m["reactions"].as_array().unwrap() {
+                assert!(!r["emoji"].as_str().unwrap().is_empty() && !r["sender"].as_str().unwrap().is_empty());
+                reactions += 1;
+            }
+            for a in m["attachments"].as_array().unwrap() {
+                let file = path.with_file_name(a["path"].as_str().unwrap());
+                match a["missing"].as_bool().unwrap() {
+                    false => assert!(file.is_file(), "{file:?}"),
+                    true => assert!(!file.exists(), "{file:?}"),
+                }
+                *if a["missing"] == true { &mut missing } else { &mut copied } += 1;
+            }
+        }
+    }
+    assert_eq!((reactions, copied, missing), (1, 2, 1));
+    let alice = read(&dir.join("Alice Smith-1/conversation.json"));
+    assert_eq!(alice["participants"], serde_json::json!(["Alice Smith"]));
+    let msgs = alice["messages"].as_array().unwrap();
+    assert!(msgs.iter().any(|m| m["text"] == "hi <b>"), "raw text, not HTML");
+    let hello = msgs.iter().find(|m| m["text"] == "hello").unwrap();
+    assert_eq!(hello["from_me"], true);
+    assert_eq!(hello["sender"], "Me");
+    assert_eq!(hello["reactions"], serde_json::json!([{"emoji": "❤️", "sender": "Alice Smith"}]));
+    assert!(msgs.iter().any(|m| m["unsent"] == true));
+    let audio = msgs.iter().flat_map(|m| m["attachments"].as_array().unwrap()).find(|a| a["kind"] == "audio").unwrap();
+    assert_eq!(audio["path"], "attachments/3-Audio Message.caf", "unencoded");
+    assert_eq!(audio["name"], "Audio Message.caf");
+    assert_eq!(msgs.iter().find(|m| m["text"] == "via sms").unwrap()["date"].as_str().unwrap().len(), 25);
+    assert!(read(&dir.join("Orphaned/conversation.json"))["messages"].as_array().unwrap().len() >= 2);
+}
+
+#[test]
 fn export_messages_attachment_failure_is_counted() {
     let t = Tmp::new("export-messages-fail");
     let b = fixture(&t);

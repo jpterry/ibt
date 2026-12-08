@@ -206,7 +206,7 @@ ibt -b "$O" export "$O/exports" --all
 | Data | Source in the backup | Output |
 |---|---|---|
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
-| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html`, one folder per conversation |
+| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html` and `index.json`, one folder per conversation |
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics` and `.json`, one pair per calendar |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
@@ -260,7 +260,9 @@ Known limits:
 
 ```
 messages/index.html                                  all conversations, newest first
+messages/index.json                                  the same list as JSON
 messages/<title>-<chat id>/index.html                one conversation, oldest message first
+messages/<title>-<chat id>/conversation.json         the same conversation as JSON
 messages/<title>-<chat id>/attachments/<id>-<name>   the attachment files, copied as they are
 messages/Orphaned/index.html                         messages that belong to no chat, if any
 ```
@@ -270,6 +272,8 @@ messages/Orphaned/index.html                         messages that belong to no 
 A conversation page shows the participants and then each message: the sender, the date and time, the text and the attachments. The sender is `Me` for your messages. For others it is the contact name, else the phone number or email. An image, video or audio attachment plays in the page. Other files are links. Tapbacks show under the message they react to, as `<emoji> <sender>`. An unsent message shows `(unsent)`.
 
 The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. A message in both chats shows once. Times use the local time zone of the Mac. Set `TZ` to change it.
+
+JSON: `index.json` is `{"version": 1, "conversations": [...]}`, in the `index.html` order. Each conversation has `title`, `path`, `messages` and `last`. `path` is `<folder>/conversation.json`. `messages` is the message count. `last` is the date of the last message. `conversation.json` is `{"version": 1, "title", "participants", "messages": [...]}`, in the page order. Each message has `date`, `from_me`, `sender`, `text`, `unsent`, `reactions` and `attachments`. A reaction is `{emoji, sender}`. An attachment is `{path, name, kind, missing}`. `path` is `attachments/<id>-<name>`. `kind` is `image`, `video`, `audio` or `other`. `missing` is `true` when the file was not copied, and then no file is at `path`. Dates are RFC 3339 in the local time zone, or `null` when missing. Paths are not URL-encoded.
 
 Known limits:
 

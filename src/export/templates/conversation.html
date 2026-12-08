@@ -37,7 +37,7 @@ h1 { font-size: 1.4rem; margin: .5rem 0; }
 <main>
 {%- for m in messages %}
 <div class="message{% if m.from_me %} from-me{% endif %}">
-<div class="meta"><span class="sender">{{ m.sender }}</span> · <time>{{ m.date }}</time></div>
+<div class="meta"><span class="sender">{{ m.sender }}</span> · <time>{{ m.date|local }}</time></div>
 {%- if m.unsent %}
 <div class="bubble unsent">(unsent)</div>
 {%- elif m.text %}
@@ -46,14 +46,14 @@ h1 { font-size: 1.4rem; margin: .5rem 0; }
 {%- for a in m.attachments %}
 <div class="attachment {{ a.kind }}">
 {%- if a.missing %}<span class="missing">[missing: {{ a.name }}]</span>
-{%- elif a.kind == "image" %}<a href="attachments/{{ a.href }}"><img src="attachments/{{ a.href }}" alt="{{ a.name }}"></a>
-{%- elif a.kind == "video" %}<video controls src="attachments/{{ a.href }}"></video>
-{%- elif a.kind == "audio" %}<audio controls src="attachments/{{ a.href }}"></audio>
-{%- else %}<a href="attachments/{{ a.href }}">{{ a.name }}</a>
+{%- elif a.kind == "image" %}<a href="{{ a.path|href }}"><img src="{{ a.path|href }}" alt="{{ a.name }}"></a>
+{%- elif a.kind == "video" %}<video controls src="{{ a.path|href }}"></video>
+{%- elif a.kind == "audio" %}<audio controls src="{{ a.path|href }}"></audio>
+{%- else %}<a href="{{ a.path|href }}">{{ a.name }}</a>
 {%- endif %}</div>
 {%- endfor %}
 {%- if m.reactions %}
-<div class="reactions">{{ m.reactions|join(" · ") }}</div>
+<div class="reactions">{% for r in m.reactions %}{% if not loop.first %} · {% endif %}{{ r.emoji }} {{ r.sender }}{% endfor %}</div>
 {%- endif %}
 </div>
 {%- endfor %}

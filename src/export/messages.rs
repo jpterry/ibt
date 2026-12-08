@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::Local;
+use chrono::DateTime;
 use imessage_database::{
     message_types::variants::{Tapback, TapbackAction, Variant},
     tables::{
@@ -20,19 +20,63 @@ use imessage_database::{
     },
     util::query_context::QueryContext,
 };
-use minijinja::{Environment, Value, context};
+use minijinja::{Environment, context};
+use serde::Serialize;
 
-use super::{Copies, Exporter, Names, href, safe_name, write};
+use super::{Copies, Exporter, Names, href, rfc3339, safe_name, write, write_json};
 use crate::source::Source;
 
-/// One conversation's page, before rendering.
+/// One conversation: its `conversation.json`, and the data of its page.
+#[derive(Serialize)]
 struct Conversation {
+    #[serde(skip)]
     folder: String,
     title: String,
-    people: Vec<String>,
+    participants: Vec<String>,
     /// Raw date of the newest message, for the index order.
+    #[serde(skip)]
     last: i64,
-    messages: Vec<Value>,
+    messages: Vec<Msg>,
+}
+
+/// The templates format `date` and `path` for display with the `local` and `href` filters,
+/// so the same record is the JSON and the page data.
+#[derive(Serialize)]
+struct Msg {
+    date: Option<String>,
+    from_me: bool,
+    sender: String,
+    text: String,
+    unsent: bool,
+    reactions: Vec<Reaction>,
+    attachments: Vec<File>,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+struct Reaction {
+    emoji: String,
+    sender: String,
+}
+
+#[derive(Serialize)]
+struct File {
+    path: String,
+    name: String,
+    kind: &'static str,
+    missing: bool,
+}
+
+#[derive(Serialize)]
+struct Index<'a> {
+    conversations: Vec<IndexRow<'a>>,
+}
+
+#[derive(Serialize)]
+struct IndexRow<'a> {
+    title: &'a str,
+    path: String,
+    messages: usize,
+    last: Option<String>,
 }
 
 const DB: &str = "HomeDomain/Library/SMS/sms.db";
@@ -97,12 +141,12 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     msgs.dedup_by(|a, b| a.rowid == b.rowid && conv_of(a) == conv_of(b));
 
     // Tapbacks by target GUID, in date order: a removal cancels the earlier add.
-    let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
+    let mut reactions: HashMap<String, Vec<Reaction>> = HashMap::new();
     for m in &msgs {
         let (Variant::Tapback(_, action, kind), Some((_, target))) = (m.variant(), m.clean_associated_guid()) else {
             continue;
         };
-        let r = format!("{} {}", emoji(&kind), sender(m));
+        let r = Reaction { emoji: emoji(&kind), sender: sender(m) };
         let list = reactions.entry(target.to_string()).or_default();
         match action {
             TapbackAction::Added => list.push(r),
@@ -118,11 +162,18 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         let conv = convs.entry(found.map(|(&id, _)| id)).or_insert_with(|| {
             let Some((id, chats_in)) = found else {
                 let title = "Orphaned".to_string();
-                return Conversation { folder: safe_name(&title), title, people: vec![], last: 0, messages: vec![] };
+                return Conversation {
+                    folder: safe_name(&title),
+                    title,
+                    participants: vec![],
+                    last: 0,
+                    messages: vec![],
+                };
             };
-            let people = people(chats_in, &members, &who);
-            let title = title(chats_in, &chats, &people);
-            Conversation { folder: format!("{}-{id}", safe_name(&title)), title, people, last: 0, messages: vec![] }
+            let participants = people(chats_in, &members, &who);
+            let title = title(chats_in, &chats, &participants);
+            let folder = format!("{}-{id}", safe_name(&title));
+            Conversation { folder, title, participants, last: 0, messages: vec![] }
         });
         let mut files = vec![];
         for a in Attachment::from_message(&db, m, &caps)? {
@@ -141,40 +192,49 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
                 MediaType::Audio(_) => "audio",
                 _ => "other",
             };
-            files.push(context! { href => href(&file), name => name, kind => kind, missing => !copied });
+            files.push(File { path: format!("attachments/{file}"), name: name.into(), kind, missing: !copied });
         }
         // U+FFFC marks where an attachment sits in the text; the attachment shows below instead.
         let text = m.text.as_deref().unwrap_or("").replace('\u{FFFC}', "");
         conv.last = conv.last.max(m.date);
-        conv.messages.push(context! {
-            date => local(m),
-            from_me => m.is_from_me(),
-            sender => sender(m),
-            text => text.trim(),
+        conv.messages.push(Msg {
+            date: rfc3339(m.date().ok()),
+            from_me: m.is_from_me(),
+            sender: sender(m),
+            text: text.trim().into(),
             // ponytail: an edited message shows its final text only, not its history.
-            unsent => m.is_fully_unsent(),
-            reactions => reactions.get(&m.guid).cloned().unwrap_or_default(),
-            attachments => files,
+            unsent: m.is_fully_unsent(),
+            reactions: reactions.get(&m.guid).cloned().unwrap_or_default(),
+            attachments: files,
         });
         count += 1;
     }
 
     // ponytail: templates are built in. Upgrade path: a `--templates DIR` flag that loads these two names from DIR.
     let mut env = Environment::new();
+    env.add_filter("local", local);
+    // `href` encodes every character auto-escape would, and auto-escape would also turn `/` into `&#x2f;`.
+    env.add_filter("href", |s: String| minijinja::Value::from_safe_string(href(&s)));
     env.add_template("conversation.html", include_str!("templates/conversation.html"))?;
     env.add_template("index.html", include_str!("templates/index.html"))?;
     let mut index: Vec<&Conversation> = convs.values().collect();
     index.sort_by(|a, b| b.last.cmp(&a.last).then(a.folder.cmp(&b.folder)));
-    let mut rows = vec![];
+    let (mut rows, mut json) = (vec![], vec![]);
     for c in &index {
-        let page = env.get_template("conversation.html")?.render(context! {
-            title => &c.title, participants => &c.people, messages => &c.messages,
-        })?;
+        let page = env.get_template("conversation.html")?.render(minijinja::value::Serde(c))?;
         write(&out.join(&c.folder).join("index.html"), &page)?;
-        let last = c.messages.last().and_then(|m| m.get_attr("date").ok()).unwrap_or_default();
-        rows.push(context! { href => href(&c.folder), title => &c.title, count => c.messages.len(), last => last });
+        write_json(&out.join(&c.folder).join("conversation.json"), c)?;
+        let last = c.messages.last().and_then(|m| m.date.clone());
+        rows.push(context! { href => href(&c.folder), title => &c.title, count => c.messages.len(), last => local(last.clone()) });
+        json.push(IndexRow {
+            title: &c.title,
+            path: format!("{}/conversation.json", c.folder),
+            messages: c.messages.len(),
+            last,
+        });
     }
     write(&out.join("index.html"), &env.get_template("index.html")?.render(context! { conversations => rows })?)?;
+    write_json(&out.join("index.json"), &Index { conversations: json })?;
     Ok(format!(
         "{} conversations, {count} messages, {attached} attachments ({} missing, {} failed)",
         convs.len(),
@@ -221,9 +281,10 @@ fn emoji(t: &Tapback) -> String {
     }
 }
 
-/// Local time, minutes precision.
-fn local(m: &Message) -> String {
-    m.date().map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+/// An RFC 3339 local time shown to the minute, as the pages show it.
+fn local(d: Option<String>) -> String {
+    let d = d.and_then(|d| DateTime::parse_from_rfc3339(&d).ok());
+    d.map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
 #[cfg(test)]
