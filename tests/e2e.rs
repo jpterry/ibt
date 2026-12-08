@@ -535,6 +535,59 @@ fn safari_history_db() -> Vec<u8> {
     )
 }
 
+const HEALTH_DB: &str = "HealthDomain/Health/healthdb_secure.sqlite";
+const HEALTH_SOURCES_DB: &str = "HealthDomain/Health/healthdb.sqlite";
+
+/// Health fixture, from 2024-03-01 00:00 UTC. Steps from two sources on day 1 (phone 100, watch
+/// 120 + 30) and the phone on day 2. Heart rate 1.2 count/s, body mass, two sleep stages, two
+/// resting heart rates, a type the table does not know (9999). A running workout (data 20) with
+/// energy and distance statistics and a route of three points, stored out of time order. An
+/// indoor walk (data 22) with no route, whose distance is only in `total_distance` (km).
+fn health_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE samples (data_id INTEGER PRIMARY KEY, data_type INTEGER, start_date REAL, end_date REAL);
+         CREATE TABLE quantity_samples (data_id INTEGER PRIMARY KEY, quantity REAL, original_quantity REAL, original_unit INTEGER);
+         CREATE TABLE category_samples (data_id INTEGER PRIMARY KEY, value INTEGER);
+         CREATE TABLE objects (data_id INTEGER PRIMARY KEY, provenance INTEGER);
+         CREATE TABLE data_provenances (ROWID INTEGER PRIMARY KEY, source_id INTEGER);
+         CREATE TABLE workouts (data_id INTEGER PRIMARY KEY, total_distance REAL);
+         CREATE TABLE workout_activities (ROWID INTEGER PRIMARY KEY, owner_id INTEGER, is_primary_activity INTEGER,
+            activity_type INTEGER, location_type INTEGER, duration REAL);
+         CREATE TABLE workout_statistics (ROWID INTEGER PRIMARY KEY, workout_activity_id INTEGER, data_type INTEGER, quantity REAL);
+         CREATE TABLE associations (ROWID INTEGER PRIMARY KEY, destination_object_id INTEGER, source_object_id INTEGER);
+         CREATE TABLE data_series (data_id INTEGER PRIMARY KEY, hfd_key INTEGER);
+         CREATE TABLE location_series_data (series_identifier INTEGER, timestamp REAL, longitude REAL, latitude REAL, altitude REAL);
+         INSERT INTO data_provenances VALUES (1, 1), (2, 2);
+         INSERT INTO samples VALUES
+            (1, 7, 730947600, 730947660), (2, 7, 730947600, 730947660), (3, 7, 730951200, 730951260),
+            (4, 7, 731034000, 731034060), (5, 5, 730947600, 730947600), (6, 3, 730947600, 730947600),
+            (7, 63, 730947600, 730949400), (8, 63, 730949400, 730951200), (9, 9999, 730947600, 730947600),
+            (10, 118, 730947600, 730947600), (11, 118, 730951200, 730951200),
+            (20, 79, 730980000, 730981800), (21, 102, 730980000, 730981800), (22, 79, 731070000, 731071800);
+         INSERT INTO quantity_samples VALUES
+            (1, 100, NULL, NULL), (2, 120, NULL, NULL), (3, 30, NULL, NULL), (4, 50, NULL, NULL), (5, 1.2, 72, 1),
+            (6, 70.5, NULL, NULL), (9, 1, NULL, NULL), (10, 60, NULL, NULL), (11, 62, NULL, NULL);
+         INSERT INTO category_samples VALUES (7, 4), (8, 5);
+         INSERT INTO objects VALUES (1, 1), (2, 2), (3, 2), (4, 1), (5, 2), (6, 1), (7, 2), (8, 2), (9, 1), (10, 2),
+            (11, 2), (20, 2), (21, 2), (22, 1);
+         INSERT INTO workouts VALUES (20, NULL), (22, 1.2);
+         INSERT INTO workout_activities VALUES (1, 20, 1, 37, 3, 1700), (2, 22, 1, 52, 2, 1800);
+         INSERT INTO workout_statistics VALUES (1, 1, 10, 250.5), (2, 1, 8, 5000), (3, 2, 10, 100);
+         INSERT INTO associations VALUES (1, 20, 21);
+         INSERT INTO data_series VALUES (21, 777);
+         INSERT INTO location_series_data VALUES
+            (777, 730980060, -0.1, 51.51, 12.5), (777, 730980000, -0.12, 51.5, 10), (777, 730980120, -0.08, 51.52, 15);",
+    )
+}
+
+/// The source names. The watch name needs CSV quoting.
+fn health_sources_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE sources (ROWID INTEGER PRIMARY KEY, name TEXT);
+         INSERT INTO sources VALUES (1, 'Phone'), (2, 'Watch, \"A\"');",
+    )
+}
+
 const REM_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-AAAA.sqlite";
 const REM_EMPTY_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-BBBB.sqlite";
 
@@ -816,6 +869,9 @@ fn contents() -> Vec<(String, Item)> {
         (p(SAFARI_HISTORY_DB), Item::File(safari_history_db(), 3)),
         (p(REM_DB), Item::File(reminders_db(), 3)),
         (p(REM_EMPTY_DB), Item::File(sqlite_bytes(REM_SCHEMA), 3)),
+        (p("HealthDomain/Health"), Item::Dir),
+        (p(HEALTH_DB), Item::File(health_db(), 3)),
+        (p(HEALTH_SOURCES_DB), Item::File(health_sources_db(), 3)),
         (p("CameraRollDomain/Media/DCIM"), Item::Dir),
         (p(DCIM), Item::Dir),
         (p("CameraRollDomain/Media/PhotoData"), Item::Dir),
@@ -1116,8 +1172,8 @@ fn read_only_commands_take_extract_folder() {
     assert!(info.contains("Test Phone") && info.contains("encrypted: no (extract folder)"), "{info}");
     let line = |t: &str| t.lines().find(|l| l.starts_with("domain types:")).map(String::from);
     let want = line(&ok(&b, &["info"]));
-    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media, AppDomainGroup.
-    assert_eq!(want.as_deref(), Some("domain types: 8"));
+    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media, AppDomainGroup, Health.
+    assert_eq!(want.as_deref(), Some("domain types: 9"));
     assert_eq!(line(&info), want, "{info}");
     // index.tsv does not record the protection class.
     let long = ok_nopw(&ex, &["ls", "-l", "--kind", "file"]);
@@ -1230,7 +1286,7 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, `exports/`, and the export index.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 14] = [
+    const DATA: [&str; 15] = [
         "contacts",
         "messages",
         "calendar",
@@ -1241,6 +1297,7 @@ fn split(out: &Path) -> (Files, Files) {
         "whatsapp",
         "voice-memos",
         "safari",
+        "health",
         "photos",
         "exports",
         "index.html",
@@ -1589,6 +1646,7 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("VoiceMemos")
             && !n.contains("/Safari")
             && !n.contains("group.com.apple.reminders")
+            && !n.contains("HealthDomain")
             && !n.contains("CameraRollDomain/Media/")
     });
     c
@@ -2216,6 +2274,137 @@ fn export_all_leaves_photos_out() {
 }
 
 #[test]
+fn export_health() {
+    let t = Tmp::new("export-health");
+    let out = export_both(&t, &["health"]);
+    let dir = out.join("health");
+    let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+    let json = |f: &str| -> serde_json::Value { serde_json::from_str(&read(f)).unwrap() };
+    // The unknown type 9999 is counted, not written. Workouts and routes are not sample files.
+    assert_eq!(
+        list(&dir),
+        [
+            "body_mass.csv",
+            "body_mass.json",
+            "daily.csv",
+            "daily.json",
+            "heart_rate.csv",
+            "heart_rate.json",
+            "resting_heart_rate.csv",
+            "resting_heart_rate.json",
+            "sleep.csv",
+            "sleep.json",
+            "steps.csv",
+            "steps.json",
+            "workouts.csv",
+            "workouts.json"
+        ]
+    );
+    assert_eq!(
+        read("steps.csv"),
+        "start,end,value,unit,source\n\
+         2024-03-01 01:00:00,2024-03-01 01:01:00,100,count,Phone\n\
+         2024-03-01 01:00:00,2024-03-01 01:01:00,120,count,\"Watch, \"\"A\"\"\"\n\
+         2024-03-01 02:00:00,2024-03-01 02:01:00,30,count,\"Watch, \"\"A\"\"\"\n\
+         2024-03-02 01:00:00,2024-03-02 01:01:00,50,count,Phone\n"
+    );
+    let steps = json("steps.json");
+    assert_eq!(steps["version"], 1);
+    assert_eq!((steps["type"].as_str(), steps["unit"].as_str()), (Some("steps"), Some("count")));
+    assert_eq!(steps["samples"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        steps["samples"][0],
+        serde_json::json!({"start": "2024-03-01T01:00:00+00:00", "end": "2024-03-01T01:01:00+00:00", "value": 100.0, "source": "Phone"})
+    );
+    // Stored as count/s, written as count/min.
+    assert_eq!(
+        read("heart_rate.csv"),
+        "start,end,value,unit,source\n2024-03-01 01:00:00,2024-03-01 01:00:00,72,count/min,\"Watch, \"\"A\"\"\"\n"
+    );
+    assert_eq!(json("heart_rate.json")["samples"][0]["value"], 72.0);
+    assert_eq!(
+        read("body_mass.csv"),
+        "start,end,value,unit,source\n2024-03-01 01:00:00,2024-03-01 01:00:00,70.5,kg,Phone\n"
+    );
+    // A category writes the name of its value.
+    assert_eq!(
+        read("sleep.csv"),
+        "start,end,value,unit,source\n\
+         2024-03-01 01:00:00,2024-03-01 01:30:00,deep,,\"Watch, \"\"A\"\"\"\n\
+         2024-03-01 01:30:00,2024-03-01 02:00:00,REM,,\"Watch, \"\"A\"\"\"\n"
+    );
+    let sleep = json("sleep.json");
+    assert_eq!((sleep["type"].as_str(), sleep["unit"].as_str()), (Some("sleep"), Some("")));
+    assert_eq!(sleep["samples"][1]["value"], "REM");
+    // Steps per day come from the source with the highest total, so a phone and a watch do not count twice.
+    assert_eq!(
+        read("daily.csv"),
+        "date,steps,distance_m,active_energy_kcal,flights,exercise_min,resting_heart_rate\n\
+         2024-03-01,150,,,,,61\n\
+         2024-03-02,50,,,,,\n"
+    );
+    assert_eq!(
+        json("daily.json")["days"],
+        serde_json::json!([
+            {"date": "2024-03-01", "steps": 150.0, "distance_m": null, "active_energy_kcal": null, "flights": null,
+             "exercise_min": null, "resting_heart_rate": 61.0},
+            {"date": "2024-03-02", "steps": 50.0, "distance_m": null, "active_energy_kcal": null, "flights": null,
+             "exercise_min": null, "resting_heart_rate": null}
+        ])
+    );
+    let gpx = "routes/2024-03-01_100000-running.gpx";
+    assert_eq!(
+        read("workouts.csv"),
+        format!(
+            "start,end,duration_s,activity,distance_m,energy_kcal,source,indoor,route\n\
+             2024-03-01 10:00:00,2024-03-01 10:30:00,1700,running,5000,250.5,\"Watch, \"\"A\"\"\",no,{gpx}\n\
+             2024-03-02 11:00:00,2024-03-02 11:30:00,1800,walking,1200,100,Phone,yes,\n"
+        )
+    );
+    let w = json("workouts.json");
+    assert_eq!(
+        w["workouts"][0],
+        serde_json::json!({"start": "2024-03-01T10:00:00+00:00", "end": "2024-03-01T10:30:00+00:00",
+            "duration_s": 1700.0, "activity": "running", "distance_m": 5000.0, "energy_kcal": 250.5,
+            "source": "Watch, \"A\"", "indoor": false, "route": gpx})
+    );
+    assert!(w["workouts"][1]["route"].is_null());
+    assert_eq!(list(&dir.join("routes")), ["2024-03-01_100000-running.gpx"]);
+    let route = read(gpx);
+    assert!(
+        route.starts_with(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"ibt\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"
+        ),
+        "{route}"
+    );
+    let points: Vec<_> = route.lines().filter(|l| l.contains("<trkpt")).map(str::trim).collect();
+    assert_eq!(
+        points,
+        [
+            "<trkpt lat=\"51.5\" lon=\"-0.12\"><ele>10</ele><time>2024-03-01T10:00:00Z</time></trkpt>",
+            "<trkpt lat=\"51.51\" lon=\"-0.1\"><ele>12.5</ele><time>2024-03-01T10:01:00Z</time></trkpt>",
+            "<trkpt lat=\"51.52\" lon=\"-0.08\"><ele>15</ele><time>2024-03-01T10:02:00Z</time></trkpt>"
+        ]
+    );
+    assert!(route.trim_end().ends_with("</gpx>"), "{route}");
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "health"]);
+    assert!(text.contains("health: 10 samples in 5 types, 2 workouts (1 routes), 1 unknown types skipped\n"), "{text}");
+    assert!(!text.contains("Phone") && !text.contains("Watch"), "{text}");
+}
+
+#[test]
+fn export_all_leaves_health_out() {
+    let t = Tmp::new("export-all-health");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    assert!(!out.join("health").exists(), "--all must not export health");
+    let line = text.lines().find(|l| l.starts_with("  health     ")).expect("a health line in the estimate");
+    assert!(line.starts_with("  health     not in --all (") && line.ends_with("B)"), "{line}");
+    assert!(!text.lines().any(|l| l.starts_with("health: ")), "{text}");
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -2323,7 +2512,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, reminders, calls, voicemail, notes, whatsapp, voice-memos, safari, photos"
+            "name the data to export, or use --all: contacts, messages, calendar, reminders, calls, voicemail, notes, whatsapp, voice-memos, safari, health, photos"
         ),
         "{err}"
     );
@@ -2482,7 +2671,7 @@ fn export_index() {
     // Every type, with the counts of its summary line. A later run replaces the index.
     let all = t.0.join("all");
     ok(&b, &["export", all.to_str().unwrap(), "--all"]);
-    ok(&b, &["export", all.to_str().unwrap(), "photos"]);
+    ok(&b, &["export", all.to_str().unwrap(), "health", "photos"]);
     let counts: Vec<_> = index_json(&all)["exports"]
         .as_array()
         .unwrap()
@@ -2508,6 +2697,7 @@ fn export_index() {
                 "safari/bookmarks.html",
                 serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2, "history_visits": 3})
             ),
+            ("health", "health/daily.csv", serde_json::json!({"samples": 10, "types": 5, "workouts": 2})),
             ("photos", "photos/photos.csv", serde_json::json!({"photos": 7, "videos": 1})),
         ]
         .map(|(a, b, c)| (a.to_string(), b.to_string(), c))

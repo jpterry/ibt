@@ -14,6 +14,7 @@ pub mod calendar;
 pub mod calls;
 mod chat;
 pub mod contacts;
+pub mod health;
 mod index;
 pub mod messages;
 pub mod notes;
@@ -40,6 +41,7 @@ pub enum Data {
     #[value(name = "voice-memos")]
     VoiceMemos,
     Safari,
+    Health,
     Photos,
 }
 
@@ -68,13 +70,14 @@ impl Data {
             Data::Whatsapp => &whatsapp::Whatsapp,
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
+            Data::Health => &health::Health,
             Data::Photos => &photos::Photos { deleted: false },
         }
     }
 
-    /// Photos can be hundreds of GB, so `--all` leaves them out: the user names them.
+    /// Photos can be hundreds of GB and health is millions of rows, so `--all` leaves them out: the user names them.
     pub fn in_all(&self) -> bool {
-        *self != Data::Photos
+        !matches!(self, Data::Health | Data::Photos)
     }
 }
 

@@ -140,7 +140,7 @@ fn html(nodes: &[Node], depth: usize, s: &mut String) {
 }
 
 /// Not `notes::esc`: that one turns every `/` into an entity, which makes URLs unreadable.
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 

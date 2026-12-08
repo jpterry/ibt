@@ -60,15 +60,15 @@ enum Cmd {
         filter: Filter,
     },
     /// Write app data as plain files into OUT/<data>: contacts, messages, calendar, reminders,
-    /// calls, voicemail, notes, whatsapp, voice-memos, safari and photos. Name the DATA, or use --all for every
-    /// type but photos. -b takes a backup or an extract folder.
+    /// calls, voicemail, notes, whatsapp, voice-memos, safari, health and photos. Name the DATA, or use --all for
+    /// every type but health and photos. -b takes a backup or an extract folder.
     /// OUT can be an extract folder or a folder in it, such as X/exports, but not its files
     /// folder or a backup folder. Output is plaintext: point OUT inside an encrypted disk image.
     Export {
         out: PathBuf,
         data: Vec<export::Data>,
-        /// Export every type but photos, which can be hundreds of GB: name photos to export them.
-        /// The estimate still shows their size. Can be very large.
+        /// Export every type but health and photos, which can be millions of rows or hundreds of GB:
+        /// name them to export them. The estimate still shows their size. Can be very large.
         #[arg(long, conflicts_with = "data")]
         all: bool,
         /// Print the size estimate and stop. Writes nothing to OUT.

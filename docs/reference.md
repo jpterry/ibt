@@ -187,6 +187,7 @@ The bytes are the same either way. The modified time can differ. A clone keeps t
 | Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
 | Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
 | Look up a page you visited | `safari` | Open `safari/history.csv` in a spreadsheet. One row per visit. |
+| Chart your steps, heart rate, sleep and workouts | `health` | `health/daily.csv` and the other CSV files in a spreadsheet. Open a route `.gpx` in a map app. Not in `--all`. |
 | Keep your photos and videos | `photos` | The files in `photos/<year>/` in any viewer. `photos.csv` lists dates, places and albums. Not in `--all`. |
 | Read the data from a script | any type | the `.json` files |
 
@@ -194,7 +195,7 @@ The input can be a recent backup or an old one from a phone that you no longer h
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
-ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except photos
+ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except health and photos
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
@@ -205,6 +206,7 @@ ibt -b "$B" export /Volumes/vault/apps notes
 ibt -b "$B" export /Volumes/vault/apps whatsapp
 ibt -b "$B" export /Volumes/vault/apps voice-memos
 ibt -b "$B" export /Volumes/vault/apps safari
+ibt -b "$B" export /Volumes/vault/apps health       # not in --all
 ibt -b "$B" export /Volumes/vault/apps photos       # not in --all
 ```
 
@@ -230,9 +232,10 @@ ibt -b "$O" export "$O/exports" --all
 | `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
 | `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
 | `safari` | `HomeDomain/Library/Safari/Bookmarks.db` and `History.db` | `safari/bookmarks.html`, `bookmarks.json`, `history.csv` and `history.json` |
+| `health` | `HealthDomain/Health/healthdb_secure.sqlite`, source names in `HealthDomain/Health/healthdb.sqlite` | `health/<type>.csv` and `.json` per type, `daily.csv`, `daily.json`, `workouts.csv`, `workouts.json` and `routes/<start>-<activity>.gpx` |
 | `photos` | `CameraRollDomain/Media/PhotoData/Photos.sqlite`, originals in `CameraRollDomain/Media` | `photos/<year>/` files, `photos.csv` and `photos.json` |
 
-Name the data to export, or pass `--all` for every type except `photos`. Photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
+Name the data to export, or pass `--all` for every type except `health` and `photos`. Health data can be millions of rows and photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
 `export` first prints a size estimate for the selected types, from the backup's file list. It decrypts nothing but Manifest.db. `--estimate` prints it and stops: nothing is made in OUT, and a backup without the data does not fail.
 
@@ -242,10 +245,11 @@ estimate (from the backup list, can be a little high):
   messages   76.0 GB
   calls      not in this backup
   total      76.2 GB
+  health     not in --all (820 MB)
   photos     not in --all (48.3 GB)
 ```
 
-With `--all`, the last line shows the size of the photos that `--all` leaves out. It is not in the total.
+With `--all`, the last lines show the size of each type that `--all` leaves out. It is not in the total.
 
 The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder. Sizes below 1 GB are rounded down.
 
@@ -268,6 +272,7 @@ After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `ind
 | `notes` | `notes/index.html` | `notes` |
 | `voice-memos` | `voice-memos/voice-memos.csv` | `voice_memos` |
 | `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list`, `history_visits` |
+| `health` | `health/daily.csv` | `samples`, `types`, `workouts` |
 | `photos` | `photos/photos.csv` | `photos`, `videos` |
 
 The counts come from the JSON of each type. A JSON file that is missing or cannot be read gives counts of 0.
@@ -551,6 +556,57 @@ JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`
 The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. When the backup has `History.db`, the line ends with `, <v> history visits`. Open tabs, iCloud tabs and passwords are not exported.
 
 History has one row per visit, oldest first. The date is local time. `loaded` is `yes` or `no`. A visit that is a redirect step stays in the list. A backup with no `History.db` writes no history files. JSON: `{"version": 1, "visits": [{date, title, url, loaded}]}`, with `loaded` as `true` or `false`.
+
+### health
+
+Not in `--all`. Name it: `export OUT health`. A Health database with years of watch data holds millions of samples.
+
+```
+health/<type>.csv         start,end,value,unit,source     one file per type that has samples
+health/<type>.json        the same samples as JSON
+health/daily.csv          date,steps,distance_m,active_energy_kcal,flights,exercise_min,resting_heart_rate
+health/daily.json         the same days as JSON
+health/workouts.csv       start,end,duration_s,activity,distance_m,energy_kcal,source,indoor,route
+health/workouts.json      the same workouts as JSON
+health/routes/<start>-<activity>.gpx    the route of a workout, GPX 1.1
+```
+
+The types and their units:
+
+| Type | Unit |
+|---|---|
+| `steps` | count |
+| `distance` (walking and running) | m |
+| `active_energy` | kcal |
+| `resting_energy` | kcal |
+| `flights_climbed` | count |
+| `exercise_minutes` | min |
+| `stand_hours` | `stood` or `idle` |
+| `heart_rate` | count/min |
+| `resting_heart_rate` | count/min |
+| `walking_heart_rate_average` | count/min |
+| `heart_rate_variability` (SDNN) | ms |
+| `vo2_max` | mL/(kg*min) |
+| `blood_oxygen` | % |
+| `respiratory_rate` | count/min |
+| `body_mass` | kg |
+| `height` | m |
+| `sleep` | `in_bed`, `asleep`, `awake`, `core`, `deep` or `REM` |
+| `mindful_minutes` | `mindful` (the time is the session) |
+
+- iOS stores each type as a number that is not public. ibt knows only the numbers in the table, which were checked on a real backup. A sample of another type is not written. The summary counts those types. Body fat, blood pressure, blood glucose and menstrual flow are not in the table yet: the backup that was checked had no samples of them.
+- A category type writes the name of its value. A value that is not in the table is written as its number.
+- Values are rounded to 6 decimals. Times are local, like the other CSV files.
+- `source`: the app or device that wrote the sample. Empty when it is unknown.
+- `daily.csv`: one row per local day that has one of these values. The sums take the source with the highest total that day. A phone and a watch both count steps, and Health does not add them up. A day that is split between two devices can be a little low. `resting_heart_rate` is the mean of the day. An empty cell means no samples.
+- `workouts.csv`: `distance_m` is from the walking, running or cycling statistics of the workout, else from the total distance that iOS stored. `energy_kcal` is the active energy. `indoor` is `yes` for an indoor workout. `route` is relative to `health/`, empty when the workout has no route.
+- A route file has one `<trkpt>` per location with `lat`, `lon`, `<ele>` (m) and `<time>` (UTC). Two workouts that start in the same second get `-<id>` added to the name of the second route.
+
+JSON: `{"version": 1, "type": ..., "unit": ..., "samples": [{start, end, value, source}]}` per type. `value` is a number, or a string for a category type. `daily.json` is `{"version": 1, "days": [{date, steps, distance_m, active_energy_kcal, flights, exercise_min, resting_heart_rate}]}`. `workouts.json` is `{"version": 1, "workouts": [{start, end, duration_s, activity, distance_m, energy_kcal, source, indoor, route}]}`. A missing date, number or route is `null`.
+
+Not exported: the points inside a sample (for example the heart rate a watch records every few seconds during a workout), ECGs, clinical records, medications, state of mind and audiograms.
+
+The summary line is `<s> samples in <t> types, <w> workouts (<r> routes), <u> unknown types skipped`.
 
 ### photos
 

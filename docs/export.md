@@ -97,13 +97,13 @@ Some places to start:
 | Notes | `AppDomainGroup-group.com.apple.notes` |
 | An app's data | `AppDomain-<app id>` |
 
-To read the app data without the raw databases, use `export`. It writes messages, notes and WhatsApp chats as web pages, contacts as vCard, calendars and reminders as iCalendar, and calls and voicemail as CSV. It copies voice memos with a CSV list, and Safari bookmarks and the Reading List as a bookmarks file that browsers import, and the Safari history as CSV. It copies photos and videos into year folders with a CSV list. Every export also writes JSON. Each run writes `OUT/index.html`, a start page that links to each export in OUT. [Uses and formats](reference.md#export-app-data).
+To read the app data without the raw databases, use `export`. It writes messages, notes and WhatsApp chats as web pages, contacts as vCard, calendars and reminders as iCalendar, and calls and voicemail as CSV. It copies voice memos with a CSV list, and Safari bookmarks and the Reading List as a bookmarks file that browsers import, and the Safari history as CSV. It writes Health samples, daily totals and workouts as CSV, and workout routes as GPX. It copies photos and videos into year folders with a CSV list. Every export also writes JSON. Each run writes `OUT/index.html`, a start page that links to each export in OUT. [Uses and formats](reference.md#export-app-data).
 
 To read messages as web pages, first check the size with `ibt -b "$O" export "$O/exports" messages --estimate`. It writes nothing.
 
 Then run `ibt -b "$O" export "$O/exports" messages`. It needs no password. It writes one HTML page per conversation, with the attachments beside it, in `$O/exports/messages`. It does not change the extract.
 
-`export` has no default: name the data or use `--all`, because exports can be very large. `--all` exports every type except `photos`. Photos are often tens of GB, so name them to export them: `ibt -b "$O" export "$O/exports" photos`. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
+`export` has no default: name the data or use `--all`, because exports can be very large. `--all` exports every type except `health` and `photos`. Health data can be millions of rows and photos are often tens of GB, so name them to export them: `ibt -b "$O" export "$O/exports" health photos`. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
 
 ## 8. Eject when done
 

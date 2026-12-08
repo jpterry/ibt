@@ -152,6 +152,34 @@ fn entry(d: Data, dir: &Path) -> Export {
             }
             ("bookmarks.html", counts)
         }
+        Data::Health => {
+            // A type file can be hundreds of MB: count its samples without keeping them.
+            #[derive(serde::Deserialize)]
+            struct Samples {
+                samples: Vec<serde::de::IgnoredAny>,
+            }
+            let count = |p: &Path| -> Option<usize> {
+                let f = std::io::BufReader::new(fs::File::open(p).ok()?);
+                serde_json::from_reader::<_, Samples>(f).ok().map(|s| s.samples.len())
+            };
+            let per_type: Vec<_> = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "json")
+                        && !matches!(p.file_stem().and_then(|s| s.to_str()), Some("daily" | "workouts"))
+                })
+                .collect();
+            let samples = per_type.iter().filter_map(|p| count(p)).sum();
+            let counts = vec![
+                ("samples", samples),
+                ("types", per_type.len()),
+                ("workouts", len(&json("workouts.json")["workouts"])),
+            ];
+            ("daily.csv", counts)
+        }
         Data::Photos => {
             let p = items(&json("photos.json")["photos"]);
             let videos = p.iter().filter(|p| p["kind"] == "video").count();
