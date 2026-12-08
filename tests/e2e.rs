@@ -1995,10 +1995,9 @@ fn export_messages_json() {
                 reactions += 1;
             }
             for a in m["attachments"].as_array().unwrap() {
-                let file = path.with_file_name(a["path"].as_str().unwrap());
                 match a["missing"].as_bool().unwrap() {
-                    false => assert!(file.is_file(), "{file:?}"),
-                    true => assert!(!file.exists(), "{file:?}"),
+                    false => assert!(path.with_file_name(a["path"].as_str().unwrap()).is_file(), "{a}"),
+                    true => assert!(a["path"].is_null(), "a missing attachment has no path: {a}"),
                 }
                 *if a["missing"] == true { &mut missing } else { &mut copied } += 1;
             }

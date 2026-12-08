@@ -60,7 +60,8 @@ struct Reaction {
 
 #[derive(Serialize)]
 struct File {
-    path: String,
+    /// `None` when the file was not copied, so the JSON never points at a file that is not there.
+    path: Option<String>,
     name: String,
     kind: &'static str,
     missing: bool,
@@ -192,7 +193,8 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
                 MediaType::Audio(_) => "audio",
                 _ => "other",
             };
-            files.push(File { path: format!("attachments/{file}"), name: name.into(), kind, missing: !copied });
+            let path = copied.then(|| format!("attachments/{file}"));
+            files.push(File { path, name: name.into(), kind, missing: !copied });
         }
         // U+FFFC marks where an attachment sits in the text; the attachment shows below instead.
         let text = m.text.as_deref().unwrap_or("").replace('\u{FFFC}', "");
