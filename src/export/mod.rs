@@ -3,7 +3,7 @@
 use std::{fmt::Display, fs, io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, SecondsFormat, Utc};
 use clap::ValueEnum;
 use serde::Serialize;
 
@@ -200,7 +200,7 @@ pub fn write_json(path: &Path, body: &impl Serialize) -> Result<()> {
 
 /// RFC 3339 in local time with offset, to the second. None stays None (JSON null).
 pub fn rfc3339(d: Option<DateTime<Utc>>) -> Option<String> {
-    d.map(|d| d.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S%:z").to_string())
+    d.map(|d| d.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Secs, false))
 }
 
 /// A path component as a relative URL. `safe_name` already removed `/`; these are the characters

@@ -180,18 +180,6 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
 | Read the data from a script | any type | the `.json` files |
 
-### JSON
-
-Every export also writes JSON beside its other files. There is no flag. A backup and its extract folder give the same bytes.
-
-- One top-level object. Its first key is `"version": 1`.
-- Keys are `snake_case`. The file is pretty-printed with 2-space indent and a final newline.
-- A time is RFC 3339 in the local time zone of the Mac, with its offset, to the second: `2026-12-07T14:03:00-08:00`. `TZ` changes it. A missing or invalid date is `null`.
-- Missing text is `""`. A yes/no value is `true` or `false`. A count or duration is a number.
-- A file path is relative to the JSON file.
-
-The fields of each file are listed under its data type.
-
 The input can be a recent backup or an old one from a phone that you no longer have.
 
 ```sh
@@ -239,6 +227,18 @@ estimate (from the backup list, can be a little high):
 The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder. Sizes below 1 GB are rounded down.
 
 Each data type gets its own folder, `OUT/<data>`. After the estimate, `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+
+### JSON
+
+Every export also writes JSON beside its other files. There is no flag. A backup and its extract folder give the same bytes.
+
+- One top-level object. Its first key is `"version": 1`.
+- Keys are `snake_case`. The file is pretty-printed with 2-space indent and a final newline.
+- A time is RFC 3339 in the local time zone of the Mac, with its offset, to the second: `2026-12-07T14:03:00-08:00`. `TZ` changes it. A missing or invalid date is `null`.
+- Missing text is `""`. A yes/no value is `true` or `false`. A count or duration is a number.
+- A file path is relative to the JSON file.
+
+The fields of each file are listed under its data type.
 
 ### contacts
 
@@ -332,6 +332,8 @@ voicemail/voicemail.csv                       date,number,name,duration_s,trashe
 - `duration_s`: whole seconds, rounded down.
 - `trashed`: `yes` for a voicemail in the Deleted folder. It is exported like the others.
 - `file`: the audio file name, or empty when the audio is not in the backup.
+
+JSON: `voicemail/voicemail.json` is `{"version": 1, "voicemails": [...]}`. Each voicemail has `date`, `number`, `name`, `duration_s`, `trashed` and `file`, in the CSV order. `trashed` is `true` or `false`. `date` is RFC 3339 or `null`. `file` is the audio file name beside the JSON, or `null` when the audio is not in the backup.
 
 Rows are sorted by date. A voicemail with a missing or invalid date has an empty `date` field, `unknown-date` in its file name, and comes last. `voicemail.csv` is written even when no audio is in the backup. With no voicemails it holds the header only.
 

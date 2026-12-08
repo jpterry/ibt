@@ -1,11 +1,10 @@
-//! Call history as one CSV file.
+//! Call history as one CSV file and one JSON file.
 
 use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, types::Value};
-
 use serde::Serialize;
 
 use super::{Exporter, Names, cocoa, csv_row, rfc3339, write, write_json};

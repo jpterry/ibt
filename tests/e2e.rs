@@ -1564,6 +1564,39 @@ fn export_calls_empty_table_writes_header() {
 }
 
 #[test]
+fn export_voicemail_json() {
+    let t = Tmp::new("export-voicemail-json");
+    let out = export_both(&t, &["voicemail"]);
+    let dir = out.join("voicemail");
+    let csv = fs::read_to_string(dir.join("voicemail.csv")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("voicemail.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let list = json["voicemails"].as_array().unwrap();
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(|l| parse_csv_line(l)).collect();
+    assert_eq!(list.len(), rows.len());
+    for (v, r) in list.iter().zip(&rows) {
+        assert_eq!(v["number"], r[1].as_str());
+        assert_eq!(v["name"], r[2].as_str());
+        assert_eq!(v["duration_s"], r[3].parse::<i64>().unwrap());
+        assert_eq!(v["trashed"], r[4] == "yes");
+        match v["date"].as_str() {
+            None => assert_eq!(r[0], ""),
+            Some(d) => assert_eq!(d.replace('T', " ").strip_suffix("+00:00").unwrap(), r[0]),
+        }
+        match v["file"].as_str() {
+            None => assert_eq!(r[5], ""),
+            Some(f) => {
+                assert_eq!(f, r[5]);
+                assert!(dir.join(f).exists());
+            }
+        }
+    }
+    assert!(list.iter().any(|v| v["file"].is_null()));
+    assert!(list.iter().any(|v| v["file"].is_string()));
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -1607,7 +1640,7 @@ fn export_voicemail_summary_and_failed_audio() {
     assert!(stdout.contains("voicemail: 2 voicemails (1 missing, 1 failed)"), "{stdout}");
     let line = stderr.lines().find(|l| l.starts_with("voicemail: audio 1: ")).expect("a line for voicemail 1");
     assert!(!line.contains("Alice") && !line.contains("+1555") && !line.contains('/'), "{line}");
-    assert_eq!(list(&out.join("voicemail")), ["voicemail.csv"], "no half-written file");
+    assert_eq!(list(&out.join("voicemail")), ["voicemail.csv", "voicemail.json"], "no half-written file");
     let csv = fs::read_to_string(out.join("voicemail/voicemail.csv")).unwrap();
     assert!(csv.lines().skip(1).all(|l| l.ends_with(',')), "{csv}");
 }
@@ -1636,7 +1669,7 @@ fn export_voicemail_undated_audio_name() {
     let b = with_voicemail(&t, "(1, NULL, '+15550101234', 5, 0)");
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
-    assert_eq!(list(&out.join("voicemail")), ["unknown-date-Alice Smith-1.amr", "voicemail.csv"]);
+    assert_eq!(list(&out.join("voicemail")), ["unknown-date-Alice Smith-1.amr", "voicemail.csv", "voicemail.json"]);
 }
 
 #[test]
@@ -1645,7 +1678,7 @@ fn export_voicemail_unknown_sender_names_the_file_by_number() {
     let b = with_voicemail(&t, "(1, 1709301600, '+15550100077', 5, 0)");
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
-    assert_eq!(list(&out.join("voicemail")), ["2024-03-01_1400-+15550100077-1.amr", "voicemail.csv"]);
+    assert_eq!(list(&out.join("voicemail")), ["2024-03-01_1400-+15550100077-1.amr", "voicemail.csv", "voicemail.json"]);
 }
 
 #[test]
