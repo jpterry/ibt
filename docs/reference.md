@@ -186,6 +186,7 @@ The bytes are the same either way. The modified time can differ. A clone keeps t
 | Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
 | Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
 | Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
+| Look up a page you visited | `safari` | Open `safari/history.csv` in a spreadsheet. One row per visit. |
 | Keep your photos and videos | `photos` | The files in `photos/<year>/` in any viewer. `photos.csv` lists dates, places and albums. Not in `--all`. |
 | Read the data from a script | any type | the `.json` files |
 
@@ -228,7 +229,7 @@ ibt -b "$O" export "$O/exports" --all
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
 | `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
 | `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
-| `safari` | `HomeDomain/Library/Safari/Bookmarks.db` | `safari/bookmarks.html` and `bookmarks.json` |
+| `safari` | `HomeDomain/Library/Safari/Bookmarks.db` and `History.db` | `safari/bookmarks.html`, `bookmarks.json`, `history.csv` and `history.json` |
 | `photos` | `CameraRollDomain/Media/PhotoData/Photos.sqlite`, originals in `CameraRollDomain/Media` | `photos/<year>/` files, `photos.csv` and `photos.json` |
 
 Name the data to export, or pass `--all` for every type except `photos`. Photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
@@ -266,7 +267,7 @@ After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `ind
 | `voicemail` | `voicemail/voicemail.csv` | `voicemails` |
 | `notes` | `notes/index.html` | `notes` |
 | `voice-memos` | `voice-memos/voice-memos.csv` | `voice_memos` |
-| `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list` |
+| `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list`, `history_visits` |
 | `photos` | `photos/photos.csv` | `photos`, `videos` |
 
 The counts come from the JSON of each type. A JSON file that is missing or cannot be read gives counts of 0.
@@ -531,11 +532,13 @@ Audio that is not in the backup is missing. Audio that cannot be read or decrypt
 
 ### safari
 
-Output: `safari/bookmarks.html` and `safari/bookmarks.json`.
+Output: `safari/bookmarks.html`, `safari/bookmarks.json`, `safari/history.csv` and `safari/history.json`.
 
 ```
 safari/bookmarks.html    Netscape bookmark file, any browser can import it
 safari/bookmarks.json    the same data as JSON
+safari/history.csv      one row per visit: date, title, url, loaded
+safari/history.json     the same data as JSON
 ```
 
 - The Favorites bar is the folder `Favorites`. The Bookmarks menu is the folder `Bookmarks Menu`. Other folders keep their names, in Safari's order.
@@ -545,7 +548,9 @@ safari/bookmarks.json    the same data as JSON
 
 JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
 
-The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.
+The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. When the backup has `History.db`, the line ends with `, <v> history visits`. Open tabs, iCloud tabs and passwords are not exported.
+
+History has one row per visit, oldest first. The date is local time. `loaded` is `yes` or `no`. A visit that is a redirect step stays in the list. A backup with no `History.db` writes no history files. JSON: `{"version": 1, "visits": [{date, title, url, loaded}]}`, with `loaded` as `true` or `false`.
 
 ### photos
 

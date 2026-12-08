@@ -145,10 +145,12 @@ fn entry(d: Data, dir: &Path) -> Export {
                     None => marks += 1,
                 }
             }
-            (
-                "bookmarks.html",
-                vec![("bookmarks", marks), ("folders", folders), ("reading_list", len(&b["reading_list"]))],
-            )
+            let mut counts =
+                vec![("bookmarks", marks), ("folders", folders), ("reading_list", len(&b["reading_list"]))];
+            if dir.join("history.json").is_file() {
+                counts.push(("history_visits", len(&json("history.json")["visits"])));
+            }
+            ("bookmarks.html", counts)
         }
         Data::Photos => {
             let p = items(&json("photos.json")["photos"]);

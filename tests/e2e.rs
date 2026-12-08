@@ -518,6 +518,23 @@ fn safari_db() -> Vec<u8> {
     )
 }
 
+const SAFARI_HISTORY_DB: &str = "HomeDomain/Library/Safari/History.db";
+
+/// History fixture: three visits of two pages, listed out of date order. One did not load and one
+/// title needs CSV quoting.
+fn safari_history_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE history_items (id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);
+         CREATE TABLE history_visits (id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT,
+            load_successful INTEGER, redirect_source INTEGER, redirect_destination INTEGER, origin INTEGER);
+         INSERT INTO history_items VALUES (1, 'https://h1.example/a', 2), (2, 'https://h2.example/b', 1);
+         INSERT INTO history_visits VALUES
+            (1, 1, 730944060, 'Alpha, \"one\"', 1, NULL, NULL, 0),
+            (2, 2, 730944000, 'Beta', 1, NULL, NULL, 0),
+            (3, 1, 730947600, NULL, 0, NULL, NULL, 0);",
+    )
+}
+
 const REM_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-AAAA.sqlite";
 const REM_EMPTY_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-BBBB.sqlite";
 
@@ -796,6 +813,7 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
         (p("HomeDomain/Library/Safari"), Item::Dir),
         (p(SAFARI_DB), Item::File(safari_db(), 3)),
+        (p(SAFARI_HISTORY_DB), Item::File(safari_history_db(), 3)),
         (p(REM_DB), Item::File(reminders_db(), 3)),
         (p(REM_EMPTY_DB), Item::File(sqlite_bytes(REM_SCHEMA), 3)),
         (p("CameraRollDomain/Media/DCIM"), Item::Dir),
@@ -1950,7 +1968,22 @@ fn export_safari() {
     let t = Tmp::new("export-safari");
     let out = export_both(&t, &["safari"]);
     let dir = out.join("safari");
-    assert_eq!(list(&dir), ["bookmarks.html", "bookmarks.json"]);
+    assert_eq!(list(&dir), ["bookmarks.html", "bookmarks.json", "history.csv", "history.json"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("history.csv")).unwrap(),
+        "date,title,url,loaded\n2024-03-01 00:00:00,Beta,https://h2.example/b,yes\n\
+         2024-03-01 00:01:00,\"Alpha, \"\"one\"\"\",https://h1.example/a,yes\n\
+         2024-03-01 01:00:00,,https://h1.example/a,no\n"
+    );
+    let h: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("history.json")).unwrap()).unwrap();
+    assert_eq!(h["version"], 1);
+    assert_eq!(h["visits"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        h["visits"][1],
+        serde_json::json!({"date": "2024-03-01T00:01:00+00:00", "title": "Alpha, \"one\"", "url": "https://h1.example/a", "loaded": true})
+    );
+    assert_eq!(h["visits"][2]["title"], "");
+    assert_eq!(h["visits"][2]["loaded"], false);
     let html = fs::read_to_string(dir.join("bookmarks.html")).unwrap();
     assert!(html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"), "{html}");
     let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s} missing in {html}"));
@@ -1988,7 +2021,7 @@ fn export_safari() {
         ])
     );
     let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "safari"]);
-    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List, 3 history visits\n"), "{text}");
 }
 
 #[test]
@@ -2470,7 +2503,11 @@ fn export_index() {
             ("notes", "notes/index.html", serde_json::json!({"notes": 2})),
             ("whatsapp", "whatsapp/index.html", serde_json::json!({"conversations": 3, "messages": 15})),
             ("voice-memos", "voice-memos/voice-memos.csv", serde_json::json!({"voice_memos": 3})),
-            ("safari", "safari/bookmarks.html", serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2})),
+            (
+                "safari",
+                "safari/bookmarks.html",
+                serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2, "history_visits": 3})
+            ),
             ("photos", "photos/photos.csv", serde_json::json!({"photos": 7, "videos": 1})),
         ]
         .map(|(a, b, c)| (a.to_string(), b.to_string(), c))
@@ -2537,7 +2574,7 @@ fn export_all_writes_every_type() {
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)"), "{text}");
-    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List"), "{text}");
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List, 3 history visits"), "{text}");
     assert!(text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(
@@ -3179,4 +3216,27 @@ fn export_all_on_real_backup() {
     for d in ["contacts", "messages"] {
         assert!(stdout.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}");
     }
+}
+
+#[test]
+fn export_safari_without_history() {
+    let t = Tmp::new("export-safari-nohist");
+    let b = fixture(&t);
+    let ex = t.0.join("ex");
+    ok(&b, &["extract", ex.to_str().unwrap()]);
+    let gone = ex.join("files/HomeDomain/Library/Safari/History.db");
+    assert!(gone.is_file(), "{gone:?}");
+    fs::remove_file(&gone).unwrap();
+    let tsv = ex.join("index.tsv");
+    let kept: String = fs::read_to_string(&tsv)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("History.db"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&tsv, kept).unwrap();
+    let out = t.0.join("out");
+    let text = ok_nopw(&ex, &["export", out.to_str().unwrap(), "safari"]);
+    assert_eq!(list(&out.join("safari")), ["bookmarks.html", "bookmarks.json"]);
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
 }
