@@ -914,6 +914,8 @@ fn contents() -> Vec<(String, Item)> {
                         inet(10, "device.example.test", "fake-user-3", "fake-pass-three", b"htps", 0, ""),
                         // Version 4: a layout ibt does not know, so it cannot be read.
                         version(4, inet(6, "new.example.test", "fake-user-4", "fake-pass-four", b"htps", 0, "")),
+                        // A token, not a password: its secret is binary (here a plist header and control bytes).
+                        inet(7, "token.example.test", "fake-user-5", "bplist00\u{0}\u{1}fake-token", b"htps", 0, ""),
                     ]),
                 ),
             ])),
@@ -1465,7 +1467,7 @@ fn audit_backup_and_export() {
     ok(&b, &["extract", out.to_str().unwrap()]);
     for dir in [&b, &out] {
         let a = ok(dir, &["audit", "--all"]);
-        assert!(a.contains("5 items. 2 are \"this device only\""), "{a}");
+        assert!(a.contains("6 items. 2 are \"this device only\""), "{a}");
         assert!(a.contains(MANAGED), "{a}");
         assert!(a.contains("com.gone.app"), "orphan app data: {a}");
         assert!(a.contains("IsSupervised"), "{a}");
@@ -2573,8 +2575,15 @@ fn export_passwords() {
             ),
             "{text}"
         );
-        assert!(text.contains("passwords: 2 passwords (1 this-device-only skipped), 1 could not be read\n"), "{text}");
-        for secret in ["example.test", "example.invalid", "fake-user", "fake-pass", "fake-genp", "fake-service"] {
+        assert!(
+            text.contains(
+                "passwords: 2 passwords (1 this-device-only skipped), 1 not text skipped, 1 could not be read\n"
+            ),
+            "{text}"
+        );
+        for secret in
+            ["example.test", "example.invalid", "fake-user", "fake-pass", "fake-genp", "fake-service", "fake-token"]
+        {
             assert!(!text.contains(secret), "{secret} in the output: {text}");
         }
     }
