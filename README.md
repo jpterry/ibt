@@ -55,7 +55,7 @@ ibt -b "$B" ls '*.plist' --domain HomeDomain     # list without extracting
 ibt -b "$B" extract /Volumes/vault/out           # everything, or add patterns to pick files
 ```
 
-Export app data into open formats. Some uses:
+`extract` copies the raw files out of the backup. `export` turns app data into formats that other apps open. Some uses of `export`:
 
 - Keep your messages and notes as web pages before you erase, sell or lose a phone.
 - Move contacts (vCard) and calendars (iCalendar) to another phone or app.
