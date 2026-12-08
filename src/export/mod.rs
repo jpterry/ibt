@@ -56,7 +56,16 @@ pub trait Exporter {
     fn db(&self) -> &'static str;
     /// DOMAIN/PATH prefixes of every file this exporter reads. The estimate adds up their sizes.
     fn reads(&self) -> &'static [&'static str];
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String>;
+    /// Write to `cx.out` and return the summary line (counts only).
+    fn export(&self, cx: &Cx) -> Result<String>;
+}
+
+/// What every exporter gets: the source, its own folder under OUT, contact names and the options.
+pub struct Cx<'a> {
+    pub src: &'a Source<'a>,
+    pub out: &'a Path,
+    pub names: &'a Names,
+    pub opts: &'a Options<'a>,
 }
 
 impl Data {
@@ -73,8 +82,8 @@ impl Data {
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
             Data::Health => &health::Health,
-            Data::Passwords => &passwords::Passwords { keys: None, app_logins: false },
-            Data::Photos => &photos::Photos { deleted: false },
+            Data::Passwords => &passwords::Passwords,
+            Data::Photos => &photos::Photos,
         }
     }
 
@@ -136,11 +145,7 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
     });
     let mut failed = 0;
     for (d, size) in sel.iter().zip(&sizes) {
-        let e: &dyn Exporter = match d {
-            Data::Photos if opts.deleted => &photos::Photos { deleted: true },
-            Data::Passwords => &passwords::Passwords { keys: opts.keys, app_logins: opts.app_logins },
-            _ => d.exporter(),
-        };
+        let e = d.exporter();
         let (name, dir) = (e.name(), out.join(e.name()));
         if size.is_none() {
             println!("{name}: not in this backup");
@@ -151,7 +156,9 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
             failed += 1;
             continue;
         }
-        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| e.export(src, &dir, &names));
+        let res = fs::create_dir_all(&dir)
+            .map_err(Into::into)
+            .and_then(|_| e.export(&Cx { src, out: &dir, names: &names, opts }));
         match res {
             Ok(summary) => {
                 println!("{name}: {summary}");
@@ -296,6 +303,17 @@ pub fn href(name: &str) -> String {
     s
 }
 
+/// True when the database has every one of `tables`. Older iOS versions lack some.
+pub fn has_tables(db: &rusqlite::Connection, tables: &[&str]) -> Result<bool> {
+    let q = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1";
+    for t in tables {
+        if db.query_row(q, [t], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A SQLite number as f64. Core Data stores dates as REAL and flags as INTEGER.
 pub fn num(v: &rusqlite::types::Value) -> Option<f64> {
     match v {
@@ -314,13 +332,23 @@ pub fn cocoa(secs: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(978_307_200 + whole as i64, ((secs - whole) * 1e9) as u32)
 }
 
-/// One CSV line, no newline. A field with `,`, `"` or a line break is quoted, inner quotes doubled.
+/// One CSV line with its newline. A field with `,`, `"` or a line break is quoted, inner quotes doubled.
 pub fn csv_row(fields: &[&str]) -> String {
     let quote = |f: &str| match f.contains([',', '"', '\n', '\r']) {
         true => format!("\"{}\"", f.replace('"', "\"\"")),
         false => f.to_string(),
     };
-    fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(",")
+    fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(",") + "\n"
+}
+
+/// A CSV time cell: local time, to the second. None is an empty cell.
+pub fn csv_time(d: Option<DateTime<Utc>>) -> String {
+    d.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
+}
+
+/// A CSV boolean cell.
+pub fn yes_no(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
 }
 
 /// RFC 6350 and RFC 5545 TEXT escapes.
@@ -418,10 +446,10 @@ mod tests {
 
     #[test]
     fn csv_quoting() {
-        assert_eq!(csv_row(&["a", "b c", ""]), "a,b c,");
-        assert_eq!(csv_row(&["a,b"]), "\"a,b\"");
-        assert_eq!(csv_row(&["say \"hi\""]), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_row(&["x\ny", "z\rw"]), "\"x\ny\",\"z\rw\"");
+        assert_eq!(csv_row(&["a", "b c", ""]), "a,b c,\n");
+        assert_eq!(csv_row(&["a,b"]), "\"a,b\"\n");
+        assert_eq!(csv_row(&["say \"hi\""]), "\"say \"\"hi\"\"\"\n");
+        assert_eq!(csv_row(&["x\ny", "z\rw"]), "\"x\ny\",\"z\rw\"\n");
     }
 
     #[test]

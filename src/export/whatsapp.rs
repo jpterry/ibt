@@ -9,7 +9,7 @@ use anyhow::Result;
 use rusqlite::{Connection, types::Value};
 
 use super::{
-    Copies, Exporter, Names,
+    Copies, Cx, Exporter, Names,
     chat::{Conversation, File, Msg, write_chats},
     cocoa, num, rfc3339, safe_name,
 };
@@ -35,8 +35,8 @@ impl Exporter for Whatsapp {
         &[DB, "AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 
@@ -78,8 +78,7 @@ fn int(v: &Value) -> Option<i64> {
 }
 
 fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let push: HashMap<String, String> = rows(&db, "SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME")?
         .iter()
         .filter_map(|r| Some((text(&r[0])?, text(&r[1])?)))

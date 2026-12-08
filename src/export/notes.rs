@@ -9,7 +9,7 @@ use minijinja::{Environment, HtmlEscape, context};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, href, notes_table::table_html, rfc3339, safe_name, write, write_json};
+use super::{Copies, Cx, Exporter, Names, cocoa, href, notes_table::table_html, rfc3339, safe_name, write, write_json};
 use crate::source::{Entry, Source};
 
 const DOMAIN: &str = "AppDomainGroup-group.com.apple.notes";
@@ -569,15 +569,14 @@ impl Exporter for Notes {
         &["AppDomainGroup-group.com.apple.notes/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 
 fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     // ponytail: only the iOS 9+ NoteStore. Older `notes.sqlite` (ZNOTE, HTML bodies) is not read.
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let cols: Vec<String> = db
         .prepare("PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)")?
         .query_map([], |r| r.get(1))?

@@ -4,10 +4,9 @@ use std::{collections::HashSet, path::Path};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write, write_json};
+use super::{Cx, Exporter, cocoa, escape_text, fold, rfc3339, safe_name, write, write_json};
 use crate::source::Source;
 
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
@@ -126,8 +125,8 @@ impl Exporter for Reminders {
         &[STORES]
     }
 
-    fn export(&self, src: &Source, out: &Path, _names: &Names) -> Result<String> {
-        export(src, out)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out)
     }
 }
 
@@ -149,8 +148,7 @@ fn export(src: &Source, out: &Path) -> Result<String> {
     // Lowercase: a folder on a case-insensitive disk would clash on `Work` and `work`.
     let mut used = HashSet::new();
     for store in stores(src) {
-        let Some(path) = src.sqlite(&store)? else { continue };
-        let db = Connection::open(path)?;
+        let Some(db) = src.sqlite(&store)? else { continue };
         // Entity numbers differ between stores, so look them up. Smart lists are a different entity.
         let mut q = db.prepare(
             "SELECT Z_PK, ZNAME FROM ZREMCDBASELIST

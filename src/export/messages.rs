@@ -15,13 +15,12 @@ use imessage_database::{
         chat_handle::ChatToHandle,
         handle::{Handle, HandleGroups},
         messages::Message,
-        table::get_connection,
     },
     util::query_context::QueryContext,
 };
 
 use super::{
-    Copies, Exporter, Names,
+    Copies, Cx, Exporter, Names,
     chat::{Conversation, File, Msg, Reaction, write_chats},
     rfc3339, safe_name,
 };
@@ -44,14 +43,13 @@ impl Exporter for Messages {
         &[DB, "MediaDomain/Library/SMS/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 
 fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = get_connection(&path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let caps = Capabilities::determine(&db)?;
     let handles = Handle::load(&db)?;
     let groups = HandleGroups::from_rows(&handles).finalize();

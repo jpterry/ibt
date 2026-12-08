@@ -8,7 +8,7 @@ use rusqlite::Connection;
 
 use serde::Serialize;
 
-use super::{Exporter, cocoa, escape_text, fold, write_json};
+use super::{Cx, Exporter, cocoa, escape_text, fold, has_tables, write_json};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
@@ -138,10 +138,7 @@ fn load(db: &Connection) -> Result<Book> {
 
 /// None when the backup has no address book.
 fn open(src: &Source) -> Result<Option<Book>> {
-    match src.sqlite(DB)? {
-        Some(p) => Ok(Some(load(&Connection::open(p)?)?)),
-        None => Ok(None),
-    }
+    src.sqlite(DB)?.map(|db| load(&db)).transpose()
 }
 
 /// Every phone number and email in the address book, with its owner's display name.
@@ -162,12 +159,10 @@ pub fn names(src: &Source) -> Result<Names> {
 /// ABFullSizeImage, else ABThumbnailImage, by person id.
 fn photos(src: &Source) -> Result<HashMap<i64, Vec<u8>>> {
     let mut out = HashMap::new();
-    let Some(path) = src.sqlite(IMAGES)? else { return Ok(out) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(IMAGES)? else { return Ok(out) };
     // The thumbnail goes in first so the full-size image replaces it.
     for table in ["ABThumbnailImage", "ABFullSizeImage"] {
-        let found: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name = ?1", [table], |r| r.get(0))?;
-        if found == 0 {
+        if !has_tables(&db, &[table])? {
             continue;
         }
         let mut q = db.prepare(&format!("SELECT record_id, data FROM {table} WHERE length(data) > 0"))?;
@@ -200,8 +195,8 @@ impl Exporter for Contacts {
         &[DB, IMAGES]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 

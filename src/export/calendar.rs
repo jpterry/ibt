@@ -4,10 +4,9 @@ use std::{collections::BTreeMap, io::Write as _, os::unix::fs::OpenOptionsExt, p
 
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write_json};
+use super::{Cx, Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write_json};
 use crate::source::Source;
 
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
@@ -156,14 +155,13 @@ impl Exporter for Calendar {
         &[DB]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 
 fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     // Older databases have no `hidden` column.
     let has_hidden: i64 =
         db.query_row("SELECT count(*) FROM pragma_table_info('CalendarItem') WHERE name = 'hidden'", [], |r| r.get(0))?;

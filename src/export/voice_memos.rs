@@ -1,14 +1,11 @@
 //! Voice memos as the audio files plus one CSV list and one JSON list.
 
-use std::path::Path;
-
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
-use rusqlite::{Connection, types::Value};
+use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, rfc3339, safe_name, write, write_json};
-use crate::source::Source;
+use super::{Copies, Cx, Exporter, cocoa, csv_row, csv_time, num, plain, rfc3339, safe_name, write, write_json};
 
 const DIR: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings";
 
@@ -46,9 +43,9 @@ impl Exporter for VoiceMemos {
         &["AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let Some(path) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
-        let db = Connection::open(path)?;
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
+        let Some(db) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare("SELECT Z_PK, ZDATE, ZDURATION, ZCUSTOMLABEL, ZPATH FROM ZCLOUDRECORDING")?;
         let mut rows = q.query([])?;
         let mut list: Vec<(Option<DateTime<Utc>>, i64, f64, String, Option<String>)> = Vec::new();
@@ -89,12 +86,9 @@ impl Exporter for VoiceMemos {
             });
         }
         let mut csv = csv_row(&["date", "title", "duration_s", "file"]);
-        csv.push('\n');
         for ((date, ..), m) in list.iter().zip(&voice_memos) {
-            let when =
-                date.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+            let when = csv_time(*date);
             csv.push_str(&csv_row(&[&when, &m.title, &m.duration_s.to_string(), m.file.as_deref().unwrap_or("")]));
-            csv.push('\n');
         }
         write(&out.join("voice-memos.csv"), &csv)?;
         write_json(&out.join("voice-memos.json"), &MemosFile { voice_memos })?;

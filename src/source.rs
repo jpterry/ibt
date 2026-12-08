@@ -143,9 +143,9 @@ impl<'a> Source<'a> {
         Ok(true)
     }
 
-    /// A private copy of a SQLite database with its -wal and -shm, under the process temp dir.
-    /// Open it read-write: SQLite replays the WAL into the copy and the source stays untouched.
-    pub fn sqlite(&self, name: &str) -> Result<Option<PathBuf>> {
+    /// A private copy of a SQLite database with its -wal and -shm, under the process temp dir,
+    /// opened read-write: SQLite replays the WAL into the copy and the source stays untouched.
+    pub fn sqlite(&self, name: &str) -> Result<Option<rusqlite::Connection>> {
         let dest = std::env::temp_dir().join(name);
         if !self.copy_to(name, &dest)? {
             return Ok(None);
@@ -156,7 +156,7 @@ impl<'a> Source<'a> {
                 let _ = fs::remove_file(format!("{}{sfx}", dest.display()));
             }
         }
-        Ok(Some(dest))
+        Ok(Some(rusqlite::Connection::open(dest)?))
     }
 }
 
@@ -219,8 +219,7 @@ mod tests {
         let src = Source::export(&dir).unwrap();
         let before = listing(&dir);
 
-        let copy = src.sqlite("HomeDomain/x.db").unwrap().unwrap();
-        let conn = rusqlite::Connection::open(&copy).unwrap();
+        let conn = src.sqlite("HomeDomain/x.db").unwrap().unwrap();
         let v: String = conn.query_row("SELECT v FROM t", [], |r| r.get(0)).unwrap();
         assert_eq!(v, "in-wal");
         // The source folder is unchanged: same file names, same bytes.

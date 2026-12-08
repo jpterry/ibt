@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 use plist::Value;
 
+use crate::export::passwords::{DEVICE_ONLY, le32};
 use crate::{
     scan::short,
     source::{Entry, Source},
@@ -275,17 +276,15 @@ fn profiles(a: &mut Audit, entries: &[Entry]) {
 /// from any server that its owner impersonates.
 fn certificates(a: &mut Audit) -> Result<()> {
     for store in TRUST_STORES {
-        let Some(tmp) = a.src.sqlite(store)? else { continue };
+        let Some(db) = a.src.sqlite(store)? else { continue };
         type Row = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
         let rows: Vec<Row> = {
-            let db = rusqlite::Connection::open(&tmp)?;
             // Older stores key certificates by SHA-1, newer ones by SHA-256.
             let has256 = db.prepare("SELECT * FROM tsettings")?.column_names().any(|c| c == "sha256");
             let hash = if has256 { "sha256" } else { "sha1" };
             let mut q = db.prepare(&format!("SELECT {hash}, subj, tset FROM tsettings"))?;
             q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
         };
-        std::fs::remove_file(&tmp)?;
         for (hash, subj, tset) in rows {
             // No trust settings, or result 1 (TrustRoot) / 2 (TrustAsRoot), means fully trusted.
             let results: Vec<i64> = tset
@@ -320,12 +319,12 @@ fn keychain(a: &mut Audit, all: bool) {
     {
         for item in kc.get(table).and_then(Value::as_array).into_iter().flatten() {
             let Some(d) = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data) else { continue };
-            let Some(c) = d.get(4..8) else { continue };
-            *by_class.entry(u32::from_le_bytes(c.try_into().unwrap())).or_default().entry(kind).or_default() += 1;
+            let Some(c) = le32(d, 4) else { continue };
+            *by_class.entry(c).or_default().entry(kind).or_default() += 1;
         }
     }
     let total = |c: &BTreeMap<&str, usize>| c.values().sum::<usize>();
-    let only: usize = by_class.iter().filter(|(c, _)| device_only(**c)).map(|(_, m)| total(m)).sum();
+    let only: usize = by_class.iter().filter(|(c, _)| DEVICE_ONLY.contains(*c)).map(|(_, m)| total(m)).sum();
     let all_items: usize = by_class.values().map(total).sum();
     a.info(
         "keychain",
@@ -341,11 +340,6 @@ fn keychain(a: &mut Audit, all: bool) {
             a.info("keychain", KEYCHAIN, format!("class {class} ({}): {list}", class_name(*class)));
         }
     }
-}
-
-// Keychain class numbers from Apple's keystore: 6-8 move to a new device, 9-12 do not.
-fn device_only(class: u32) -> bool {
-    (9..=12).contains(&class)
 }
 
 fn class_name(class: u32) -> &'static str {

@@ -4,12 +4,10 @@
 use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
-use chrono::Local;
-use rusqlite::Connection;
 use serde::Serialize;
 
 use super::notes::safe_url;
-use super::{Exporter, Names, cocoa, csv_row, rfc3339, write, write_json};
+use super::{Cx, Exporter, cocoa, csv_row, csv_time, rfc3339, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
@@ -52,14 +50,12 @@ struct HistoryFile {
 
 /// Writes `history.csv` and `history.json`. None when the backup has no `History.db`.
 fn history(src: &Source, out: &Path) -> Result<Option<usize>> {
-    let Some(path) = src.sqlite(HISTORY)? else { return Ok(None) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(HISTORY)? else { return Ok(None) };
     let mut q = db.prepare(
         "SELECT v.visit_time, v.title, i.url, v.load_successful FROM history_visits v
          JOIN history_items i ON i.id = v.history_item ORDER BY v.visit_time, v.id",
     )?;
     let mut csv = csv_row(&["date", "title", "url", "loaded"]);
-    csv.push('\n');
     let mut visits = Vec::new();
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
@@ -67,9 +63,8 @@ fn history(src: &Source, out: &Path) -> Result<Option<usize>> {
         let title = r.get::<_, Option<String>>(1)?.unwrap_or_default();
         let url = r.get::<_, Option<String>>(2)?.unwrap_or_default();
         let loaded = r.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0;
-        let date = when.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
-        csv.push_str(&csv_row(&[&date, &title, &url, if loaded { "yes" } else { "no" }]));
-        csv.push('\n');
+        let date = csv_time(when);
+        csv.push_str(&csv_row(&[&date, &title, &url, yes_no(loaded)]));
         visits.push(Visit { date: rfc3339(when), title, url, loaded });
     }
     write(&out.join("history.csv"), &csv)?;
@@ -159,9 +154,9 @@ impl Exporter for Safari {
         &[DB, HISTORY]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-        let db = Connection::open(path)?;
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
+        let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare(
             "SELECT id, parent, special_id, type, title, url, hidden, read FROM bookmarks
              WHERE COALESCE(deleted, 0) = 0 AND parent IS NOT NULL ORDER BY order_index, id",
