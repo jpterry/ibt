@@ -124,16 +124,22 @@ impl Exporter for Passwords {
 /// A version 3 item of class 9 to 12 is this device only: the backup keybag cannot unwrap its key.
 /// The class is known only in the version 3 layout.
 fn device_only(data: &[u8]) -> bool {
-    let at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    at(0) == Some(3) && at(4).is_some_and(|c| (9..=12).contains(&c))
+    le32(data, 0) == Some(3) && le32(data, 4).is_some_and(|c| DEVICE_ONLY.contains(&c))
+}
+
+/// Keychain classes that do not move to a new device: their keys need the device key.
+pub const DEVICE_ONLY: std::ops::RangeInclusive<u32> = 9..=12;
+
+/// The little-endian u32 at byte `i` of a keychain item, if the item is long enough.
+pub fn le32(data: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(data.get(i..i + 4)?.try_into().ok()?))
 }
 
 /// A version 3 item: version, class and wrapped key length (u32 LE), the item key wrapped with
 /// the class key (AES-KW), then AES-256-GCM with the tag at the end. iOS uses no IV: GCM's
 /// J0 is then GHASH of an empty IV, a zero block. None for another version or any failure.
 fn decrypt(data: &[u8], keys: &ClassKeys) -> Option<Vec<u8>> {
-    let at = |i: usize| data.get(i..i + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    let (3, class, len) = (at(0)?, at(4)?, at(8)? as usize) else { return None };
+    let (3, class, len) = (le32(data, 0)?, le32(data, 4)?, le32(data, 8)? as usize) else { return None };
     let mut key = [0u8; 32];
     KwAes256::new(keys.get(&class)?.as_slice().try_into().ok()?).unwrap_key(data.get(12..12 + len)?, &mut key).ok()?;
     AesGcm::<Aes256, U0>::new(&key.into()).decrypt(&Default::default(), data.get(12 + len..)?).ok()

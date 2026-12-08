@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::Result;
 use plist::Value;
 
+use crate::export::passwords::{DEVICE_ONLY, le32};
 use crate::{
     scan::short,
     source::{Entry, Source},
@@ -318,12 +319,12 @@ fn keychain(a: &mut Audit, all: bool) {
     {
         for item in kc.get(table).and_then(Value::as_array).into_iter().flatten() {
             let Some(d) = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data) else { continue };
-            let Some(c) = d.get(4..8) else { continue };
-            *by_class.entry(u32::from_le_bytes(c.try_into().unwrap())).or_default().entry(kind).or_default() += 1;
+            let Some(c) = le32(d, 4) else { continue };
+            *by_class.entry(c).or_default().entry(kind).or_default() += 1;
         }
     }
     let total = |c: &BTreeMap<&str, usize>| c.values().sum::<usize>();
-    let only: usize = by_class.iter().filter(|(c, _)| device_only(**c)).map(|(_, m)| total(m)).sum();
+    let only: usize = by_class.iter().filter(|(c, _)| DEVICE_ONLY.contains(*c)).map(|(_, m)| total(m)).sum();
     let all_items: usize = by_class.values().map(total).sum();
     a.info(
         "keychain",
@@ -339,11 +340,6 @@ fn keychain(a: &mut Audit, all: bool) {
             a.info("keychain", KEYCHAIN, format!("class {class} ({}): {list}", class_name(*class)));
         }
     }
-}
-
-// Keychain class numbers from Apple's keystore: 6-8 move to a new device, 9-12 do not.
-fn device_only(class: u32) -> bool {
-    (9..=12).contains(&class)
 }
 
 fn class_name(class: u32) -> &'static str {
