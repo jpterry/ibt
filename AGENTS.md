@@ -47,6 +47,12 @@
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
 - Export roadmap (user wants these, not started):
+  - `--all`: `export OUT` with no DATA is an error. `--all` selects every type except `photos`. Exports can be very large.
+  - Size estimate: before it writes, `export` prints the expected size of each type. Take it from Manifest.db `Size` (backup) or `index.tsv` `size` (extract). Never decrypt files only to measure them.
+  - Modular exporters: each exporter has one small interface (inputs: `Source`, OUT dir, shared context; output: summary). Goal: move the exporters later into a separate crate or crates, apart from `ibt`.
+  - JSON output: every type can also write JSON.
+  - `whatsapp`: messages and media as HTML, like `messages`. Source: `AppDomainGroup-group.net.whatsapp.WhatsApp.shared` `ChatStorage.sqlite`.
+  - Not possible: Signal (iOS keeps its database out of backups, and the key is this-device-only) and Telegram (no files in a test backup).
   - `voice-memos`: audio plus CSV, like voicemail. Source: `Recordings/` and `CloudRecordings.db`.
   - `safari`: bookmarks and Reading List as an HTML bookmarks file. Source: `Bookmarks.db`.
   - `OUT/index.html`: one page that links to each export in OUT, with its summary counts.
