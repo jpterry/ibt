@@ -17,6 +17,7 @@ pub mod contacts;
 pub mod messages;
 pub mod notes;
 mod notes_table;
+pub mod safari;
 pub mod voice_memos;
 pub mod voicemail;
 pub mod whatsapp;
@@ -34,6 +35,7 @@ pub enum Data {
     Whatsapp,
     #[value(name = "voice-memos")]
     VoiceMemos,
+    Safari,
 }
 
 /// One data type's exporter. The trait is the whole interface `run` and the size estimate use.
@@ -58,6 +60,7 @@ impl Data {
             Data::Notes => &notes::Notes,
             Data::Whatsapp => &whatsapp::Whatsapp,
             Data::VoiceMemos => &voice_memos::VoiceMemos,
+            Data::Safari => &safari::Safari,
         }
     }
 }

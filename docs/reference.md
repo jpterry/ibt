@@ -182,6 +182,7 @@ An export from an `extract` folder on the same APFS volume clones the files it c
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
 | Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
 | Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
+| Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
 | Read the data from a script | any type | the `.json` files |
 
 The input can be a recent backup or an old one from a phone that you no longer have.
@@ -197,6 +198,7 @@ ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
 ibt -b "$B" export /Volumes/vault/apps whatsapp
 ibt -b "$B" export /Volumes/vault/apps voice-memos
+ibt -b "$B" export /Volumes/vault/apps safari
 ```
 
 `-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
@@ -219,6 +221,7 @@ ibt -b "$O" export "$O/exports" --all
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
 | `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
 | `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
+| `safari` | `HomeDomain/Library/Safari/Bookmarks.db` | `safari/bookmarks.html` and `bookmarks.json` |
 
 Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
@@ -595,3 +598,21 @@ It decrypts Manifest.db and the keychain file into `IBT_TMPDIR` and deletes them
 - Symlinks appear only in `index.tsv`. crabapple does not expose their targets.
 - `repack` cannot rebuild a backup from an edited extract folder. It works from the original backup and a list of changes.
 - Only one detection rule exists so far.
+
+### safari
+
+Output: `safari/bookmarks.html` and `safari/bookmarks.json`.
+
+```
+safari/bookmarks.html    Netscape bookmark file, any browser can import it
+safari/bookmarks.json    the same data as JSON
+```
+
+- The Favorites bar is the folder `Favorites`. The Bookmarks menu is the folder `Bookmarks Menu`. Other folders keep their names, in Safari's order.
+- The Reading List is the last folder, `Reading List`.
+- Deleted items are skipped. Hidden folders are skipped. A special folder with nothing in it is skipped.
+- Titles and URLs are HTML-escaped. A URL that does not start with `http`, `https`, `mailto` or `tel`, such as `javascript:`, is written as text after the title and not as a link.
+
+JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
+
+The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.

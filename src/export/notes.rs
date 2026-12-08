@@ -194,7 +194,7 @@ pub(super) fn esc(s: &str) -> String {
 }
 
 /// True for the URL schemes a page may link to. Others (javascript:, file:) stay text.
-fn safe_url(url: &str) -> bool {
+pub(super) fn safe_url(url: &str) -> bool {
     url.split_once(':')
         .is_some_and(|(s, _)| ["http", "https", "mailto", "tel"].iter().any(|k| s.eq_ignore_ascii_case(k)))
 }

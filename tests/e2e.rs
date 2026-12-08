@@ -447,6 +447,33 @@ fn voice_memos_db() -> Vec<u8> {
     )
 }
 
+const SAFARI_DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
+
+/// Safari fixture: Favorites (two bookmarks, one in a subfolder), a menu with a title that needs
+/// escaping, a deleted bookmark, a javascript: bookmark, a hidden folder, an empty special folder
+/// and a Reading List with one unread and one read item.
+fn safari_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE bookmarks (id INTEGER PRIMARY KEY, special_id INTEGER, parent INTEGER, type INTEGER,
+            title TEXT, url TEXT, order_index INTEGER, deleted INTEGER, hidden INTEGER, read INTEGER, added REAL);
+         INSERT INTO bookmarks VALUES
+            (0, 0, NULL, 1, 'Root', NULL, 0, 0, 0, 0, NULL),
+            (1, 1, 0, 1, 'BookmarksBar', NULL, 0, 0, 0, 0, NULL),
+            (2, 2, 0, 1, 'BookmarksMenu', NULL, 1, 0, 0, 0, NULL),
+            (3, 3, 0, 1, 'com.apple.ReadingList', NULL, 2, 0, 0, 0, NULL),
+            (6, 6, 0, 1, 'Empty special', NULL, 3, 0, 0, 0, NULL),
+            (7, 0, 0, 1, 'Hidden folder', NULL, 4, 0, 1, 0, NULL),
+            (11, 0, 1, 1, 'Sub', NULL, 1, 0, 0, 0, NULL),
+            (12, 0, 11, 0, 'Second', 'https://sub.example/', 0, 0, 0, 0, NULL),
+            (10, 0, 1, 0, 'First', 'https://a.example/', 0, 0, 0, 0, NULL),
+            (13, 0, 2, 0, 'Fish <&> \"Chips\"', 'https://b.example/?x=1&y=2', 0, 0, 0, 0, NULL),
+            (14, 0, 2, 0, 'Deleted one', 'https://gone.example/', 1, 1, 0, 0, NULL),
+            (15, 0, 2, 0, 'Bad', 'javascript:alert(1)', 2, 0, 0, 0, NULL),
+            (21, 0, 3, 0, 'Read item', 'https://r.example/read', 1, 0, 0, 1, NULL),
+            (20, 0, 3, 0, 'Unread item', 'https://r.example/unread', 0, 0, 0, 0, NULL);",
+    )
+}
+
 const NOTES_DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
 const NOTE_MTIME: u64 = 1_709_301_600;
 
@@ -695,6 +722,8 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{VM_DIR}/a.m4a"), Item::File(b"m4a audio".to_vec(), 3)),
         (format!("{VM_DIR}/b.qta"), Item::File(b"qta audio".to_vec(), 3)),
         (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
+        (p("HomeDomain/Library/Safari"), Item::Dir),
+        (p(SAFARI_DB), Item::File(safari_db(), 3)),
     ]
 }
 
@@ -1089,8 +1118,18 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, and `exports/`.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 9] =
-        ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos", "exports"];
+    const DATA: [&str; 10] = [
+        "contacts",
+        "messages",
+        "calendar",
+        "calls",
+        "voicemail",
+        "notes",
+        "whatsapp",
+        "voice-memos",
+        "safari",
+        "exports",
+    ];
     tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
 }
 
@@ -1120,7 +1159,7 @@ fn extract_then_export_share_out() {
     let (extract, exports) = split(&x);
     assert_eq!(
         subdirs(&x.join("exports")),
-        ["calendar", "calls", "contacts", "messages", "notes", "voice-memos", "voicemail", "whatsapp"]
+        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
     );
     assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
     assert_eq!(extract, before, "export must not touch the extract");
@@ -1421,6 +1460,7 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("group.com.apple.notes")
             && !n.contains("WhatsApp")
             && !n.contains("VoiceMemos")
+            && !n.contains("/Safari")
     });
     c
 }
@@ -1795,6 +1835,51 @@ fn export_voice_memos() {
 }
 
 #[test]
+fn export_safari() {
+    let t = Tmp::new("export-safari");
+    let out = export_both(&t, &["safari"]);
+    let dir = out.join("safari");
+    assert_eq!(list(&dir), ["bookmarks.html", "bookmarks.json"]);
+    let html = fs::read_to_string(dir.join("bookmarks.html")).unwrap();
+    assert!(html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"), "{html}");
+    let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s} missing in {html}"));
+    assert!(at("<H3>Favorites</H3>") < at("First") && at("First") < at("<H3>Sub</H3>"));
+    assert!(at("<H3>Sub</H3>") < at(">Second<") && at(">Second<") < at("<H3>Bookmarks Menu</H3>"));
+    assert!(at("<H3>Bookmarks Menu</H3>") < at("<H3>Reading List</H3>"));
+    assert!(at("Unread item") < at("Read item"));
+    assert!(
+        html.contains("<A HREF=\"https://b.example/?x=1&amp;y=2\">Fish &lt;&amp;&gt; &quot;Chips&quot;</A>"),
+        "{html}"
+    );
+    assert!(!html.contains("Deleted one") && !html.contains("gone.example"));
+    assert!(!html.contains("Hidden folder") && !html.contains("Empty special"));
+    assert!(html.contains("javascript:alert(1)"), "the URL stays as text");
+    assert!(!html.contains("HREF=\"javascript"), "{html}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("bookmarks.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let b = json["bookmarks"].as_array().unwrap();
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0]["title"], "Favorites");
+    let kids = b[0]["children"].as_array().unwrap();
+    assert_eq!(kids[0], serde_json::json!({"title": "First", "url": "https://a.example/"}));
+    assert_eq!(kids[1]["title"], "Sub");
+    assert_eq!(kids[1]["children"][0]["url"], "https://sub.example/");
+    assert_eq!(b[1]["title"], "Bookmarks Menu");
+    assert_eq!(b[1]["children"].as_array().unwrap().len(), 2);
+    assert_eq!(b[1]["children"][1]["url"], "javascript:alert(1)");
+    assert_eq!(
+        json["reading_list"],
+        serde_json::json!([
+            {"title": "Unread item", "url": "https://r.example/unread", "read": false},
+            {"title": "Read item", "url": "https://r.example/read", "read": true}
+        ])
+    );
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "safari"]);
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -1902,7 +1987,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos"
+            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos, safari"
         ),
         "{err}"
     );
@@ -1912,7 +1997,7 @@ fn export_needs_data_or_all() {
     ok(&b, &["export", o, "--all"]);
     assert_eq!(
         subdirs(&out),
-        ["calendar", "calls", "contacts", "messages", "notes", "voice-memos", "voicemail", "whatsapp"]
+        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
     );
 }
 
@@ -1985,7 +2070,7 @@ fn export_all_writes_every_type() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos"] {
+    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos", "safari"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
@@ -1993,7 +2078,7 @@ fn export_all_writes_every_type() {
     assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
     assert_eq!(
         subdirs(&out),
-        ["calendar", "calls", "contacts", "messages", "notes", "voice-memos", "voicemail", "whatsapp"]
+        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
     );
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
@@ -2002,6 +2087,7 @@ fn export_all_writes_every_type() {
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List"), "{text}");
     assert!(text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(
@@ -2021,7 +2107,7 @@ fn export_all_writes_every_type() {
         "Main St",
         "hi <b>",
         "hello",
-        "book",
+        "book time",
         "IMG_",
         "Audio",
         "Plan",
