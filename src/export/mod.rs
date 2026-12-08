@@ -141,7 +141,8 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
             }
         }
     }
-    // ponytail: an index that cannot be written is reported, not counted: every type it lists is already written.
+    // ponytail: an index error is printed but does not fail the run, because the exports it would
+    // list are already complete on disk. Ceiling: exit 0 can hide a stale index. Upgrade: count it in `failed`.
     if let Err(e) = index::write_index(out) {
         eprintln!("index: FAIL {e:#}");
     }

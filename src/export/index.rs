@@ -46,6 +46,19 @@ pub(super) fn write_index(out: &Path) -> Result<()> {
     let ours = fs::File::open(&html).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == MARK.as_bytes();
     // symlink_metadata: a dangling link is still someone else's file.
     let exists = |p: &Path| p.symlink_metadata().is_ok();
+    // JSON has no comment for a marker, so ours is a plain file with our shape. Without this,
+    // a user's index.json beside an old page of ours would be deleted.
+    let json_ours = match json.symlink_metadata() {
+        Err(_) => true,
+        Ok(m) => {
+            m.is_file()
+                && fs::read(&json)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .is_some_and(|v| v["version"] == 1 && v["exports"].is_array())
+        }
+    };
+    let ours = ours && json_ours;
     if !ours && (exists(&html) || exists(&json)) {
         eprintln!("index: not written: OUT has an index file that export did not write");
         return Ok(());

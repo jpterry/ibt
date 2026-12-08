@@ -265,7 +265,7 @@ The counts come from the JSON of each type. A JSON file that is missing or canno
 
 `index.json`: `{version, exports: [{type, path, counts}]}`. `path` is relative to OUT. `counts` maps each name in the table to a number.
 
-The first line of `index.html` is `<!-- ibt export index -->`. `export` replaces an `index.html` only if it starts with that line. If OUT has another `index.html` or `index.json`, `export` does not change it, writes no index, and prints `index: not written: OUT has an index file that export did not write` to stderr. The run does not fail. If OUT is an extract folder, the index links only to the type folders, never into `files/`.
+The first line of `index.html` is `<!-- ibt export index -->`. `export` replaces the index only if `index.html` starts with that line and `index.json` is absent or has `"version": 1` and an `exports` list. If OUT has another `index.html` or `index.json`, `export` does not change it, writes no index, and prints `index: not written: OUT has an index file that export did not write` to stderr. The run does not fail. If OUT is an extract folder, the index links only to the type folders, never into `files/`.
 
 ### JSON
 

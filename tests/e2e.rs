@@ -2263,6 +2263,32 @@ fn export_index() {
     assert!(text.contains("index: not written: OUT has an index file that export did not write"), "{text}");
     assert_eq!(fs::read_to_string(mine.join("index.html")).unwrap(), "my page\n");
     assert!(!mine.join("index.json").exists());
+    // Any other index file blocks the index too: a foreign index.json beside our old page,
+    // an index.json alone, a dangling link.
+    let foreign = |name: &str, html: Option<&str>, json: Option<&str>| {
+        let d = t.0.join(name);
+        fs::create_dir_all(&d).unwrap();
+        html.map(|h| fs::write(d.join("index.html"), h).unwrap());
+        json.map(|j| fs::write(d.join("index.json"), j).unwrap());
+        let text = ok(&b, &["export", d.to_str().unwrap(), "calls"]);
+        assert!(text.contains("index: not written:"), "{name}: {text}");
+        assert_eq!(fs::read_to_string(d.join("index.html")).ok().as_deref(), html, "{name}");
+        assert_eq!(fs::read_to_string(d.join("index.json")).ok().as_deref(), json, "{name}");
+    };
+    foreign("old-page", Some("<!-- ibt export index -->\nold\n"), Some("{\"mine\": 1}\n"));
+    foreign("json-only", None, Some("{\"version\": 1}\n"));
+    let link = t.0.join("link");
+    fs::create_dir_all(&link).unwrap();
+    std::os::unix::fs::symlink(t.0.join("nowhere"), link.join("index.html")).unwrap();
+    let text = ok(&b, &["export", link.to_str().unwrap(), "calls"]);
+    assert!(text.contains("index: not written:"), "{text}");
+    assert_eq!(fs::read_link(link.join("index.html")).unwrap(), t.0.join("nowhere"));
+    assert!(!t.0.join("nowhere").exists() && !link.join("index.json").exists());
+    // --estimate writes no index, even when OUT has a type folder.
+    let est = t.0.join("est");
+    fs::create_dir_all(est.join("calls")).unwrap();
+    ok(&b, &["export", est.to_str().unwrap(), "calls", "--estimate"]);
+    assert!(!est.join("index.html").exists() && !est.join("index.json").exists());
 
     // Every type, with the counts of its summary line. A later run replaces the index.
     let all = t.0.join("all");
