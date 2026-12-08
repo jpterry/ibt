@@ -73,6 +73,7 @@ ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes n
 ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has, except health, passwords and photos
 ibt -b "$B" export /Volumes/vault/apps health    # Health samples, daily totals, workouts and routes
 ibt -b "$B" export /Volumes/vault/apps passwords # saved website passwords, plain text
+ibt -b "$B" export /Volumes/vault/apps passwords --app-logins  # also the logins that other apps keep
 ibt -b "$B" export /Volumes/vault/apps photos    # photos and videos, often tens of GB
 ibt -b "$B" export /Volumes/vault/apps photos --deleted  # also Recently Deleted, in photos/deleted
 ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts

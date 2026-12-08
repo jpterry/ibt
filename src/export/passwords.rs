@@ -16,8 +16,9 @@ use serde::Serialize;
 use super::{Exporter, Names, csv_row, write, write_json};
 use crate::{keybag::ClassKeys, source::Source};
 
-/// The access group of the passwords saved in Safari and the Passwords app.
-const PASSWORDS_APP: &str = "com.apple.password-manager";
+/// Access groups of the passwords a person saved in Safari or the Passwords app. Older iOS
+/// uses `com.apple.cfnetwork`.
+const SAVED: [&str; 2] = ["com.apple.password-manager", "com.apple.cfnetwork"];
 
 const KEYCHAIN: &str = "KeychainDomain/keychain-backup.plist";
 
@@ -28,6 +29,8 @@ struct Password {
     username: String,
     password: String,
     notes: String,
+    /// The access group of an app login, `""` for a saved password.
+    app: String,
 }
 
 #[derive(Serialize)]
@@ -36,8 +39,10 @@ struct PasswordsFile<'a> {
 }
 
 /// `keys`: the backup keybag's class keys. Without them the export fails.
+/// `app_logins`: also export the logins that other apps keep.
 pub struct Passwords<'a> {
     pub keys: Option<&'a ClassKeys>,
+    pub app_logins: bool,
 }
 
 impl Exporter for Passwords<'_> {
@@ -58,18 +63,32 @@ impl Exporter for Passwords<'_> {
         eprintln!("passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.");
         let Some(bytes) = src.read(KEYCHAIN) else { return Ok("not in this backup".into()) };
         let kc: plist::Dictionary = plist::from_bytes(&bytes).context("read the keychain")?;
-        let (mut rows, mut n_device_only, mut unreadable, mut not_text, mut other_app) = (vec![], 0, 0, 0, 0);
+        let (mut rows, mut n_device_only, mut unreadable, mut not_text) = (vec![], 0, 0, 0);
+        let (mut apps, mut system) = (0, 0);
         // ponytail: `genp` (app tokens and other app secrets) is not exported. It has no URL to import by.
         for item in kc.get("inet").and_then(Value::as_array).into_iter().flatten() {
             let data = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data).unwrap_or_default();
             match decrypt(data, keys) {
                 Some(plain) => {
                     let a = attrs(&plain);
-                    // Other apps keep their own logins and tokens in `inet` items too. Only the
-                    // Passwords app group holds the passwords a person saved.
-                    if a.get("agrp") != Some(&PASSWORDS_APP.as_bytes()) {
-                        other_app += 1;
-                    } else if let Some(p) = password(&a) {
+                    let group = String::from_utf8_lossy(a.get("agrp").copied().unwrap_or_default()).into_owned();
+                    // Other apps keep their own logins and tokens in `inet` items too. Apple's
+                    // other groups (Health and system services) are never a password a person saved.
+                    let app = !SAVED.contains(&group.as_str());
+                    if app && (group.starts_with("com.apple.") || group == "apple") {
+                        system += 1;
+                    } else if app && !self.app_logins {
+                        apps += 1;
+                    } else if let Some(mut p) = password(&a) {
+                        if app {
+                            apps += 1;
+                            p.notes = [p.notes.as_str(), &format!("App: {group}")].join(if p.notes.is_empty() {
+                                ""
+                            } else {
+                                "\n"
+                            });
+                            p.app = group;
+                        }
                         rows.push(p);
                     } else {
                         not_text += 1;
@@ -88,8 +107,13 @@ impl Exporter for Passwords<'_> {
         write(&out.join("passwords.csv"), &csv)?;
         write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;
         let mut s = format!("{} passwords ({n_device_only} this-device-only skipped)", rows.len());
-        if other_app > 0 {
-            s += &format!(", {other_app} from other apps skipped");
+        match (apps, self.app_logins) {
+            (0, _) => {}
+            (_, true) => s += &format!(", {apps} app logins"),
+            (_, false) => s += &format!(", {apps} app logins skipped (--app-logins exports them)"),
+        }
+        if system > 0 {
+            s += &format!(", {system} Apple system items skipped");
         }
         if not_text > 0 {
             s += &format!(", {not_text} not text skipped");
@@ -169,6 +193,7 @@ fn password(a: &HashMap<&str, &[u8]>) -> Option<Password> {
         username: text("acct"),
         password: secret.to_string(),
         notes: text("icmt"),
+        app: String::new(),
     })
 }
 

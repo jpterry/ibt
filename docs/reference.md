@@ -628,13 +628,16 @@ passwords/passwords.json   the same passwords as JSON
 - One row per website password (`inet` item), sorted by title, then user name. `Title` is the host. `URL` is built from the protocol, host, port and path, for example `https://example.com` or `http://example.com:8080/login`. `Notes` is the item comment, often empty. `OTPAuth` is always empty.
 - Items that are "this device only" (classes 9 to 12) are skipped and counted. Their class keys also need the device key, which is never in a backup.
 - Not exported: app passwords and tokens (`genp`), Wi-Fi passwords, certificates, keys and verification codes.
-- Only the passwords that you saved in Safari or the Passwords app are exported (access group `com.apple.password-manager`). Other apps keep their own logins and tokens in website items too. ibt skips and counts them as `from other apps`.
+- ibt exports the passwords that you saved in Safari or the Passwords app (access groups `com.apple.password-manager` and, on older iOS, `com.apple.cfnetwork`).
+- iCloud Keychain passwords are not in a backup. If iCloud Keychain is on, this export can be empty. To export those passwords, use the Passwords app on a Mac: File > Export All Passwords.
+- Other apps keep their own logins in website items too. ibt skips and counts them as `app logins`. To export them, add `--app-logins`. `Notes` then says `App: <access group>`, and JSON `app` is the access group. Some app logins are tokens, not passwords that you can type.
+- Apple's other groups, such as Health and system services, are not passwords. ibt always skips and counts them as `Apple system items`.
 - Some website items hold a token, not a password: their secret is binary data, such as a binary plist. A password manager cannot import them, so ibt skips and counts them as `not text`.
 - ibt reads keychain items of version 3, the version that current iOS writes to a backup. An item of another version, or one that does not decrypt, is counted as `could not be read`.
 
-JSON: `{"version": 1, "passwords": [{title, url, username, password, notes}]}`.
+JSON: `{"version": 1, "passwords": [{title, url, username, password, notes, app}]}`. `app` is `""` for a saved password.
 
-The summary line is `<n> passwords (<d> this-device-only skipped)`. Items from other apps add `, <a> from other apps skipped`. Skipped tokens add `, <k> not text skipped`. When some items could not be read, it ends with `, <f> could not be read`. It never shows a host, a user name or a password.
+The summary line is `<n> passwords (<d> this-device-only skipped)`. App logins add `, <a> app logins skipped (--app-logins exports them)`, or `, <a> app logins` with `--app-logins`. Apple system items add `, <s> Apple system items skipped`. Skipped tokens add `, <k> not text skipped`. When some items could not be read, it ends with `, <f> could not be read`. It never shows a host, a user name or a password.
 
 ### photos
 

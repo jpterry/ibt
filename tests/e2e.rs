@@ -922,7 +922,7 @@ fn contents() -> Vec<(String, Item)> {
                         version(4, inet(6, "new.example.test", "fake-user-4", "fake-pass-four", b"htps", 0, "")),
                         // A token, not a password: its secret is binary (here a plist header and control bytes).
                         inet(7, "token.example.test", "fake-user-5", "bplist00\u{0}\u{1}fake-token", b"htps", 0, ""),
-                        // Another app's login: not a password the user saved in the Passwords app.
+                        // Another app's login: exported only with --app-logins.
                         inet_in(
                             "ABCDE12345.com.example.app",
                             6,
@@ -933,12 +933,24 @@ fn contents() -> Vec<(String, Item)> {
                             0,
                             "",
                         ),
+                        // Older iOS saves Safari passwords in this group.
                         inet_in(
                             "com.apple.cfnetwork",
                             6,
                             "auth.example.test",
                             "fake-user-7",
                             "fake-pass-seven",
+                            b"htps",
+                            0,
+                            "",
+                        ),
+                        // Apple system data, never a password a person saved.
+                        inet_in(
+                            "com.apple.sbd",
+                            6,
+                            "sys.example.test",
+                            "fake-user-8",
+                            "fake-pass-eight",
                             b"htps",
                             0,
                             "",
@@ -1494,7 +1506,7 @@ fn audit_backup_and_export() {
     ok(&b, &["extract", out.to_str().unwrap()]);
     for dir in [&b, &out] {
         let a = ok(dir, &["audit", "--all"]);
-        assert!(a.contains("8 items. 2 are \"this device only\""), "{a}");
+        assert!(a.contains("9 items. 2 are \"this device only\""), "{a}");
         assert!(a.contains(MANAGED), "{a}");
         assert!(a.contains("com.gone.app"), "orphan app data: {a}");
         assert!(a.contains("IsSupervised"), "{a}");
@@ -2578,6 +2590,7 @@ fn export_passwords() {
     assert_eq!(
         fs::read_to_string(dir.join("passwords.csv")).unwrap(),
         "Title,URL,Username,Password,Notes,OTPAuth\n\
+         auth.example.test,https://auth.example.test,fake-user-7,fake-pass-seven,,\n\
          login.example.test,https://login.example.test,fake-user-1,\"fake-pass,one\",,\n\
          shop.example.invalid,http://shop.example.invalid:8080/signin,fake-user-2,fake-pass-two,,\n"
     );
@@ -2586,10 +2599,12 @@ fn export_passwords() {
     assert_eq!(
         json,
         serde_json::json!({"version": 1, "passwords": [
+            {"title": "auth.example.test", "url": "https://auth.example.test", "username": "fake-user-7",
+             "password": "fake-pass-seven", "notes": "", "app": ""},
             {"title": "login.example.test", "url": "https://login.example.test", "username": "fake-user-1",
-             "password": "fake-pass,one", "notes": ""},
+             "password": "fake-pass,one", "notes": "", "app": ""},
             {"title": "shop.example.invalid", "url": "http://shop.example.invalid:8080/signin", "username": "fake-user-2",
-             "password": "fake-pass-two", "notes": ""}
+             "password": "fake-pass-two", "notes": "", "app": ""}
         ]})
     );
     // From the backup and from its extract: a warning, counts only, no secret in any output.
@@ -2604,7 +2619,7 @@ fn export_passwords() {
         );
         assert!(
             text.contains(
-                "passwords: 2 passwords (1 this-device-only skipped), 2 from other apps skipped, 1 not text skipped, 1 could not be read\n"
+                "passwords: 3 passwords (1 this-device-only skipped), 1 app logins skipped (--app-logins exports them), 1 Apple system items skipped, 1 not text skipped, 1 could not be read\n"
             ),
             "{text}"
         );
@@ -2618,6 +2633,37 @@ fn export_passwords() {
     let o = t.0.join("out4");
     assert!(!ibt_nopw(&ex, &["export", o.to_str().unwrap(), "passwords"]).status.success());
     assert!(!o.join("passwords").exists());
+}
+
+#[test]
+fn export_passwords_app_logins() {
+    let t = Tmp::new("export-app-logins");
+    let out = export_both(&t, &["passwords", "--app-logins"]);
+    let csv = fs::read_to_string(out.join("passwords/passwords.csv")).unwrap();
+    assert!(
+        csv.contains(
+            "app.example.test,https://app.example.test,fake-user-6,fake-pass-six,App: ABCDE12345.com.example.app,\n"
+        ),
+        "{csv}"
+    );
+    assert_eq!(csv.lines().count(), 5, "{csv}");
+    assert!(!csv.contains("sys.example.test"), "{csv}");
+    let json = fs::read_to_string(out.join("passwords/passwords.json")).unwrap();
+    assert!(json.contains("\"app\": \"ABCDE12345.com.example.app\""), "{json}");
+    let b = t.0.join("backup");
+    let text = ok(&b, &["export", t.0.join("o2").to_str().unwrap(), "passwords", "--app-logins"]);
+    assert!(
+        text.contains(
+            "passwords: 4 passwords (1 this-device-only skipped), 1 app logins, 1 Apple system items skipped, "
+        ),
+        "{text}"
+    );
+    // --app-logins without passwords is an error, before anything is written.
+    let o = t.0.join("o3");
+    let r = ibt_nopw(&b, &["export", o.to_str().unwrap(), "contacts", "--app-logins"]);
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("--app-logins needs passwords"));
+    assert!(!o.exists());
 }
 
 #[test]

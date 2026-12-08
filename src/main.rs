@@ -79,6 +79,10 @@ enum Cmd {
         /// Also export the photos in Recently Deleted, into photos/deleted. Needs photos.
         #[arg(long)]
         deleted: bool,
+        /// Also export the logins that other apps keep, with the app in Notes. Some can be
+        /// tokens, not passwords. Needs passwords.
+        #[arg(long)]
+        app_logins: bool,
     },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.
@@ -156,7 +160,7 @@ fn main() -> Result<()> {
     let mut cli = Cli::parse();
     // Before the password prompt and before any folder exists. Exports can be tens of GB, so
     // no DATA is an error, not "everything".
-    if let Cmd::Export { data, all, deleted, .. } = &mut cli.cmd {
+    if let Cmd::Export { data, all, deleted, app_logins, .. } = &mut cli.cmd {
         if *all {
             *data = export::Data::value_variants().iter().filter(|d| d.in_all()).copied().collect();
         } else if data.is_empty() {
@@ -165,6 +169,9 @@ fn main() -> Result<()> {
         }
         if *deleted && !data.contains(&export::Data::Photos) {
             bail!("--deleted needs photos: name photos to export them");
+        }
+        if *app_logins && !data.contains(&export::Data::Passwords) {
+            bail!("--app-logins needs passwords: name passwords to export them");
         }
     }
     // RUST_LOG=idevice::services=debug shows the device protocol messages.
@@ -306,8 +313,8 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            Cmd::Export { out, data, all, estimate, deleted } => {
-                let opts = export::Options { deleted, keys: keys.as_ref() };
+            Cmd::Export { out, data, all, estimate, deleted, app_logins } => {
+                let opts = export::Options { deleted, app_logins, keys: keys.as_ref() };
                 let res = export::run(&src, &data, all, &out, estimate, &opts);
                 if res.is_err() {
                     undo_made(&made, &cleanup.0);
