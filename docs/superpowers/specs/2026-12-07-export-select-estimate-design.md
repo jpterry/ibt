@@ -13,7 +13,7 @@ Step 1 of the export roadmap (see `AGENTS.md`). Steps 2 and 3, JSON output and W
 - `export OUT` with no DATA and no `--all` is an error. The message names the types and `--all`.
 - `--all` selects every type. Later, it selects every type except opt-in types such as `photos`. `--all` with DATA is a usage error.
 - Before it writes, `export` prints one line per selected type with its estimated size, and a total.
-- `--estimate` prints the estimate and stops. It writes nothing, and OUT is optional with it.
+- `--estimate` prints the estimate and stops. It writes nothing. OUT is still required, so DATA cannot be read as OUT, but nothing is made there.
 - Every exporter has the same shape.
 
 ## Non-goals
@@ -44,7 +44,7 @@ Step 1 of the export roadmap (see `AGENTS.md`). Steps 2 and 3, JSON output and W
   - calls: `CallHistory.storedata`
   - voicemail: `HomeDomain/Library/Voicemail/`
   - notes: the whole `AppDomainGroup-group.com.apple.notes` domain
-- Output, on stderr like the summaries:
+- Output, on stdout like the summaries:
   ```
   estimate (read from the backup list, can be a little high):
     contacts    140 MB
@@ -53,7 +53,7 @@ Step 1 of the export roadmap (see `AGENTS.md`). Steps 2 and 3, JSON output and W
     total       76.2 GB
   ```
   Units are decimal: kB, MB, GB, with one decimal place from GB up.
-- With `--estimate`, the backup and OUT checks still run when OUT is given. It makes no OUT folder. Its temp folder, for the decrypted Manifest.db, goes in `--tmp` or the system temp folder, as for `ls`.
+- With `--estimate`, ibt makes nothing in OUT. Its temp folder, for the decrypted Manifest.db, goes in `--tmp` or the system temp folder, as for `ls`.
 
 ## Left to the builder
 
