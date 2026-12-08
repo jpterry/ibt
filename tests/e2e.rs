@@ -466,9 +466,11 @@ fn safari_db() -> Vec<u8> {
             (11, 0, 1, 1, 'Sub', NULL, 1, 0, 0, 0, NULL),
             (12, 0, 11, 0, 'Second', 'https://sub.example/', 0, 0, 0, 0, NULL),
             (10, 0, 1, 0, 'First', 'https://a.example/', 0, 0, 0, 0, NULL),
-            (13, 0, 2, 0, 'Fish <&> \"Chips\"', 'https://b.example/?x=1&y=2', 0, 0, 0, 0, NULL),
+            (13, 0, 2, 0, 'Fish <&> \"Chips\" it''s', 'https://b.example/?x=1&y=2', 0, 0, 0, 0, NULL),
             (14, 0, 2, 0, 'Deleted one', 'https://gone.example/', 1, 1, 0, 0, NULL),
             (15, 0, 2, 0, 'Bad', 'javascript:alert(1)', 2, 0, 0, 0, NULL),
+            (16, 0, 2, 0, 'No url', NULL, 3, 0, 0, 0, NULL),
+            (22, 0, 3, 0, 'Empty url', '', 2, 0, 0, 0, NULL),
             (21, 0, 3, 0, 'Read item', 'https://r.example/read', 1, 0, 0, 1, NULL),
             (20, 0, 3, 0, 'Unread item', 'https://r.example/unread', 0, 0, 0, 0, NULL);",
     )
@@ -1848,9 +1850,10 @@ fn export_safari() {
     assert!(at("<H3>Bookmarks Menu</H3>") < at("<H3>Reading List</H3>"));
     assert!(at("Unread item") < at("Read item"));
     assert!(
-        html.contains("<A HREF=\"https://b.example/?x=1&amp;y=2\">Fish &lt;&amp;&gt; &quot;Chips&quot;</A>"),
+        html.contains("<A HREF=\"https://b.example/?x=1&amp;y=2\">Fish &lt;&amp;&gt; &quot;Chips&quot; it&#39;s</A>"),
         "{html}"
     );
+    assert!(!html.contains("No url") && !html.contains("Empty url"), "{html}");
     assert!(!html.contains("Deleted one") && !html.contains("gone.example"));
     assert!(!html.contains("Hidden folder") && !html.contains("Empty special"));
     assert!(html.contains("javascript:alert(1)"), "the URL stays as text");

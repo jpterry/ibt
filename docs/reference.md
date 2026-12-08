@@ -477,6 +477,24 @@ JSON: `{"version": 1, "voice_memos": [{date, title, duration_s, file}]}`. `date`
 
 The source is `CloudRecordings.db` in `AppDomainGroup-group.com.apple.VoiceMemos.shared`. Folder names are encrypted in the database, so folders are not exported. The summary line is `<n> voice memos (<x> missing, <y> failed)`.
 
+### safari
+
+Output: `safari/bookmarks.html` and `safari/bookmarks.json`.
+
+```
+safari/bookmarks.html    Netscape bookmark file, any browser can import it
+safari/bookmarks.json    the same data as JSON
+```
+
+- The Favorites bar is the folder `Favorites`. The Bookmarks menu is the folder `Bookmarks Menu`. Other folders keep their names, in Safari's order.
+- The Reading List is the last folder, `Reading List`.
+- Deleted items are skipped. Bookmarks with no URL are skipped. Hidden folders are skipped. A special folder with nothing in it is skipped.
+- Titles and URLs are HTML-escaped. A URL that does not start with `http`, `https`, `mailto` or `tel`, such as `javascript:`, is written as text after the title and not as a link.
+
+JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
+
+The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.
+
 ## Back up and restore over USB
 
 `ibt` talks to devices through the macOS USB service (usbmuxd). It uses the pairing that "Trust This Computer" made. It needs no Finder, no libimobiledevice and no access to `~/Library`, so it can write backups straight to an external drive.
@@ -598,21 +616,3 @@ It decrypts Manifest.db and the keychain file into `IBT_TMPDIR` and deletes them
 - Symlinks appear only in `index.tsv`. crabapple does not expose their targets.
 - `repack` cannot rebuild a backup from an edited extract folder. It works from the original backup and a list of changes.
 - Only one detection rule exists so far.
-
-### safari
-
-Output: `safari/bookmarks.html` and `safari/bookmarks.json`.
-
-```
-safari/bookmarks.html    Netscape bookmark file, any browser can import it
-safari/bookmarks.json    the same data as JSON
-```
-
-- The Favorites bar is the folder `Favorites`. The Bookmarks menu is the folder `Bookmarks Menu`. Other folders keep their names, in Safari's order.
-- The Reading List is the last folder, `Reading List`.
-- Deleted items are skipped. Hidden folders are skipped. A special folder with nothing in it is skipped.
-- Titles and URLs are HTML-escaped. A URL that does not start with `http`, `https`, `mailto` or `tel`, such as `javascript:`, is written as text after the title and not as a link.
-
-JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
-
-The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.

@@ -46,14 +46,27 @@ struct Row {
 
 /// Counts bookmarks and folders as it builds the tree.
 fn build(kids: &HashMap<i64, Vec<Row>>, id: i64, counts: &mut (usize, usize)) -> Vec<Node> {
+    walk(kids, id, counts, &mut vec![id])
+}
+
+/// `path` holds the folders above this one: a corrupt parent loop must not recurse forever.
+fn walk(kids: &HashMap<i64, Vec<Row>>, id: i64, counts: &mut (usize, usize), path: &mut Vec<i64>) -> Vec<Node> {
     let mut out = Vec::new();
     for r in kids.get(&id).into_iter().flatten() {
+        if path.contains(&r.id) {
+            continue;
+        }
         if !r.folder {
+            if r.url.is_empty() {
+                continue;
+            }
             counts.0 += 1;
             out.push(Node { title: r.title.clone(), url: Some(r.url.clone()), children: None });
             continue;
         }
-        let children = build(kids, r.id, counts);
+        path.push(r.id);
+        let children = walk(kids, r.id, counts, path);
+        path.pop();
         // An unknown special folder with nothing in it is Safari's own scaffolding.
         if r.special > 2 && children.is_empty() {
             continue;
@@ -84,7 +97,7 @@ fn html(nodes: &[Node], depth: usize, s: &mut String) {
 
 /// Not `notes::esc`: that one turns every `/` into an entity, which makes URLs unreadable.
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 pub struct Safari;
@@ -135,7 +148,7 @@ impl Exporter for Safari {
             .and_then(|id| kids.get(&id))
             .into_iter()
             .flatten()
-            .filter(|r| !r.folder)
+            .filter(|r| !r.folder && !r.url.is_empty())
             .map(|r| ReadingItem { title: r.title.clone(), url: r.url.clone(), read: r.read })
             .collect();
         if let Some(v) = kids.get_mut(&0) {
@@ -170,5 +183,26 @@ impl Exporter for Safari {
         let n = reading_list.len();
         write_json(&out.join("bookmarks.json"), &BookmarksFile { bookmarks, reading_list })?;
         Ok(format!("{} bookmarks in {} folders, {n} in the Reading List", counts.0, counts.1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: i64, folder: bool) -> Row {
+        Row { id, special: 0, folder, title: format!("t{id}"), url: "https://x/".into(), hidden: false, read: false }
+    }
+
+    /// Row 0 is the child of row 5 and row 5 is the child of row 0: a corrupt database.
+    #[test]
+    fn parent_cycle_ends() {
+        let mut kids = HashMap::new();
+        kids.insert(0, vec![row(5, true), row(6, false)]);
+        kids.insert(5, vec![row(0, true)]);
+        let mut counts = (0, 0);
+        let nodes = build(&kids, 0, &mut counts);
+        assert_eq!(counts, (1, 1));
+        assert_eq!(nodes.len(), 2);
     }
 }
