@@ -284,7 +284,9 @@ const WA_IMAGE: &str =
 
 /// WhatsApp fixture. Chat 1 is Alice (a contact) 1:1. Chat 2 is the group "Hiking": Alice, Carol
 /// (named only in the group member row) and a member known only by a push name. Chat 3 has no
-/// messages. Chat 4 is removed. Message 9 has no text and no media: skipped.
+/// messages. Chat 4 is removed. Chat 5 is a status feed: not exported. Chat 6 is the group "Duo"
+/// with one member row (Dave, first name only), a sender known only by the message push name and
+/// one with no name at all. Message 9 has no text and no media: skipped.
 fn whatsapp_db() -> Vec<u8> {
     let alice = "'15550101234@s.whatsapp.net'";
     let msg = |id: u32, chat: u32, me: u32, secs: i64, text: &str, kind: u32, member: &str, media: &str| {
@@ -308,17 +310,23 @@ fn whatsapp_db() -> Vec<u8> {
              ZLONGITUDE REAL, ZVCARDNAME TEXT);
          INSERT INTO ZWACHATSESSION VALUES (1, 'Ally on WA', {alice}, 0, 0, 0),
              (2, 'Hiking', '1203630001@g.us', 1, 0, 0), (3, 'Nobody', '15550109999@s.whatsapp.net', 0, 0, 0),
-             (4, 'Gone', '15550108888@s.whatsapp.net', 0, 1, 0);
+             (4, 'Gone', '15550108888@s.whatsapp.net', 0, 1, 0), (5, 'Status', '15550105555@status', 3, 0, 0),
+             (6, 'Duo', '1203630002@g.us', 1, 0, 0);
          INSERT INTO ZWAGROUPMEMBER VALUES (1, 2, {alice}, NULL, NULL),
-             (2, 2, '15550107777@s.whatsapp.net', NULL, NULL), (3, 2, '15550106666@s.whatsapp.net', 'Carol C', 'Carol');
+             (2, 2, '15550107777@s.whatsapp.net', NULL, NULL), (3, 2, '15550106666@s.whatsapp.net', 'Carol C', 'Carol'),
+             (4, 6, '15550104444@s.whatsapp.net', NULL, 'Dave');
          INSERT INTO ZWAPROFILEPUSHNAME VALUES (1, '15550107777@s.whatsapp.net', 'Pushy');
          INSERT INTO ZWAMEDIAITEM VALUES
-             (1, '/Media/15550101234@s.whatsapp.net/a/b/photo.jpg', NULL, 48.858370, 2.294481, 'internal-1'),
+             (1, '/Media/15550101234@s.whatsapp.net/a/b/photo.jpg', 'At the tower', 48.858370, 2.294481, 'internal-1'),
              (2, NULL, NULL, NULL, NULL, NULL),
              (3, NULL, NULL, NULL, NULL, 'internal-3'),
-             (4, NULL, NULL, 37.5, -122.419416, NULL),
+             (4, NULL, 'Ferry Building', 37.5, -122.419416, NULL),
              (5, NULL, NULL, NULL, NULL, 'Dan D');
-         INSERT INTO ZWAMESSAGE VALUES (20, 4, 0, 730994700, 'removed chat', 0, '15550108888@s.whatsapp.net', NULL, NULL, NULL);
+         INSERT INTO ZWAMESSAGE VALUES (20, 4, 0, 730994700, 'removed chat', 0, '15550108888@s.whatsapp.net', NULL, NULL, NULL),
+             (21, 5, 0, 730994700, 'my status', 0, '15550105555@status', NULL, NULL, NULL),
+             (22, 6, 0, 730994400, 'yo', 0, '1203630002@g.us', 4, NULL, NULL),
+             (23, 6, 0, 730994460, 'hello', 0, '15550103333@s.whatsapp.net', NULL, 'Eve', NULL),
+             (24, 6, 0, 730994520, 'who', 0, '1203630002@g.us', NULL, NULL, NULL);
         "
     );
     sql += &msg(1, 1, 0, 0, "'hi <b>'", 0, "NULL", "NULL");
@@ -1935,7 +1943,7 @@ fn export_all_writes_every_type() {
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
-    assert!(text.contains("whatsapp: 2 chats, 12 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
+    assert!(text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(
             "notes: 2 notes, 9 attachments (2 missing, 1 failed), 1 locked (skipped), 0 unreadable (skipped)"
@@ -2150,11 +2158,12 @@ fn export_whatsapp() {
     let out = export_both(&t, &["whatsapp"]);
     let dir = out.join("whatsapp");
     // Chat 3 has no messages and chat 4 is removed: no folders.
-    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Hiking-2"]);
+    // Chat 5 is a status feed: no folder, even with a message.
+    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Duo-6", "Hiking-2"]);
     let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
     let idx = read(&dir.join("index.json"));
     let titles: Vec<_> = idx["conversations"].as_array().unwrap().iter().map(|c| c["title"].clone()).collect();
-    assert_eq!(titles, ["Hiking", "Alice Smith"], "newest first");
+    assert_eq!(titles, ["Hiking", "Alice Smith", "Duo"], "newest first");
 
     let alice = read(&dir.join("Alice Smith-1/conversation.json"));
     assert_eq!(alice["participants"], serde_json::json!(["Alice Smith"]));
@@ -2173,12 +2182,13 @@ fn export_whatsapp() {
         serde_json::json!([{"path": "attachments/1-photo.jpg", "name": "photo.jpg", "kind": "image", "missing": false}])
     );
     assert_eq!(fs::read(dir.join("Alice Smith-1/attachments/1-photo.jpg")).unwrap(), IMAGE_BYTES);
-    assert_eq!(msgs[2]["text"], "", "a photo's coordinates and internal card name do not show");
+    assert_eq!(msgs[2]["text"], "At the tower", "ZTITLE is the caption; coordinates and card name do not show");
     assert_eq!(
         msgs[3]["attachments"],
-        serde_json::json!([{"path": null, "name": "attachment", "kind": "other", "missing": true}])
+        serde_json::json!([{"path": null, "name": "attachment", "kind": "image", "missing": true}]),
+        "no path: the kind comes from the message type"
     );
-    assert_eq!(msgs[4]["text"], "Location: 37.500000, -122.419416");
+    assert_eq!(msgs[4]["text"], "Location: Ferry Building (37.500000, -122.419416)");
     assert_eq!(msgs[5]["text"], "Contact: Dan D");
     assert_eq!(msgs[6]["unsent"], true);
     assert!(msgs.iter().all(|m| m["system"] == false));
@@ -2190,7 +2200,18 @@ fn export_whatsapp() {
     let event = &group["messages"][2];
     assert_eq!((event["system"].as_bool(), event["text"].as_str()), (Some(true), Some("group event")));
 
+    let duo = read(&dir.join("Duo-6/conversation.json"));
+    assert_eq!(duo["participants"], serde_json::json!(["Dave"]));
+    let senders: Vec<_> = duo["messages"].as_array().unwrap().iter().map(|m| m["sender"].clone()).collect();
+    assert_eq!(senders, ["Dave", "Eve", "Unknown"], "first name, message push name, then Unknown");
+    // A group with one member row still names each incoming sender.
+    let page = fs::read_to_string(dir.join("Duo-6/index.html")).unwrap();
+    assert!(page.contains(">Dave</span>") && page.contains(">Eve</span>"), "{page}");
+    let page = fs::read_to_string(dir.join("Hiking-2/index.html")).unwrap();
+    assert!(page.contains(">Carol C</span>") && !page.contains(">Me</span>"));
+
     let page = fs::read_to_string(dir.join("Alice Smith-1/index.html")).unwrap();
+    assert!(!page.contains("class=\"sender"), "a 1:1 chat names no sender");
     assert!(page.contains("hi &lt;b&gt;") && !page.contains("hi <b>"), "text is escaped");
     assert!(page.contains("#d9fdd3") && page.contains("[missing: attachment]"));
     assert!(page.contains("src=\"attachments/1-photo.jpg\""));
@@ -2200,7 +2221,7 @@ fn export_whatsapp() {
     // export_both made this backup.
     let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "whatsapp"]);
     assert!(
-        text.contains("whatsapp: 2 chats, 12 messages, 2 attachments (1 missing, 0 failed), 1 skipped\n"),
+        text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped\n"),
         "{text}"
     );
 }

@@ -54,14 +54,13 @@ time { float: right; font-size: 11px; color: var(--time); margin: .45rem 0 -.2re
 <p class="people">{{ participants|join(", ") }}</p>
 </div></header>
 <main>
-{%- set group = participants|length > 1 %}
 {%- for m in messages %}
 {%- if m.system %}
 <div class="message system"><div class="pill">{{ m.text|trim }}<time>{{ m.date|local }}</time></div></div>
 {%- else %}
 <div class="message{% if m.from_me %} from-me{% endif %}{% if m.unsent %} unsent{% endif %}">
 <div class="bubble">
-{%- if group and not m.from_me %}<span class="sender c{{ m.sender|length % 6 }}">{{ m.sender }}</span>{% endif %}
+{%- if not m.from_me and m.sender != title %}<span class="sender c{{ m.sender|length % 6 }}">{{ m.sender }}</span>{% endif %}
 {%- for a in m.attachments %}
 <div class="attachment {{ a.kind }}">
 {%- if a.missing %}<span class="missing">[missing: {{ a.name }}]</span>

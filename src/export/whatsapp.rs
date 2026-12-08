@@ -117,17 +117,21 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             .unwrap_or_else(|| jid.strip_suffix("@s.whatsapp.net").map_or(jid.to_string(), |n| format!("+{n}")))
     };
 
-    // Chat pk -> (conversation, is a group).
-    let mut chats: HashMap<i64, (Conversation, bool)> = HashMap::new();
+    // Chat pk -> (conversation, JID).
+    let mut chats: HashMap<i64, (Conversation, String)> = HashMap::new();
     let sessions = "SELECT Z_PK, ZPARTNERNAME, ZCONTACTJID FROM ZWACHATSESSION WHERE IFNULL(ZREMOVED, 0) != 1";
     for r in rows(&db, sessions)? {
         let (Some(pk), partner, jid) = (int(&r[0]), text(&r[1]), text(&r[2]).unwrap_or_default()) else { continue };
+        // Status updates and broadcast lists are not chats.
+        if ["@status", "@lid.status", "@broadcast"].iter().any(|s| jid.ends_with(s)) {
+            continue;
+        }
         let group = jid.ends_with("@g.us");
         let (title, participants) = match group {
             true => {
                 let people: BTreeSet<String> =
                     members.values().filter(|m| m.chat == Some(pk)).map(|m| person(&m.jid, Some(m), None)).collect();
-                (partner.unwrap_or(jid), people.into_iter().collect())
+                (partner.unwrap_or(jid.clone()), people.into_iter().collect())
             }
             false => {
                 let name = contact(&jid).or(partner).unwrap_or_else(|| person(&jid, None, None));
@@ -135,7 +139,7 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             }
         };
         let folder = format!("{}-{pk}", safe_name(&title));
-        chats.insert(pk, (Conversation { folder, title, participants, last: 0, messages: vec![] }, group));
+        chats.insert(pk, (Conversation { folder, title, participants, last: 0, messages: vec![] }, jid));
     }
 
     let (mut count, mut attached, mut skipped, mut copies) = (0, 0, 0, Copies::default());
@@ -144,17 +148,23 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     for r in rows(&db, sql)? {
         // A message of a removed or unknown chat belongs to no conversation.
         let Some(chat) = int(&r[1]) else { continue };
-        let Some((conv, group)) = chats.get_mut(&chat) else { continue };
+        let Some((conv, chat_jid)) = chats.get_mut(&chat) else { continue };
         let kind = int(&r[5]).unwrap_or(0);
         let item_pk = int(&r[9]);
         let item = item_pk.and_then(|k| media.get(&k));
         let mut body = text(&r[4]).unwrap_or_default();
+        // Image, video, GIF and sticker keep their caption in ZTITLE. A document keeps its file name there.
+        let caption = matches!(kind, 1 | 2 | 11 | 15);
+        if caption && body.is_empty() {
+            body = item.and_then(|m| m.title.clone()).unwrap_or_default();
+        }
         let system = matches!(kind, 6 | 10);
         match kind {
             4 => body = format!("Contact: {}", item.and_then(|m| m.vcard.as_deref()).unwrap_or("")),
             5 => {
-                body = match item.map(|m| (m.lat, m.lon)) {
-                    Some((Some(lat), Some(lon))) => format!("Location: {lat:.6}, {lon:.6}"),
+                body = match item.map(|m| (m.lat, m.lon, m.title.as_deref())) {
+                    Some((Some(lat), Some(lon), Some(place))) => format!("Location: {place} ({lat:.6}, {lon:.6})"),
+                    Some((Some(lat), Some(lon), None)) => format!("Location: {lat:.6}, {lon:.6}"),
                     _ => "Location".into(),
                 }
             }
@@ -167,14 +177,23 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         let mut files = vec![];
         if local.is_some() || MEDIA_TYPES.contains(&kind) {
             let file = local.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned());
-            let name = item.and_then(|m| m.title.clone()).or_else(|| file.clone()).unwrap_or("attachment".into());
+            let title = item.and_then(|m| m.title.clone()).filter(|_| !caption);
+            let name = title.or_else(|| file.clone()).unwrap_or("attachment".into());
             let pk = item_pk.unwrap_or(0);
             let saved = format!("{pk}-{}", safe_name(file.as_deref().unwrap_or("attachment")));
             let dest = out.join(&conv.folder).join("attachments").join(&saved);
             attached += 1;
             let from = local.and_then(media_name);
             let copied = copies.copy(src, from.as_deref(), &dest, format_args!("whatsapp: attachment {pk}"));
-            let kind = file_kind(file.as_deref().unwrap_or(&name));
+            let kind = file.as_deref().map_or(
+                match kind {
+                    1 | 15 => "image",
+                    2 | 11 => "video",
+                    3 => "audio",
+                    _ => "other",
+                },
+                file_kind,
+            );
             files.push(File { path: copied.then(|| format!("attachments/{saved}")), name, kind, missing: !copied });
         }
         let unsent = kind == 14;
@@ -186,10 +205,13 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         let sender = match () {
             _ if system => String::new(),
             _ if from_me => "Me".into(),
-            _ if *group => {
+            _ if chat_jid.ends_with("@g.us") => {
                 let m = int(&r[7]).and_then(|k| members.get(&k));
-                let jid = m.map(|m| m.jid.clone()).or_else(|| text(&r[6])).unwrap_or_default();
-                person(&jid, m, text(&r[8]))
+                // With no member row, ZFROMJID can be the group itself: that names no one.
+                match m.map(|m| m.jid.clone()).or_else(|| text(&r[6])).filter(|j| j != chat_jid) {
+                    Some(jid) => person(&jid, m, text(&r[8])),
+                    None => text(&r[8]).unwrap_or("Unknown".into()),
+                }
             }
             _ => conv.title.clone(),
         };

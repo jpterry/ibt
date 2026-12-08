@@ -421,7 +421,8 @@ The source is `ChatStorage.sqlite` in `AppDomainGroup-group.net.whatsapp.WhatsAp
 A chat page shows each message: the sender, the time, the text and the media. The pages use WhatsApp-like colors. They follow the light or dark mode of the browser.
 
 - Text shows as text. An image, video or audio file plays in the page. Other files are links.
-- A location shows `Location: <latitude>, <longitude>`, with 6 decimals.
+- The caption of a photo, video, GIF or sticker shows as its text. The attachment name is the file name. A document shows its own name.
+- A location shows `Location: <latitude>, <longitude>`, with 6 decimals. If the location has a place name, it shows `Location: <place> (<latitude>, <longitude>)`.
 - A contact card shows `Contact: <name>`.
 - A deleted message shows `This message was deleted`. In JSON, `unsent` is `true`.
 - A group or system event shows as a centered line. In JSON, `system` is `true` and `sender` is `""`. With no text, it shows `group event` or `system message`.
@@ -433,10 +434,13 @@ Names:
 
 - The sender is `Me` for your messages.
 - For others, the name is the contact name for the phone number. Else it is the name in the group member list. Else it is the WhatsApp profile name. Else it is `+<number>`.
+- An `@lid` sender with no name shows the raw JID, for example `123456789@lid`. The digits of an `@lid` JID are not a phone number.
+- In a group, a message with no member row and no number shows `Unknown`.
+- A chat page shows the sender above each incoming message whose sender is not the chat title.
 - The title of a one-to-one chat is the contact name, else the chat name in WhatsApp. The title of a group is the group name.
 - The participants of a group are its members.
 
-A chat with no messages writes no folder. A removed chat is not exported. The summary line is `<n> chats, <m> messages, <a> attachments (<x> missing, <y> failed), <s> skipped`. An attachment that cannot be read or decrypted counts as failed, and stderr gets `whatsapp: attachment <id>: <error kind>`.
+A chat with no messages writes no folder. A removed chat is not exported. Status updates and broadcast lists are not exported. The summary line is `<n> chats, <m> messages, <a> attachments (<x> missing, <y> failed), <s> skipped`. An attachment that cannot be read or decrypted counts as failed, and stderr gets `whatsapp: attachment <id>: <error kind>`.
 
 JSON: the same as `messages`. `reactions` is always empty.
 
