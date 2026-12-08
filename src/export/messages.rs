@@ -49,7 +49,7 @@ impl Exporter for Messages {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &[DB, "MediaDomain/Library/SMS/Attachments/"]
+        &[DB, "MediaDomain/Library/SMS/"]
     }
 
     fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
@@ -57,7 +57,7 @@ impl Exporter for Messages {
     }
 }
 
-pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
+fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = get_connection(&path)?;
     let caps = Capabilities::determine(&db)?;

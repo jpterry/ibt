@@ -39,7 +39,7 @@ impl Exporter for Calls {
     }
 }
 
-pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
+fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     let mut q =

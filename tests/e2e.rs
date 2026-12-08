@@ -1663,14 +1663,16 @@ fn export_estimate_writes_nothing_and_matches_extract() {
     let t = Tmp::new("export-estimate");
     let b = t.0.join("backup");
     let mut c = contents();
-    // 2 MB of attachments dominates the small fixture sms.db, so the line is known.
+    // 3 MB of attachments dominates the small fixture sms.db, so the line is known.
     c.push(("MediaDomain/Library/SMS/Attachments/aa/x.jpg".into(), Item::File(vec![0; 2_000_000], 3)));
+    // Outside Attachments/ but still read, so it counts.
+    c.push(("MediaDomain/Library/SMS/StickerCache/y.png".into(), Item::File(vec![0; 1_000_000], 3)));
     make_backup_with(&b, c);
     let (out, ex) = (t.0.join("out"), t.0.join("ex"));
     let o = out.to_str().unwrap();
     let est = ok(&b, &["export", o, "--all", "--estimate"]);
     assert!(est.starts_with("estimate (from the backup list, can be a little high):\n"), "{est}");
-    assert!(est.contains("\n  messages   2 MB\n"), "{est}");
+    assert!(est.contains("\n  messages   3 MB\n"), "{est}");
     assert!(est.contains("\n  total      "), "{est}");
     assert!(!out.exists(), "--estimate must make nothing in OUT");
     ok(&b, &["extract", ex.to_str().unwrap()]);

@@ -519,7 +519,7 @@ impl Exporter for Notes {
     }
 }
 
-pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
+fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     // ponytail: only the iOS 9+ NoteStore. Older `notes.sqlite` (ZNOTE, HTML bodies) is not read.
     let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;

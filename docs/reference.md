@@ -205,7 +205,7 @@ ibt -b "$O" export "$O/exports" --all
 | Data | Source in the backup | Output |
 |---|---|---|
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
-| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
+| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html`, one folder per conversation |
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
@@ -218,11 +218,12 @@ Name the data to export, or pass `--all` for every type. `--all` and a DATA name
 ```
 estimate (from the backup list, can be a little high):
   contacts   140 MB
+  messages   76.0 GB
   calls      not in this backup
   total      76.2 GB
 ```
 
-The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder.
+The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder. Sizes below 1 GB are rounded down.
 
 Each data type gets its own folder, `OUT/<data>`. After the estimate, `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 

@@ -30,7 +30,7 @@ pub enum Data {
 }
 
 /// One data type's exporter. The trait is the whole interface `run` and the size estimate use.
-pub trait Exporter: Sync {
+pub trait Exporter {
     /// The CLI value and the folder name under OUT.
     fn name(&self) -> &'static str;
     /// DOMAIN/PATH of the database. No such file entry = not in this backup.
@@ -58,7 +58,9 @@ impl Data {
 fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
     let files =
         || src.entries().iter().filter(|x| x.kind == "file").map(|x| (format!("{}/{}", x.domain, x.path), x.size));
-    files().any(|(n, _)| n == e.db()).then_some(())?;
+    if !files().any(|(n, _)| n == e.db()) {
+        return None;
+    }
     Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
 }
 
@@ -121,7 +123,7 @@ pub fn run(src: &Source, data: &[Data], out: &Path, estimate_only: bool) -> Resu
 }
 
 /// Decimal units, like Finder. Below GB the units are small enough that decimals are noise.
-pub fn human(bytes: u64) -> String {
+fn human(bytes: u64) -> String {
     let units = ["B", "kB", "MB", "GB", "TB"];
     let i = (0..units.len()).rev().find(|&i| bytes >= 1000u64.pow(i as u32)).unwrap_or(0);
     match i < 3 {

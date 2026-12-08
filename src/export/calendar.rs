@@ -33,7 +33,7 @@ impl Exporter for Calendar {
     }
 }
 
-pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
+fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     // Older databases have no `hidden` column.

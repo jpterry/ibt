@@ -18,7 +18,7 @@
 - `src/repack.rs`: delete entries and edit plists, re-encrypt Manifest.db, reopen and verify.
 - `src/detect/`: rules that add fixes to a repack `Plan`. One module per rule.
 - `src/source.rs`: one reader for a backup or an `extract` folder (`Source`, `Entry`). Read-only commands and `export` use it.
-- `src/export/`: `export` command. `mod.rs` has `Data`, `run` and the shared helpers; one module per data type.
+- `src/export/`: `export` command. `mod.rs` has `Data`, the `Exporter` trait, `run` and the shared helpers; one module per data type.
 - `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
 - `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
 - `src/scan.rs`: content search.
@@ -46,15 +46,12 @@
 ## Open threads
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
-- Export roadmap. The user wants all of these, in this order: `--all` and the size estimate (branch `export-2`), JSON, `whatsapp`, then `voice-memos`, `safari`, `OUT/index.html` and `photos`.
-  - `--all`: `export OUT` with no DATA is an error. `--all` selects every type except `photos`. Exports can be very large.
-  - Size estimate: before it writes, `export` prints the expected size of each type. Take it from Manifest.db `Size` (backup) or `index.tsv` `size` (extract). Never decrypt files only to measure them.
-  - Modular exporters: each exporter has one small interface (inputs: `Source`, OUT dir, shared context; output: summary). Goal: move the exporters later into a separate crate or crates, apart from `ibt`.
+- Export roadmap. The user wants all of these, in this order: JSON, `whatsapp`, then `voice-memos`, `safari`, `OUT/index.html` and `photos`.
   - JSON output: every type can also write JSON.
   - `whatsapp`: messages and media as HTML, like `messages`. Source: `AppDomainGroup-group.net.whatsapp.WhatsApp.shared` `ChatStorage.sqlite`.
   - Not possible: Signal (iOS keeps its database out of backups, and the key is this-device-only) and Telegram (no files in a test backup).
   - `voice-memos`: audio plus CSV, like voicemail. Source: `Recordings/` and `CloudRecordings.db`.
   - `safari`: bookmarks and Reading List as an HTML bookmarks file. Source: `Bookmarks.db`.
   - `OUT/index.html`: one page that links to each export in OUT, with its summary counts.
-  - `photos`: originals with the real date in each name, plus a CSV of dates, places and albums. Source: `CameraRollDomain` `Media/DCIM` and `Photos.sqlite`. It is often tens of GB, so it runs only when named. An `export` with no DATA leaves it out, and the docs say so.
+  - `photos`: originals with the real date in each name, plus a CSV of dates, places and albums. Source: `CameraRollDomain` `Media/DCIM` and `Photos.sqlite`. It is often tens of GB, so it runs only when named. `--all` leaves it out, and the docs say so.
 - Ideas, not requested: a `pack` command that builds a backup from an export, symlink targets in `extract`, an audit of `mis.db` provisioning profiles, keychain owner names for classes 6-8.

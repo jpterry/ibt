@@ -63,13 +63,12 @@ Export app data into open formats. Some uses:
 - Keep your voicemail audio.
 - Read the data in an old backup of a phone that you no longer have.
 
-Exports can be very large, so check the size first. [Details](docs/reference.md#export-app-data):
+Exports can be very large, so check the size first. `export` with no DATA and no `--all` is an error. [Details](docs/reference.md#export-app-data):
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes nothing
 ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has
 ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
-                                                 # no DATA and no --all is an error
 ibt -b /Volumes/vault/out export /Volumes/vault/out/exports --all   # from an extract folder, beside it
 ```
 

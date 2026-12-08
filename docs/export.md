@@ -92,14 +92,18 @@ Some places to start:
 
 | Data | Path in the extract folder (inside `files/`) |
 |---|---|
-| Messages | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` |
+| Messages | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` |
 | Photos | `CameraRollDomain/Media/DCIM` |
 | Notes | `AppDomainGroup-group.com.apple.notes` |
 | An app's data | `AppDomain-<app id>` |
 
 To read the app data without the raw databases, use `export`. It writes messages and notes as web pages, contacts as vCard, calendars as iCalendar, and calls and voicemail as CSV. [Uses and formats](reference.md#export-app-data).
 
-To read messages as web pages, first check the size with `ibt -b "$O" export "$O/exports" --all --estimate`. It writes nothing. Then run `ibt -b "$O" export "$O/exports" messages`. It needs no password. It writes one HTML page per conversation, with the attachments beside it, in `$O/exports/messages`. It does not change the extract. `export` has no default: name the data or use `--all`, because exports can be very large. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
+To read messages as web pages, first check the size with `ibt -b "$O" export "$O/exports" messages --estimate`. It writes nothing.
+
+Then run `ibt -b "$O" export "$O/exports" messages`. It needs no password. It writes one HTML page per conversation, with the attachments beside it, in `$O/exports/messages`. It does not change the extract.
+
+`export` has no default: name the data or use `--all`, because exports can be very large. Run it before you remount read-only: OUT must be writable. See "Export app data" in [reference.md](reference.md).
 
 ## 8. Eject when done
 

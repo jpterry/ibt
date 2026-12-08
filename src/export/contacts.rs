@@ -203,7 +203,7 @@ impl Exporter for Contacts {
     }
 }
 
-pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
+fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     let Some(book) = open(src)? else { return Ok("not in this backup".into()) };
     let photos = photos(src)?;
     let mut vcf = String::new();
