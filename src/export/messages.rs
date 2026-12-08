@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::DateTime;
 use imessage_database::{
     message_types::variants::{Tapback, TapbackAction, Variant},
     tables::{
@@ -20,65 +19,13 @@ use imessage_database::{
     },
     util::query_context::QueryContext,
 };
-use minijinja::{Environment, context};
-use serde::Serialize;
 
-use super::{Copies, Exporter, Names, href, rfc3339, safe_name, write, write_json};
+use super::{
+    Copies, Exporter, Names,
+    chat::{Conversation, File, Msg, Reaction, write_chats},
+    rfc3339, safe_name,
+};
 use crate::source::Source;
-
-/// One conversation: its `conversation.json`, and the data of its page.
-#[derive(Serialize)]
-struct Conversation {
-    #[serde(skip)]
-    folder: String,
-    title: String,
-    participants: Vec<String>,
-    /// Raw date of the newest message, for the index order.
-    #[serde(skip)]
-    last: i64,
-    messages: Vec<Msg>,
-}
-
-/// The templates format `date` and `path` for display with the `local` and `href` filters,
-/// so the same record is the JSON and the page data.
-#[derive(Serialize)]
-struct Msg {
-    date: Option<String>,
-    from_me: bool,
-    sender: String,
-    text: String,
-    unsent: bool,
-    reactions: Vec<Reaction>,
-    attachments: Vec<File>,
-}
-
-#[derive(Serialize, Clone, PartialEq)]
-struct Reaction {
-    emoji: String,
-    sender: String,
-}
-
-#[derive(Serialize)]
-struct File {
-    /// `None` when the file was not copied, so the JSON never points at a file that is not there.
-    path: Option<String>,
-    name: String,
-    kind: &'static str,
-    missing: bool,
-}
-
-#[derive(Serialize)]
-struct Index<'a> {
-    conversations: Vec<IndexRow<'a>>,
-}
-
-#[derive(Serialize)]
-struct IndexRow<'a> {
-    title: &'a str,
-    path: String,
-    messages: usize,
-    last: Option<String>,
-}
 
 const DB: &str = "HomeDomain/Library/SMS/sms.db";
 
@@ -206,42 +153,22 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             text,
             // ponytail: an edited message shows its final text only, not its history.
             unsent: m.is_fully_unsent(),
+            system: false,
             reactions: reactions.get(&m.guid).cloned().unwrap_or_default(),
             attachments: files,
         });
         count += 1;
     }
 
-    // ponytail: templates are built in. Upgrade path: a `--templates DIR` flag that loads these two names from DIR.
-    let mut env = Environment::new();
-    env.add_filter("local", local);
-    // `href` encodes every character auto-escape would, and auto-escape would also turn `/` into `&#x2f;`.
-    env.add_filter("href", |s: String| minijinja::Value::from_safe_string(href(&s)));
-    env.add_template("conversation.html", include_str!("templates/conversation.html"))?;
-    env.add_template("index.html", include_str!("templates/index.html"))?;
-    let mut index: Vec<&Conversation> = convs.values().collect();
-    index.sort_by(|a, b| b.last.cmp(&a.last).then(a.folder.cmp(&b.folder)));
-    let (mut rows, mut json) = (vec![], vec![]);
-    for c in &index {
-        let page = env.get_template("conversation.html")?.render(minijinja::value::Serde(c))?;
-        write(&out.join(&c.folder).join("index.html"), &page)?;
-        write_json(&out.join(&c.folder).join("conversation.json"), c)?;
-        let last = c.messages.last().and_then(|m| m.date.clone());
-        rows.push(context! { href => href(&c.folder), title => &c.title, count => c.messages.len(), last => local(last.clone()) });
-        json.push(IndexRow {
-            title: &c.title,
-            path: format!("{}/conversation.json", c.folder),
-            messages: c.messages.len(),
-            last,
-        });
-    }
-    write(&out.join("index.html"), &env.get_template("index.html")?.render(context! { conversations => rows })?)?;
-    write_json(&out.join("index.json"), &Index { conversations: json })?;
+    let n = convs.len();
+    write_chats(
+        out,
+        convs.into_values().collect(),
+        (include_str!("templates/conversation.html"), include_str!("templates/index.html")),
+    )?;
     Ok(format!(
         "{} conversations, {count} messages, {attached} attachments ({} missing, {} failed)",
-        convs.len(),
-        copies.missing,
-        copies.failed
+        n, copies.missing, copies.failed
     ))
 }
 
@@ -283,15 +210,9 @@ fn emoji(t: &Tapback) -> String {
     }
 }
 
-/// An RFC 3339 local time shown to the minute, as the pages show it.
-fn local(d: Option<String>) -> String {
-    let d = d.and_then(|d| DateTime::parse_from_rfc3339(&d).ok());
-    d.map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::href, *};
 
     #[test]
     fn attachment_paths() {

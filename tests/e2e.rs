@@ -1990,6 +1990,7 @@ fn export_messages_json() {
         assert_eq!(msgs.len(), page.matches("class=\"message").count());
         assert_eq!(c["last"], msgs.last().unwrap()["date"]);
         for m in msgs {
+            assert_eq!(m["system"], false, "a message is not a system line");
             for r in m["reactions"].as_array().unwrap() {
                 assert!(!r["emoji"].as_str().unwrap().is_empty() && !r["sender"].as_str().unwrap().is_empty());
                 reactions += 1;

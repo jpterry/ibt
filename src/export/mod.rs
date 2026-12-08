@@ -12,6 +12,7 @@ pub use contacts::Names;
 
 pub mod calendar;
 pub mod calls;
+mod chat;
 pub mod contacts;
 pub mod messages;
 pub mod notes;
