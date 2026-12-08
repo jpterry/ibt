@@ -18,7 +18,7 @@
 - `src/repack.rs`: delete entries and edit plists, re-encrypt Manifest.db, reopen and verify.
 - `src/detect/`: rules that add fixes to a repack `Plan`. One module per rule.
 - `src/source.rs`: one reader for a backup or an `extract` folder (`Source`, `Entry`). Read-only commands and `export` use it.
-- `src/export/`: `export` command. `mod.rs` has `Data`, the `Exporter` trait, `run` and the shared helpers; one module per data type.
+- `src/export/`: `export` command. `mod.rs` has `Data`, the `Exporter` trait, `run` and the shared helpers; one module per data type. Every exporter also writes JSON beside its files, from typed `Serialize` records, with `write_json` and `rfc3339` in `mod.rs`. Paths are relative to the JSON file. A missing date or a file that was not copied is `null`.
 - `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
 - `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
 - `src/scan.rs`: content search.
@@ -46,8 +46,7 @@
 ## Open threads
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
-- Export roadmap. The user wants all of these, in this order: JSON, `whatsapp`, then `voice-memos`, `safari`, `OUT/index.html` and `photos`.
-  - JSON output: every type can also write JSON.
+- Export roadmap. The user wants all of these, in this order: `whatsapp`, then `voice-memos`, `safari`, `OUT/index.html` and `photos`.
   - `whatsapp`: messages and media as HTML, like `messages`. Source: `AppDomainGroup-group.net.whatsapp.WhatsApp.shared` `ChatStorage.sqlite`.
   - Not possible: Signal (iOS keeps its database out of backups, and the key is this-device-only) and Telegram (no files in a test backup).
   - `voice-memos`: audio plus CSV, like voicemail. Source: `Recordings/` and `CloudRecordings.db`.

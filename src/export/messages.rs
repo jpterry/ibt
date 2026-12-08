@@ -203,7 +203,7 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             date: rfc3339(m.date().ok()),
             from_me: m.is_from_me(),
             sender: sender(m),
-            text: text.trim().into(),
+            text,
             // ponytail: an edited message shows its final text only, not its history.
             unsent: m.is_fully_unsent(),
             reactions: reactions.get(&m.guid).cloned().unwrap_or_default(),

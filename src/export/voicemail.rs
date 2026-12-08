@@ -96,8 +96,8 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     }
     let mut csv = csv_row(&["date", "number", "name", "duration_s", "trashed", "file"]);
     csv.push('\n');
-    for m in &voicemails {
-        let when = m.date.as_deref().map(|d| d[..19].replace('T', " ")).unwrap_or_default();
+    for ((date, ..), m) in list.iter().zip(&voicemails) {
+        let when = date.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
         csv.push_str(&csv_row(&[
             &when,
             &m.number,

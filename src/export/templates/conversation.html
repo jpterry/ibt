@@ -40,8 +40,8 @@ h1 { font-size: 1.4rem; margin: .5rem 0; }
 <div class="meta"><span class="sender">{{ m.sender }}</span> · <time>{{ m.date|local }}</time></div>
 {%- if m.unsent %}
 <div class="bubble unsent">(unsent)</div>
-{%- elif m.text %}
-<div class="bubble">{{ m.text }}</div>
+{%- elif m.text|trim %}
+<div class="bubble">{{ m.text|trim }}</div>
 {%- endif %}
 {%- for a in m.attachments %}
 <div class="attachment {{ a.kind }}">

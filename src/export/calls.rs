@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
@@ -97,8 +97,8 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     let undated = calls.iter().filter(|c| c.0.is_none()).count();
     let mut csv = csv_row(&["date", "direction", "answered", "duration_s", "type", "number", "name"]);
     csv.push('\n');
-    for (_, _, c) in &calls {
-        let when = c.date.as_deref().map(|d| d[..19].replace('T', " ")).unwrap_or_default();
+    for (d, _, c) in &calls {
+        let when = d.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
         let answered = if c.answered { "yes" } else { "no" };
         csv.push_str(&csv_row(&[&when, c.direction, answered, &c.duration_s.to_string(), &c.kind, &c.number, &c.name]));
         csv.push('\n');

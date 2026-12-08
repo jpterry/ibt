@@ -97,7 +97,7 @@ Some places to start:
 | Notes | `AppDomainGroup-group.com.apple.notes` |
 | An app's data | `AppDomain-<app id>` |
 
-To read the app data without the raw databases, use `export`. It writes messages and notes as web pages, contacts as vCard, calendars as iCalendar, and calls and voicemail as CSV. [Uses and formats](reference.md#export-app-data).
+To read the app data without the raw databases, use `export`. It writes messages and notes as web pages, contacts as vCard, calendars as iCalendar, and calls and voicemail as CSV. Every export also writes JSON. [Uses and formats](reference.md#export-app-data).
 
 To read messages as web pages, first check the size with `ibt -b "$O" export "$O/exports" messages --estimate`. It writes nothing.
 
