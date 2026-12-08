@@ -4,13 +4,13 @@ Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 
 - Clean a backup: remove files and settings that survive every restore, such as old jailbreak proxies. Then restore the clean copy.
 - Extract a backup: decrypt your messages, photos and app data into normal files.
-- Export app data: turn messages, contacts, calendars, calls, voicemail, notes, WhatsApp chats, voice memos and Safari bookmarks into files that open in a browser, a spreadsheet or another app. Every export also writes JSON, and `OUT/index.html` links them all.
+- Export app data: turn messages, contacts, calendars, calls, voicemail, notes, WhatsApp chats, voice memos, Safari bookmarks and photos into normal files. They open in a browser, a spreadsheet or another app. Every export also writes JSON, and `OUT/index.html` links them all.
 - Back up and restore over USB: write backups straight to an external drive, without Finder.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
 
 > [!WARNING]
-> **No warranty.** `ibt` is provided as is, without warranty of any kind (see sections 15 and 16 of the [license](LICENSE)). You use it at your own risk, and you are responsible for your data and your accounts.
+> **No warranty.** `ibt` is provided as is, without warranty of any kind (see sections 15 and 16 of the [license](LICENSE)). You use it at your own risk. You are responsible for your data and your accounts.
 >
 > **Before you restore a device, secure your sign-ins.** Back up your authenticator apps, and keep the recovery codes for every account that uses two-factor authentication. Keys in the Secure Enclave never leave the device, so no backup contains them. Some apps also mark their data as device-only. Expect to set these up again after a restore.
 
@@ -64,7 +64,7 @@ Export app data into open formats. Some uses:
 - Copy your photos and videos out with their real dates. `--all` leaves photos out: name `photos`.
 - Read the data in an old backup of a phone that you no longer have.
 
-Exports can be very large, so check the size first. `export` with no DATA and no `--all` is an error. [Details](docs/reference.md#export-app-data):
+Exports can be very large, so check the size first. `export` needs DATA or `--all`: with neither, it stops with an error. [Details](docs/reference.md#export-app-data).
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes nothing
@@ -83,7 +83,7 @@ ibt backup /Volumes/External/backups             # encrypted, incremental, safe 
 ibt restore /Volumes/External/backups/<UDID>.clean
 ```
 
-`ibt backup` and `ibt restore` are new. Until they are fully tested, use Finder for a device that you care about.
+`ibt backup` and `ibt restore` are new, and they have not had full tests on real devices. Until they do, use Finder for a device that you care about.
 
 ## Docs
 
