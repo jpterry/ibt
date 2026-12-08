@@ -179,6 +179,7 @@ The bytes are the same either way. The modified time can differ. A clone keeps t
 | Read and keep your messages | `messages` | `messages/index.html` in a web browser |
 | Move contacts to another phone or app | `contacts` | Import `contacts/contacts.vcf` into Contacts, Google Contacts or Outlook |
 | Move calendars | `calendar` | Import each `.ics` file into Calendar or Google Calendar |
+| Move your to-do lists | `reminders` | Import each `.ics` file into Reminders, Tasks or another to-do app |
 | Sort or search your call history | `calls` | `calls/calls.csv` in Numbers, Excel or Google Sheets |
 | Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
@@ -196,6 +197,7 @@ ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
+ibt -b "$B" export /Volumes/vault/apps reminders
 ibt -b "$B" export /Volumes/vault/apps calls
 ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
@@ -220,6 +222,7 @@ ibt -b "$O" export "$O/exports" --all
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` and `contacts.json` |
 | `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html` and `index.json`, one folder per conversation |
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics` and `.json`, one pair per calendar |
+| `reminders` | `AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-<id>.sqlite`, one per account | `reminders/<list>.ics` and `.json`, one pair per list |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` and `calls.json` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv`, `voicemail.json` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
@@ -258,6 +261,7 @@ After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `ind
 | `contacts` | `contacts/contacts.vcf` | `contacts` |
 | `messages`, `whatsapp` | `<data>/index.html` | `conversations`, `messages` |
 | `calendar` | `calendar/`, and each `.ics` file | `calendars`, `events` |
+| `reminders` | `reminders/`, and each `.ics` file | `lists`, `reminders` |
 | `calls` | `calls/calls.csv` | `calls` |
 | `voicemail` | `voicemail/voicemail.csv` | `voicemails` |
 | `notes` | `notes/index.html` | `notes` |
@@ -342,7 +346,19 @@ Known limits:
 - Recurrence rules keep the frequency, interval, and the count or the end date. If iOS stores both, the count is kept, because iCalendar allows only one. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
 - If an event has more than one recurrence rule, only the first is exported.
 - Deleted occurrences of a repeating event are not exported (no `EXDATE`). A cancelled occurrence comes back.
-- Alarms, attendees and Reminders are not exported.
+- Alarms and attendees are not exported. Reminders have their own export.
+
+### reminders
+
+Output: one iCalendar file per list, `reminders/<list>.ics`. Each reminder is a `VTODO`. Two lists with the same name (also when only the case differs) get `-2`, `-3` and so on. A list with no reminders still gets a file. Deleted lists, deleted reminders and smart lists are left out. The summary line is `<n> reminders in <l> lists (<c> completed)`.
+
+Fields: UID, summary, notes (`DESCRIPTION`), due date, start date, status, completion date, created, priority and the parent of a subtask (`RELATED-TO`). Times are UTC. An all-day reminder gets dates. `PRIORITY` is 1 (high), 5 (medium) or 9 (low), and is left out for none. A reminder with no stored id gets `reminder-<row>`. `DTSTAMP` is the created date, so the same backup always gives the same file.
+
+JSON: each `.ics` has a `.json` file with the same name. It is `{"version": 1, "list": "<name>", "reminders": [...]}`. Each reminder has `title`, `notes`, `due`, `all_day`, `start`, `completed`, `completed_date`, `created`, `priority`, `flagged` and `parent`. Timed values use RFC 3339. `due` and `start` of an all-day reminder use `YYYY-MM-DD`. A missing date is `null`. `priority` is the number iOS stores (0, 1, 5 or 9). `flagged` is only in the JSON. `parent` is the UID of the parent reminder, or `null`.
+
+The source is every `Data-<id>.sqlite` store in the Reminders group, one per account. Their lists are merged.
+
+Not exported: alarms, repeat rules, attachments, tags, sections and the members of shared lists.
 
 ### calls
 

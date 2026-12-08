@@ -59,8 +59,8 @@ enum Cmd {
         #[command(flatten)]
         filter: Filter,
     },
-    /// Write app data as plain files into OUT/<data>: contacts, messages, calendar, calls,
-    /// voicemail, notes, whatsapp, voice-memos, safari and photos. Name the DATA, or use --all for every
+    /// Write app data as plain files into OUT/<data>: contacts, messages, calendar, reminders,
+    /// calls, voicemail, notes, whatsapp, voice-memos, safari and photos. Name the DATA, or use --all for every
     /// type but photos. -b takes a backup or an extract folder.
     /// OUT can be an extract folder or a folder in it, such as X/exports, but not its files
     /// folder or a backup folder. Output is plaintext: point OUT inside an encrypted disk image.

@@ -518,6 +518,34 @@ fn safari_db() -> Vec<u8> {
     )
 }
 
+const REM_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-AAAA.sqlite";
+const REM_EMPTY_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-BBBB.sqlite";
+
+const REM_SCHEMA: &str = "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR);
+    INSERT INTO Z_PRIMARYKEY VALUES (5, 'REMCDList'), (6, 'REMCDSmartList'), (40, 'REMCDReminder');
+    CREATE TABLE ZREMCDBASELIST (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZMARKEDFORDELETION INTEGER, ZNAME VARCHAR);
+    CREATE TABLE ZREMCDREMINDER (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZLIST INTEGER, ZMARKEDFORDELETION INTEGER,
+        ZTITLE VARCHAR, ZNOTES VARCHAR, ZDUEDATE REAL, ZALLDAY INTEGER, ZSTARTDATE REAL, ZCOMPLETED INTEGER,
+        ZCOMPLETIONDATE REAL, ZCREATIONDATE REAL, ZPRIORITY INTEGER, ZFLAGGED INTEGER, ZPARENTREMINDER INTEGER,
+        ZTIMEZONE VARCHAR, ZCKIDENTIFIER VARCHAR);";
+
+/// Reminders fixture: lists Groceries and Work, a deleted list, a smart list. Reminders: an open one
+/// with an all-day due date, a completed one (priority 1) with a subtask, a title with `,;\` and a
+/// newline, a deleted reminder, and one in the deleted list. Entity numbers differ from a real store.
+fn reminders_db() -> Vec<u8> {
+    sqlite_bytes(&format!(
+        "{REM_SCHEMA}
+         INSERT INTO ZREMCDBASELIST VALUES (1, 5, 0, 'Groceries'), (2, 5, 0, 'Work'), (3, 5, 1, 'Old list'), (4, 6, 0, 'Smart');
+         INSERT INTO ZREMCDREMINDER VALUES
+            (1, 40, 1, 0, 'Buy milk', '2 litres', 730944000, 1, 730980000, 0, NULL, 730976400, 0, 1, NULL, NULL, 'uid-milk'),
+            (2, 40, 2, 0, 'Pay bill', NULL, NULL, 0, NULL, 1, 731062800, 730976400, 1, 0, NULL, NULL, 'uid-pay'),
+            (3, 40, 2, 0, 'Find invoice', NULL, 731149200, 0, NULL, 0, NULL, 730976400, 5, 0, 2, NULL, NULL),
+            (4, 40, 2, 0, 'A, b; c\\ d' || char(10) || 'line two', NULL, NULL, 0, NULL, 0, NULL, 730976400, 9, 0, NULL, NULL, 'uid-odd'),
+            (5, 40, 1, 1, 'Deleted reminder', NULL, NULL, 0, NULL, 0, NULL, 730976400, 0, 0, NULL, NULL, 'uid-del'),
+            (6, 40, 3, 0, 'In deleted list', NULL, NULL, 0, NULL, 0, NULL, 730976400, 0, 0, NULL, NULL, 'uid-old');"
+    ))
+}
+
 const NOTES_DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
 const NOTE_MTIME: u64 = 1_709_301_600;
 
@@ -768,6 +796,8 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
         (p("HomeDomain/Library/Safari"), Item::Dir),
         (p(SAFARI_DB), Item::File(safari_db(), 3)),
+        (p(REM_DB), Item::File(reminders_db(), 3)),
+        (p(REM_EMPTY_DB), Item::File(sqlite_bytes(REM_SCHEMA), 3)),
         (p("CameraRollDomain/Media/DCIM"), Item::Dir),
         (p(DCIM), Item::Dir),
         (p("CameraRollDomain/Media/PhotoData"), Item::Dir),
@@ -1182,10 +1212,11 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, `exports/`, and the export index.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 13] = [
+    const DATA: [&str; 14] = [
         "contacts",
         "messages",
         "calendar",
+        "reminders",
         "calls",
         "voicemail",
         "notes",
@@ -1226,7 +1257,18 @@ fn extract_then_export_share_out() {
     let (extract, exports) = split(&x);
     assert_eq!(
         subdirs(&x.join("exports")),
-        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+        [
+            "calendar",
+            "calls",
+            "contacts",
+            "messages",
+            "notes",
+            "reminders",
+            "safari",
+            "voice-memos",
+            "voicemail",
+            "whatsapp"
+        ]
     );
     assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
     assert_eq!(extract, before, "export must not touch the extract");
@@ -1528,6 +1570,7 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("WhatsApp")
             && !n.contains("VoiceMemos")
             && !n.contains("/Safari")
+            && !n.contains("group.com.apple.reminders")
             && !n.contains("CameraRollDomain/Media/")
     });
     c
@@ -1949,6 +1992,75 @@ fn export_safari() {
 }
 
 #[test]
+fn export_reminders() {
+    let t = Tmp::new("export-reminders");
+    let out = export_both(&t, &["reminders"]);
+    let dir = out.join("reminders");
+    // The empty store adds nothing. The deleted and smart lists are not exported.
+    assert_eq!(list(&dir), ["Groceries.ics", "Groceries.json", "Work.ics", "Work.json"]);
+    let g = fs::read_to_string(dir.join("Groceries.ics")).unwrap();
+    assert!(g.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"), "{g}");
+    assert!(g.ends_with("END:VTODO\r\nEND:VCALENDAR\r\n"), "{g}");
+    assert!(g.contains("X-WR-CALNAME:Groceries\r\n"));
+    assert_eq!(g.matches("BEGIN:VTODO\r\n").count(), 1);
+    assert!(g.contains("UID:uid-milk\r\nDTSTAMP:20240301T090000Z\r\n"), "{g}");
+    assert!(g.contains("SUMMARY:Buy milk\r\nDESCRIPTION:2 litres\r\n"), "{g}");
+    assert!(g.contains("DUE;VALUE=DATE:20240301\r\n"), "{g}");
+    assert!(g.contains("DTSTART;VALUE=DATE:20240301\r\n"), "{g}");
+    assert!(g.contains("STATUS:NEEDS-ACTION\r\n") && g.contains("CREATED:20240301T090000Z\r\n"), "{g}");
+    assert!(!g.contains("PRIORITY") && !g.contains("COMPLETED:"), "{g}");
+    assert!(!g.contains("Deleted reminder") && !g.contains("In deleted list"), "{g}");
+    let w = fs::read_to_string(dir.join("Work.ics")).unwrap();
+    assert_eq!(w.matches("BEGIN:VTODO\r\n").count(), 3);
+    assert!(w.contains("SUMMARY:Pay bill\r\n"), "{w}");
+    assert!(w.contains("STATUS:COMPLETED\r\nCOMPLETED:20240302T090000Z\r\n"), "{w}");
+    assert!(w.contains("PRIORITY:1\r\n") && w.contains("PRIORITY:5\r\n") && w.contains("PRIORITY:9\r\n"), "{w}");
+    // The subtask has no stored id, so it gets one. It points at its parent.
+    assert!(w.contains("UID:reminder-3\r\n") && w.contains("RELATED-TO:uid-pay\r\n"), "{w}");
+    assert!(w.contains("DUE:20240303T090000Z\r\n"), "{w}");
+    assert!(w.contains("SUMMARY:A\\, b\\; c\\\\ d\\nline two\r\n"), "{w}");
+    assert!(!w.contains("Old list") && !w.contains("Smart"));
+    let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("Groceries.json")).unwrap()).unwrap();
+    assert_eq!(
+        j,
+        serde_json::json!({"version": 1, "list": "Groceries", "reminders": [{
+            "title": "Buy milk", "notes": "2 litres", "due": "2024-03-01", "all_day": true,
+            "start": "2024-03-01", "completed": false, "completed_date": null,
+            "created": "2024-03-01T09:00:00+00:00", "priority": 0, "flagged": true, "parent": null
+        }]})
+    );
+    let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("Work.json")).unwrap()).unwrap();
+    let l = j["reminders"].as_array().unwrap();
+    assert_eq!(l.len(), 3);
+    assert_eq!(l[0]["completed"], true);
+    assert_eq!(l[0]["completed_date"], "2024-03-02T09:00:00+00:00");
+    assert_eq!(l[0]["priority"], 1);
+    assert_eq!(l[0]["notes"], "");
+    assert_eq!(l[1]["parent"], "uid-pay");
+    assert_eq!(l[1]["due"], "2024-03-03T09:00:00+00:00");
+    assert_eq!(l[1]["all_day"], false);
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "reminders"]);
+    assert!(text.contains("reminders: 4 reminders in 2 lists (1 completed)\n"), "{text}");
+}
+
+#[test]
+fn export_reminders_name_clash() {
+    let t = Tmp::new("export-reminders-clash");
+    let other = sqlite_bytes(&format!(
+        "{REM_SCHEMA}
+         INSERT INTO ZREMCDBASELIST VALUES (1, 5, 0, 'work');
+         INSERT INTO ZREMCDREMINDER (Z_PK, Z_ENT, ZLIST, ZMARKEDFORDELETION, ZTITLE, ZCOMPLETED, ZALLDAY, ZPRIORITY)
+            VALUES (1, 40, 1, 0, 'Other store', 0, 0, 0);"
+    ));
+    let b = with_file(&t, REM_EMPTY_DB, other);
+    ok(&b, &["export", t.0.join("out").to_str().unwrap(), "reminders"]);
+    assert_eq!(
+        list(&t.0.join("out/reminders")),
+        ["Groceries.ics", "Groceries.json", "Work.ics", "Work.json", "work-2.ics", "work-2.json"]
+    );
+}
+
+#[test]
 fn export_photos() {
     let t = Tmp::new("export-photos");
     let out = export_both(&t, &["photos"]);
@@ -2178,7 +2290,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos, safari, photos"
+            "name the data to export, or use --all: contacts, messages, calendar, reminders, calls, voicemail, notes, whatsapp, voice-memos, safari, photos"
         ),
         "{err}"
     );
@@ -2188,7 +2300,18 @@ fn export_needs_data_or_all() {
     ok(&b, &["export", o, "--all"]);
     assert_eq!(
         subdirs(&out),
-        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+        [
+            "calendar",
+            "calls",
+            "contacts",
+            "messages",
+            "notes",
+            "reminders",
+            "safari",
+            "voice-memos",
+            "voicemail",
+            "whatsapp"
+        ]
     );
 }
 
@@ -2205,7 +2328,7 @@ fn export_nothing_fails_fast() {
     assert_fails(
         &b,
         &["export", o, "--all"],
-        "nothing to export: this backup has no contacts, messages, calendar, calls",
+        "nothing to export: this backup has no contacts, messages, calendar, reminders, calls",
     );
     assert!(!out.exists(), "OUT must not be created");
     // --estimate reports what is missing and does not fail.
@@ -2341,6 +2464,7 @@ fn export_index() {
             ("contacts", "contacts/contacts.vcf", serde_json::json!({"contacts": 2})),
             ("messages", "messages/index.html", serde_json::json!({"conversations": 3, "messages": 9})),
             ("calendar", "calendar/", serde_json::json!({"calendars": 2, "events": 5})),
+            ("reminders", "reminders/", serde_json::json!({"lists": 2, "reminders": 4})),
             ("calls", "calls/calls.csv", serde_json::json!({"calls": 6})),
             ("voicemail", "voicemail/voicemail.csv", serde_json::json!({"voicemails": 2})),
             ("notes", "notes/index.html", serde_json::json!({"notes": 2})),
@@ -2373,7 +2497,18 @@ fn export_all_writes_every_type() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos", "safari"] {
+    for d in [
+        "contacts",
+        "messages",
+        "calendar",
+        "reminders",
+        "calls",
+        "voicemail",
+        "notes",
+        "whatsapp",
+        "voice-memos",
+        "safari",
+    ] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
@@ -2381,12 +2516,24 @@ fn export_all_writes_every_type() {
     assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
     assert_eq!(
         subdirs(&out),
-        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+        [
+            "calendar",
+            "calls",
+            "contacts",
+            "messages",
+            "notes",
+            "reminders",
+            "safari",
+            "voice-memos",
+            "voicemail",
+            "whatsapp"
+        ]
     );
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
+    assert!(text.contains("reminders: 4 reminders in 2 lists (1 completed)"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)"), "{text}");

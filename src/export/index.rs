@@ -108,7 +108,7 @@ fn entry(d: Data, dir: &Path) -> Export {
             let messages = c.iter().map(|c| c["messages"].as_u64().unwrap_or(0) as usize).sum();
             ("index.html", vec![("conversations", c.len()), ("messages", messages)])
         }
-        Data::Calendar => {
+        Data::Calendar | Data::Reminders => {
             // One `<stem>.json` beside each `<stem>.ics`. Sorted, so the page does not depend on the file system.
             let mut stems: Vec<_> = fs::read_dir(dir)
                 .into_iter()
@@ -117,9 +117,13 @@ fn entry(d: Data, dir: &Path) -> Export {
                 .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from))
                 .collect();
             stems.sort();
-            let events = stems.iter().map(|s| len(&json(&format!("{s}.json"))["events"])).sum();
+            let (lists, items) = match d {
+                Data::Calendar => ("calendars", "events"),
+                _ => ("lists", "reminders"),
+            };
+            let events = stems.iter().map(|s| len(&json(&format!("{s}.json"))[items])).sum();
             files = stems.iter().map(|s| format!("{s}.ics")).filter(|f| dir.join(f).is_file()).collect();
-            ("", vec![("calendars", stems.len()), ("events", events)])
+            ("", vec![(lists, stems.len()), (items, events)])
         }
         Data::Calls => ("calls.csv", vec![("calls", len(&json("calls.json")["calls"]))]),
         Data::Voicemail => ("voicemail.csv", vec![("voicemails", len(&json("voicemail.json")["voicemails"]))]),

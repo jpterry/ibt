@@ -19,6 +19,7 @@ pub mod messages;
 pub mod notes;
 mod notes_table;
 pub mod photos;
+pub mod reminders;
 pub mod safari;
 pub mod voice_memos;
 pub mod voicemail;
@@ -31,6 +32,7 @@ pub enum Data {
     #[value(alias = "sms")]
     Messages,
     Calendar,
+    Reminders,
     Calls,
     Voicemail,
     Notes,
@@ -45,7 +47,8 @@ pub enum Data {
 pub trait Exporter {
     /// The CLI value and the folder name under OUT.
     fn name(&self) -> &'static str;
-    /// DOMAIN/PATH of the database. No such file entry = not in this backup.
+    /// DOMAIN/PATH of the database, or a prefix of its name when the name is random.
+    /// No file entry that starts with it = not in this backup.
     fn db(&self) -> &'static str;
     /// DOMAIN/PATH prefixes of every file this exporter reads. The estimate adds up their sizes.
     fn reads(&self) -> &'static [&'static str];
@@ -58,6 +61,7 @@ impl Data {
             Data::Contacts => &contacts::Contacts,
             Data::Messages => &messages::Messages,
             Data::Calendar => &calendar::Calendar,
+            Data::Reminders => &reminders::Reminders,
             Data::Calls => &calls::Calls,
             Data::Voicemail => &voicemail::Voicemail,
             Data::Notes => &notes::Notes,
@@ -79,7 +83,7 @@ impl Data {
 fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
     let files =
         || src.entries().iter().filter(|x| x.kind == "file").map(|x| (format!("{}/{}", x.domain, x.path), x.size));
-    if !files().any(|(n, _)| n == e.db()) {
+    if !files().any(|(n, _)| n.starts_with(e.db())) {
         return None;
     }
     Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
