@@ -12,8 +12,7 @@ use chrono::{Local, NaiveDate, SecondsFormat};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, csv_row, csv_time, has_tables, rfc3339, safari::esc, write, write_json, yes_no};
-use crate::source::Source;
+use super::{Cx, Exporter, cocoa, csv_row, csv_time, has_tables, rfc3339, safari::esc, write, write_json, yes_no};
 
 const DB: &str = "HealthDomain/Health/healthdb_secure.sqlite";
 const SOURCES: &str = "HealthDomain/Health/healthdb.sqlite";
@@ -469,7 +468,8 @@ impl Exporter for Health {
         &[DB, SOURCES]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
         let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
         let mut sources = HashMap::new();
         if let Some(s) = src.sqlite(SOURCES)? {

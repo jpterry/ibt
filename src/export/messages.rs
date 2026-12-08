@@ -20,7 +20,7 @@ use imessage_database::{
 };
 
 use super::{
-    Copies, Exporter, Names,
+    Copies, Cx, Exporter, Names,
     chat::{Conversation, File, Msg, Reaction, write_chats},
     rfc3339, safe_name,
 };
@@ -43,8 +43,8 @@ impl Exporter for Messages {
         &[DB, "MediaDomain/Library/SMS/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 

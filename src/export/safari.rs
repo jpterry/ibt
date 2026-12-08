@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use super::notes::safe_url;
-use super::{Exporter, Names, cocoa, csv_row, csv_time, rfc3339, write, write_json, yes_no};
+use super::{Cx, Exporter, cocoa, csv_row, csv_time, rfc3339, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
@@ -154,7 +154,8 @@ impl Exporter for Safari {
         &[DB, HISTORY]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
         let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare(
             "SELECT id, parent, special_id, type, title, url, hidden, read FROM bookmarks

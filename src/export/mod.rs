@@ -56,7 +56,16 @@ pub trait Exporter {
     fn db(&self) -> &'static str;
     /// DOMAIN/PATH prefixes of every file this exporter reads. The estimate adds up their sizes.
     fn reads(&self) -> &'static [&'static str];
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String>;
+    /// Write to `cx.out` and return the summary line (counts only).
+    fn export(&self, cx: &Cx) -> Result<String>;
+}
+
+/// What every exporter gets: the source, its own folder under OUT, contact names and the options.
+pub struct Cx<'a> {
+    pub src: &'a Source<'a>,
+    pub out: &'a Path,
+    pub names: &'a Names,
+    pub opts: &'a Options<'a>,
 }
 
 impl Data {
@@ -73,8 +82,8 @@ impl Data {
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
             Data::Health => &health::Health,
-            Data::Passwords => &passwords::Passwords { keys: None, app_logins: false },
-            Data::Photos => &photos::Photos { deleted: false },
+            Data::Passwords => &passwords::Passwords,
+            Data::Photos => &photos::Photos,
         }
     }
 
@@ -136,11 +145,7 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
     });
     let mut failed = 0;
     for (d, size) in sel.iter().zip(&sizes) {
-        let e: &dyn Exporter = match d {
-            Data::Photos if opts.deleted => &photos::Photos { deleted: true },
-            Data::Passwords => &passwords::Passwords { keys: opts.keys, app_logins: opts.app_logins },
-            _ => d.exporter(),
-        };
+        let e = d.exporter();
         let (name, dir) = (e.name(), out.join(e.name()));
         if size.is_none() {
             println!("{name}: not in this backup");
@@ -151,7 +156,9 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
             failed += 1;
             continue;
         }
-        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| e.export(src, &dir, &names));
+        let res = fs::create_dir_all(&dir)
+            .map_err(Into::into)
+            .and_then(|_| e.export(&Cx { src, out: &dir, names: &names, opts }));
         match res {
             Ok(summary) => {
                 println!("{name}: {summary}");

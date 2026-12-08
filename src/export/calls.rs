@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, csv_row, csv_time, num, rfc3339, write, write_json, yes_no};
+use super::{Cx, Exporter, Names, cocoa, csv_row, csv_time, num, rfc3339, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/CallHistoryDB/CallHistory.storedata";
@@ -44,8 +44,8 @@ impl Exporter for Calls {
         &[DB]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 

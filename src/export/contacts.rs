@@ -8,7 +8,7 @@ use rusqlite::Connection;
 
 use serde::Serialize;
 
-use super::{Exporter, cocoa, escape_text, fold, has_tables, write_json};
+use super::{Cx, Exporter, cocoa, escape_text, fold, has_tables, write_json};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
@@ -195,8 +195,8 @@ impl Exporter for Contacts {
         &[DB, IMAGES]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 

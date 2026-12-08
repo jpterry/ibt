@@ -1,7 +1,7 @@
 //! Website passwords (`inet` keychain items) as a CSV file in the Apple Passwords import format,
 //! which 1Password and Bitwarden also read, and one JSON file. Opt-in: every saved password in plain text.
 
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use aes_gcm::{
     AesGcm, KeyInit,
@@ -13,8 +13,8 @@ use anyhow::{Context, Result};
 use plist::Value;
 use serde::Serialize;
 
-use super::{Exporter, Names, csv_row, write, write_json};
-use crate::{keybag::ClassKeys, source::Source};
+use super::{Cx, Exporter, csv_row, write, write_json};
+use crate::keybag::ClassKeys;
 
 /// Access groups of the passwords a person saved in Safari or the Passwords app. Older iOS
 /// uses `com.apple.cfnetwork`.
@@ -38,14 +38,10 @@ struct PasswordsFile<'a> {
     passwords: &'a [Password],
 }
 
-/// `keys`: the backup keybag's class keys. Without them the export fails.
-/// `app_logins`: also export the logins that other apps keep.
-pub struct Passwords<'a> {
-    pub keys: Option<&'a ClassKeys>,
-    pub app_logins: bool,
-}
+/// Needs the class keys in `Options`. `--app-logins` also exports the logins that other apps keep.
+pub struct Passwords;
 
-impl Exporter for Passwords<'_> {
+impl Exporter for Passwords {
     fn name(&self) -> &'static str {
         "passwords"
     }
@@ -58,8 +54,9 @@ impl Exporter for Passwords<'_> {
         &[KEYCHAIN]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let keys = self.keys.context("needs the backup password")?;
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
+        let keys = cx.opts.keys.context("needs the backup password")?;
         eprintln!("passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.");
         let Some(bytes) = src.read(KEYCHAIN) else { return Ok("not in this backup".into()) };
         let kc: plist::Dictionary = plist::from_bytes(&bytes).context("read the keychain")?;
@@ -77,7 +74,7 @@ impl Exporter for Passwords<'_> {
                     let app = !SAVED.contains(&group.as_str());
                     if app && (group.starts_with("com.apple.") || group == "apple") {
                         system += 1;
-                    } else if app && !self.app_logins {
+                    } else if app && !cx.opts.app_logins {
                         apps += 1;
                     } else if let Some(mut p) = password(&a) {
                         if app {
@@ -106,7 +103,7 @@ impl Exporter for Passwords<'_> {
         write(&out.join("passwords.csv"), &csv)?;
         write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;
         let mut s = format!("{} passwords ({n_device_only} this-device-only skipped)", rows.len());
-        match (apps, self.app_logins) {
+        match (apps, cx.opts.app_logins) {
             (0, _) => {}
             (_, true) => s += &format!(", {apps} app logins"),
             (_, false) => s += &format!(", {apps} app logins skipped (--app-logins exports them)"),

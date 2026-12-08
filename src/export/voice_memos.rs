@@ -1,14 +1,11 @@
 //! Voice memos as the audio files plus one CSV list and one JSON list.
 
-use std::path::Path;
-
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, csv_time, num, plain, rfc3339, safe_name, write, write_json};
-use crate::source::Source;
+use super::{Copies, Cx, Exporter, cocoa, csv_row, csv_time, num, plain, rfc3339, safe_name, write, write_json};
 
 const DIR: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings";
 
@@ -46,7 +43,8 @@ impl Exporter for VoiceMemos {
         &["AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
         let Some(db) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare("SELECT Z_PK, ZDATE, ZDURATION, ZCUSTOMLABEL, ZPATH FROM ZCLOUDRECORDING")?;
         let mut rows = q.query([])?;

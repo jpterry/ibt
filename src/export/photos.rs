@@ -3,7 +3,6 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
     time::SystemTime,
 };
 
@@ -12,8 +11,7 @@ use chrono::{DateTime, FixedOffset, Local, SecondsFormat, Utc};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, safe_name, write, write_json, yes_no};
-use crate::source::Source;
+use super::{Copies, Cx, Exporter, cocoa, csv_row, num, plain, safe_name, write, write_json, yes_no};
 
 const MEDIA: &str = "CameraRollDomain/Media";
 
@@ -35,10 +33,8 @@ struct PhotosFile {
     photos: Vec<Photo>,
 }
 
-/// `deleted`: also export the photos in Recently Deleted, into their own folder.
-pub struct Photos {
-    pub deleted: bool,
-}
+/// With `--deleted`, also the photos in Recently Deleted, into their own folder.
+pub struct Photos;
 
 /// The album to asset join table. Its number changes between iOS versions, and other
 /// `Z_<n>ASSETS` tables (memories, suggestions) link assets to other things: only the one with a
@@ -78,7 +74,8 @@ impl Exporter for Photos {
         &["CameraRollDomain/Media/DCIM/", "CameraRollDomain/Media/PhotoData/Photos.sqlite"]
     }
 
-    fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
+    fn export(&self, cx: &Cx) -> Result<String> {
+        let (src, out) = (cx.src, cx.out);
         let Some(db) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
 
         let mut albums: HashMap<i64, Vec<String>> = HashMap::new();
@@ -122,7 +119,7 @@ impl Exporter for Photos {
             let deleted = num(&v(7)).unwrap_or(0.0) != 0.0;
             if deleted {
                 trashed += 1;
-                if !self.deleted {
+                if !cx.opts.deleted {
                     continue;
                 }
             }
@@ -226,7 +223,7 @@ impl Exporter for Photos {
             list.len() - videos,
             copies.missing,
             copies.failed,
-            if self.deleted { "" } else { " skipped" }
+            if cx.opts.deleted { "" } else { " skipped" }
         ))
     }
 }

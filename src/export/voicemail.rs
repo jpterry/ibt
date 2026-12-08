@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, csv_row, csv_time, num, rfc3339, safe_name, write, write_json, yes_no};
+use super::{Copies, Cx, Exporter, Names, csv_row, csv_time, num, rfc3339, safe_name, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/Voicemail/voicemail.db";
@@ -42,8 +42,8 @@ impl Exporter for Voicemail {
         &["HomeDomain/Library/Voicemail/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 

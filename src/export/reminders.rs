@@ -6,7 +6,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write, write_json};
+use super::{Cx, Exporter, cocoa, escape_text, fold, rfc3339, safe_name, write, write_json};
 use crate::source::Source;
 
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
@@ -125,8 +125,8 @@ impl Exporter for Reminders {
         &[STORES]
     }
 
-    fn export(&self, src: &Source, out: &Path, _names: &Names) -> Result<String> {
-        export(src, out)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out)
     }
 }
 

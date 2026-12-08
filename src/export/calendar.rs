@@ -6,7 +6,7 @@ use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write_json};
+use super::{Cx, Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write_json};
 use crate::source::Source;
 
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
@@ -155,8 +155,8 @@ impl Exporter for Calendar {
         &[DB]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 

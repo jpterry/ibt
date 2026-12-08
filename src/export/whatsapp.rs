@@ -9,7 +9,7 @@ use anyhow::Result;
 use rusqlite::{Connection, types::Value};
 
 use super::{
-    Copies, Exporter, Names,
+    Copies, Cx, Exporter, Names,
     chat::{Conversation, File, Msg, write_chats},
     cocoa, num, rfc3339, safe_name,
 };
@@ -35,8 +35,8 @@ impl Exporter for Whatsapp {
         &[DB, "AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message/"]
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        export(src, out, names)
+    fn export(&self, cx: &Cx) -> Result<String> {
+        export(cx.src, cx.out, cx.names)
     }
 }
 
