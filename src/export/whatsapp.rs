@@ -78,8 +78,7 @@ fn int(v: &Value) -> Option<i64> {
 }
 
 fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let push: HashMap<String, String> = rows(&db, "SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME")?
         .iter()
         .filter_map(|r| Some((text(&r[0])?, text(&r[1])?)))

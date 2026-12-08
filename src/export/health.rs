@@ -479,11 +479,9 @@ impl Exporter for Health {
     }
 
     fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-        let db = Connection::open(path)?;
+        let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
         let mut sources = HashMap::new();
-        if let Some(p) = src.sqlite(SOURCES)? {
-            let s = Connection::open(p)?;
+        if let Some(s) = src.sqlite(SOURCES)? {
             let mut q = s.prepare("SELECT ROWID, name FROM sources WHERE name IS NOT NULL")?;
             let mut rows = q.query([])?;
             while let Some(r) = rows.next()? {

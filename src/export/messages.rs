@@ -15,7 +15,6 @@ use imessage_database::{
         chat_handle::ChatToHandle,
         handle::{Handle, HandleGroups},
         messages::Message,
-        table::get_connection,
     },
     util::query_context::QueryContext,
 };
@@ -50,8 +49,7 @@ impl Exporter for Messages {
 }
 
 fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = get_connection(&path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let caps = Capabilities::determine(&db)?;
     let handles = Handle::load(&db)?;
     let groups = HandleGroups::from_rows(&handles).finalize();

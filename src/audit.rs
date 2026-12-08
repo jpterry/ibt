@@ -275,17 +275,15 @@ fn profiles(a: &mut Audit, entries: &[Entry]) {
 /// from any server that its owner impersonates.
 fn certificates(a: &mut Audit) -> Result<()> {
     for store in TRUST_STORES {
-        let Some(tmp) = a.src.sqlite(store)? else { continue };
+        let Some(db) = a.src.sqlite(store)? else { continue };
         type Row = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
         let rows: Vec<Row> = {
-            let db = rusqlite::Connection::open(&tmp)?;
             // Older stores key certificates by SHA-1, newer ones by SHA-256.
             let has256 = db.prepare("SELECT * FROM tsettings")?.column_names().any(|c| c == "sha256");
             let hash = if has256 { "sha256" } else { "sha1" };
             let mut q = db.prepare(&format!("SELECT {hash}, subj, tset FROM tsettings"))?;
             q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?
         };
-        std::fs::remove_file(&tmp)?;
         for (hash, subj, tset) in rows {
             // No trust settings, or result 1 (TrustRoot) / 2 (TrustAsRoot), means fully trusted.
             let results: Vec<i64> = tset

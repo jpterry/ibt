@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
-use rusqlite::{Connection, types::Value};
+use rusqlite::types::Value;
 use serde::Serialize;
 
 use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, rfc3339, safe_name, write, write_json};
@@ -47,8 +47,7 @@ impl Exporter for VoiceMemos {
     }
 
     fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let Some(path) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
-        let db = Connection::open(path)?;
+        let Some(db) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare("SELECT Z_PK, ZDATE, ZDURATION, ZCUSTOMLABEL, ZPATH FROM ZCLOUDRECORDING")?;
         let mut rows = q.query([])?;
         let mut list: Vec<(Option<DateTime<Utc>>, i64, f64, String, Option<String>)> = Vec::new();

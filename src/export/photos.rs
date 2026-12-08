@@ -79,8 +79,7 @@ impl Exporter for Photos {
     }
 
     fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let Some(path) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
-        let db = Connection::open(path)?;
+        let Some(db) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
 
         let mut albums: HashMap<i64, Vec<String>> = HashMap::new();
         if let Some((table, album, asset)) = album_join(&db)? {

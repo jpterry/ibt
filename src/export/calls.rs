@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
-use rusqlite::{Connection, types::Value};
+use rusqlite::types::Value;
 use serde::Serialize;
 
 use super::{Exporter, Names, cocoa, csv_row, num, rfc3339, write, write_json};
@@ -50,8 +50,7 @@ impl Exporter for Calls {
 }
 
 fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let mut q =
         db.prepare("SELECT Z_PK, ZDATE, ZDURATION, ZORIGINATED, ZANSWERED, ZCALLTYPE, ZADDRESS FROM ZCALLRECORD")?;
     let mut rows = q.query([])?;

@@ -5,7 +5,6 @@ use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
 use chrono::Local;
-use rusqlite::Connection;
 use serde::Serialize;
 
 use super::notes::safe_url;
@@ -52,8 +51,7 @@ struct HistoryFile {
 
 /// Writes `history.csv` and `history.json`. None when the backup has no `History.db`.
 fn history(src: &Source, out: &Path) -> Result<Option<usize>> {
-    let Some(path) = src.sqlite(HISTORY)? else { return Ok(None) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(HISTORY)? else { return Ok(None) };
     let mut q = db.prepare(
         "SELECT v.visit_time, v.title, i.url, v.load_successful FROM history_visits v
          JOIN history_items i ON i.id = v.history_item ORDER BY v.visit_time, v.id",
@@ -160,8 +158,7 @@ impl Exporter for Safari {
     }
 
     fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
-        let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-        let db = Connection::open(path)?;
+        let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare(
             "SELECT id, parent, special_id, type, title, url, hidden, read FROM bookmarks
              WHERE COALESCE(deleted, 0) = 0 AND parent IS NOT NULL ORDER BY order_index, id",

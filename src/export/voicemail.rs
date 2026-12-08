@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, Local};
-use rusqlite::{Connection, types::Value};
+use rusqlite::types::Value;
 use serde::Serialize;
 
 use super::{Copies, Exporter, Names, csv_row, num, rfc3339, safe_name, write, write_json};
@@ -48,8 +48,7 @@ impl Exporter for Voicemail {
 }
 
 fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let mut q = db.prepare("SELECT ROWID, date, sender, duration, trashed_date FROM voicemail")?;
     let mut rows = q.query([])?;
     let mut list = Vec::new();

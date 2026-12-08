@@ -138,10 +138,7 @@ fn load(db: &Connection) -> Result<Book> {
 
 /// None when the backup has no address book.
 fn open(src: &Source) -> Result<Option<Book>> {
-    match src.sqlite(DB)? {
-        Some(p) => Ok(Some(load(&Connection::open(p)?)?)),
-        None => Ok(None),
-    }
+    src.sqlite(DB)?.map(|db| load(&db)).transpose()
 }
 
 /// Every phone number and email in the address book, with its owner's display name.
@@ -162,8 +159,7 @@ pub fn names(src: &Source) -> Result<Names> {
 /// ABFullSizeImage, else ABThumbnailImage, by person id.
 fn photos(src: &Source) -> Result<HashMap<i64, Vec<u8>>> {
     let mut out = HashMap::new();
-    let Some(path) = src.sqlite(IMAGES)? else { return Ok(out) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(IMAGES)? else { return Ok(out) };
     // The thumbnail goes in first so the full-size image replaces it.
     for table in ["ABThumbnailImage", "ABFullSizeImage"] {
         let found: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name = ?1", [table], |r| r.get(0))?;

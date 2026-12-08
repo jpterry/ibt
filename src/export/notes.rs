@@ -576,8 +576,7 @@ impl Exporter for Notes {
 
 fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     // ponytail: only the iOS 9+ NoteStore. Older `notes.sqlite` (ZNOTE, HTML bodies) is not read.
-    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
-    let db = Connection::open(path)?;
+    let Some(db) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let cols: Vec<String> = db
         .prepare("PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)")?
         .query_map([], |r| r.get(1))?
