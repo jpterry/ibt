@@ -6,7 +6,9 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::Connection;
 
-use super::{Exporter, cocoa, escape_text, fold};
+use serde::Serialize;
+
+use super::{Exporter, cocoa, escape_text, fold, write_json};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
@@ -203,60 +205,149 @@ impl Exporter for Contacts {
     }
 }
 
+#[derive(Serialize)]
+struct Labeled {
+    label: String,
+    value: String,
+}
+
+#[derive(Serialize)]
+struct Address {
+    label: String,
+    street: String,
+    city: String,
+    state: String,
+    zip: String,
+    country: String,
+}
+
+#[derive(Serialize)]
+struct Contact {
+    display_name: String,
+    first: String,
+    last: String,
+    middle: String,
+    prefix: String,
+    suffix: String,
+    organization: String,
+    department: String,
+    title: String,
+    nickname: String,
+    note: String,
+    birthday: Option<String>,
+    phones: Vec<Labeled>,
+    emails: Vec<Labeled>,
+    urls: Vec<Labeled>,
+    addresses: Vec<Address>,
+    photo_jpeg_base64: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ContactsFile {
+    contacts: Vec<Contact>,
+}
+
+fn record(p: &Person, book: &Book, photos: &HashMap<i64, Vec<u8>>) -> Contact {
+    let mut c = Contact {
+        display_name: p.display(),
+        first: p.first.clone(),
+        last: p.last.clone(),
+        middle: p.middle.clone(),
+        prefix: p.prefix.clone(),
+        suffix: p.suffix.clone(),
+        organization: p.org.clone(),
+        department: p.dept.clone(),
+        title: p.title.clone(),
+        nickname: p.nick.clone(),
+        note: p.note.clone(),
+        birthday: p.bday.parse().ok().and_then(cocoa).map(|d| d.format("%Y-%m-%d").to_string()),
+        phones: vec![],
+        emails: vec![],
+        urls: vec![],
+        addresses: vec![],
+        photo_jpeg_base64: photos.get(&p.id).map(|img| STANDARD.encode(img)),
+    };
+    for m in book.multi.get(&p.id).into_iter().flatten() {
+        let label = m.label.clone().unwrap_or_default();
+        let part = |k: &str| m.uid_part(book, k).to_string();
+        match (m.property, &m.value) {
+            (3, Some(v)) => c.phones.push(Labeled { label, value: v.clone() }),
+            (4, Some(v)) => c.emails.push(Labeled { label, value: v.clone() }),
+            (22, Some(v)) => c.urls.push(Labeled { label, value: v.clone() }),
+            (5, _) => c.addresses.push(Address {
+                label,
+                street: part("Street"),
+                city: part("City"),
+                state: part("State"),
+                zip: part("ZIP"),
+                country: part("Country"),
+            }),
+            // ponytail: other properties (related names, IM, dates) are not exported. Add a match arm each.
+            _ => {}
+        }
+    }
+    c
+}
+
+/// One vCard. It reads the book, not the record, so properties keep their ABMultiValue order.
+fn vcard(p: &Person, book: &Book, photos: &HashMap<i64, Vec<u8>>) -> String {
+    let mut vcf = String::new();
+    let mut line = |l: String| vcf.push_str(&fold(&l));
+    let t = escape_text;
+    line("BEGIN:VCARD".into());
+    line("VERSION:3.0".into());
+    line(format!("N:{};{};{};{};{}", t(&p.last), t(&p.first), t(&p.middle), t(&p.prefix), t(&p.suffix)));
+    line(format!("FN:{}", t(&p.display())));
+    if !p.org.is_empty() || !p.dept.is_empty() {
+        line(format!("ORG:{};{}", t(&p.org), t(&p.dept)));
+    }
+    for (key, v) in [("TITLE", &p.title), ("NICKNAME", &p.nick), ("NOTE", &p.note)] {
+        if !v.is_empty() {
+            line(format!("{key}:{}", t(v)));
+        }
+    }
+    if let Some(d) = p.bday.parse().ok().and_then(cocoa) {
+        line(format!("BDAY:{}", d.format("%Y-%m-%d")));
+    }
+    for m in book.multi.get(&p.id).into_iter().flatten() {
+        let ty =
+            m.label.as_deref().filter(|l| !l.is_empty()).map(|l| format!(";TYPE={}", param(l))).unwrap_or_default();
+        match (m.property, &m.value) {
+            (3, Some(v)) => line(format!("TEL{ty}:{}", t(v))),
+            (4, Some(v)) => line(format!("EMAIL{ty}:{}", t(v))),
+            // A URL is a URI, not TEXT: escaping would corrupt a comma in it.
+            (22, Some(v)) => line(format!("URL{ty}:{}", v.replace(['\r', '\n'], ""))),
+            (5, _) => {
+                let part = |k: &str| t(m.uid_part(book, k));
+                // PO box;extended;street;city;region;postal code;country
+                line(format!(
+                    "ADR{ty}:;;{};{};{};{};{}",
+                    part("Street"),
+                    part("City"),
+                    part("State"),
+                    part("ZIP"),
+                    part("Country")
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(img) = photos.get(&p.id) {
+        // ponytail: the type is always JPEG; iOS stores JPEG here, but nothing checks the bytes.
+        line(format!("PHOTO;ENCODING=b;TYPE=JPEG:{}", STANDARD.encode(img)));
+    }
+    line("END:VCARD".into());
+    vcf
+}
+
 fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     let Some(book) = open(src)? else { return Ok("not in this backup".into()) };
     let photos = photos(src)?;
-    let mut vcf = String::new();
-    let mut line = |l: String| vcf.push_str(&fold(&l));
-    for p in &book.people {
-        let t = escape_text;
-        line("BEGIN:VCARD".into());
-        line("VERSION:3.0".into());
-        line(format!("N:{};{};{};{};{}", t(&p.last), t(&p.first), t(&p.middle), t(&p.prefix), t(&p.suffix)));
-        line(format!("FN:{}", t(&p.display())));
-        if !p.org.is_empty() || !p.dept.is_empty() {
-            line(format!("ORG:{};{}", t(&p.org), t(&p.dept)));
-        }
-        for (key, v) in [("TITLE", &p.title), ("NICKNAME", &p.nick), ("NOTE", &p.note)] {
-            if !v.is_empty() {
-                line(format!("{key}:{}", t(v)));
-            }
-        }
-        if let Some(d) = p.bday.parse().ok().and_then(cocoa) {
-            line(format!("BDAY:{}", d.format("%Y-%m-%d")));
-        }
-        for m in book.multi.get(&p.id).into_iter().flatten() {
-            let ty =
-                m.label.as_deref().filter(|l| !l.is_empty()).map(|l| format!(";TYPE={}", param(l))).unwrap_or_default();
-            match (m.property, &m.value) {
-                (3, Some(v)) => line(format!("TEL{ty}:{}", t(v))),
-                (4, Some(v)) => line(format!("EMAIL{ty}:{}", t(v))),
-                // A URL is a URI, not TEXT: escaping would corrupt a comma in it.
-                (22, Some(v)) => line(format!("URL{ty}:{}", v.replace(['\r', '\n'], ""))),
-                (5, _) => {
-                    let part = |k: &str| t(m.uid_part(&book, k));
-                    // PO box;extended;street;city;region;postal code;country
-                    line(format!(
-                        "ADR{ty}:;;{};{};{};{};{}",
-                        part("Street"),
-                        part("City"),
-                        part("State"),
-                        part("ZIP"),
-                        part("Country")
-                    ));
-                }
-                // ponytail: other properties (related names, IM, dates) are not exported. Add a match arm each.
-                _ => {}
-            }
-        }
-        if let Some(img) = photos.get(&p.id) {
-            // ponytail: the type is always JPEG; iOS stores JPEG here, but nothing checks the bytes.
-            line(format!("PHOTO;ENCODING=b;TYPE=JPEG:{}", STANDARD.encode(img)));
-        }
-        line("END:VCARD".into());
-    }
+    let vcf: String = book.people.iter().map(|p| vcard(p, &book, &photos)).collect();
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out.join("contacts.vcf"))?;
     f.write_all(vcf.as_bytes())?;
+    let contacts = book.people.iter().map(|p| record(p, &book, &photos)).collect();
+    write_json(&out.join("contacts.json"), &ContactsFile { contacts })?;
     Ok(format!("{} contacts", book.people.len()))
 }
 

@@ -1283,13 +1283,6 @@ fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
     from_backup
 }
 
-/// The one file in `dir`.
-fn only_file(dir: &Path) -> PathBuf {
-    let files: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
-    assert_eq!(files.len(), 1, "{files:?}");
-    files[0].clone()
-}
-
 /// Folders in `dir`, sorted, not counting the `.ibt-tmp` temp base.
 fn subdirs(dir: &Path) -> Vec<String> {
     let mut v: Vec<_> = fs::read_dir(dir)
@@ -1338,8 +1331,7 @@ fn without_app_data() -> Vec<(String, Item)> {
 fn export_contacts() {
     let t = Tmp::new("export-contacts");
     let out = export_both(&t, &["contacts"]);
-    assert_eq!(list(&out.join("contacts")), ["contacts.vcf"]);
-    assert_eq!(only_file(&out.join("contacts")).file_name().unwrap(), "contacts.vcf");
+    assert_eq!(list(&out.join("contacts")), ["contacts.json", "contacts.vcf"]);
     let v = fs::read_to_string(out.join("contacts/contacts.vcf")).unwrap();
     assert_eq!(v.matches("BEGIN:VCARD\r\n").count(), 2);
     assert_eq!(v.matches("END:VCARD\r\n").count(), 2);
@@ -1366,6 +1358,47 @@ fn export_contacts() {
     assert!(v.contains("PHOTO;ENCODING=b;TYPE=JPEG:CQkJCQ==\r\n"));
     // Cards are sorted by ROWID.
     assert!(v.find("FN:Alice Smith").unwrap() < v.find("FN:Bob").unwrap());
+}
+
+#[test]
+fn export_contacts_json() {
+    let t = Tmp::new("export-contacts-json");
+    let out = export_both(&t, &["contacts"]);
+    let dir = out.join("contacts");
+    let vcf = fs::read_to_string(dir.join("contacts.vcf")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("contacts.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let list = json["contacts"].as_array().unwrap();
+    let cards: Vec<&str> = vcf.split("BEGIN:VCARD\r\n").skip(1).collect();
+    assert_eq!(list.len(), vcf.matches("BEGIN:VCARD").count());
+    assert_eq!(list.len(), cards.len());
+    let unescape = |s: &str| s.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
+    for (c, card) in list.iter().zip(&cards) {
+        let fn_ = card.lines().find_map(|l| l.strip_prefix("FN:")).unwrap();
+        assert_eq!(c["display_name"], unescape(fn_).as_str());
+        for (key, tag) in [("phones", "TEL"), ("emails", "EMAIL")] {
+            for m in c[key].as_array().unwrap() {
+                let line = format!("{}:{}", tag, m["value"].as_str().unwrap().replace(',', "\\,"));
+                assert!(card.lines().any(|l| l.starts_with(tag) && l.ends_with(&line[tag.len()..])), "{line}");
+            }
+        }
+        assert_eq!(c["photo_jpeg_base64"].is_string(), card.contains("PHOTO;"));
+    }
+    let alice = &list[0];
+    assert_eq!(alice["first"], "Alice");
+    assert_eq!(alice["organization"], "Acme");
+    assert_eq!(alice["note"], "line1\nline2, ok");
+    assert_eq!(alice["birthday"], "2002-01-01");
+    assert_eq!(alice["phones"][0]["label"], "Mobile");
+    assert_eq!(alice["urls"][0]["value"], "https://example.com/alice");
+    assert_eq!(alice["photo_jpeg_base64"], "AQIDBA==");
+    let bob = &list[1];
+    assert!(bob["birthday"].is_null());
+    assert_eq!(bob["emails"][0]["label"], "");
+    assert_eq!(alice["addresses"][0]["street"], "1 Main St");
+    assert_eq!(alice["addresses"][0]["label"], "Home");
+    assert_eq!(bob["photo_jpeg_base64"], "CQkJCQ==");
 }
 
 #[test]

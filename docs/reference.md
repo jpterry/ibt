@@ -242,9 +242,11 @@ The fields of each file are listed under its data type.
 
 ### contacts
 
-Output: `contacts/contacts.vcf`, vCard 3.0, one card per contact in address book order.
+Output: `contacts/contacts.vcf`, vCard 3.0, one card per contact in address book order. `contacts/contacts.json` holds the same contacts.
 
 Fields: name, organization and department, job title, nickname, note, birthday, phone numbers, emails, addresses, URLs and the photo. A label such as Mobile or Home becomes `TYPE=`. The photo is the full-size image, else the thumbnail.
+
+JSON: `contacts/contacts.json` is `{"version": 1, "contacts": [...]}`, in the vCard order. Each contact has `display_name`, `first`, `last`, `middle`, `prefix`, `suffix`, `organization`, `department`, `title`, `nickname`, `note`, `birthday`, `phones`, `emails`, `urls`, `addresses` and `photo_jpeg_base64`. `phones`, `emails` and `urls` are lists of `{label, value}`. `addresses` is a list of `{label, street, city, state, zip, country}`. `label` is empty when the contact has none. `birthday` is `YYYY-MM-DD` or `null`. `photo_jpeg_base64` is the vCard photo bytes in base64, or `null`.
 
 Known limits:
 
