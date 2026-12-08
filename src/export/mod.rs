@@ -29,32 +29,26 @@ pub enum Data {
     Notes,
 }
 
+/// One data type's exporter. The trait is the whole interface `run` and the size estimate use.
+pub trait Exporter: Sync {
+    /// The CLI value and the folder name under OUT.
+    fn name(&self) -> &'static str;
+    /// DOMAIN/PATH of the database. No such file entry = not in this backup.
+    fn db(&self) -> &'static str;
+    /// DOMAIN/PATH prefixes of every file this exporter reads. The estimate adds up their sizes.
+    fn reads(&self) -> &'static [&'static str];
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String>;
+}
+
 impl Data {
-    /// The CLI value, and the folder name under OUT.
-    pub fn name(&self) -> String {
-        self.to_possible_value().expect("no skipped variants").get_name().to_string()
-    }
-
-    /// The database's DOMAIN/PATH in the backup.
-    pub fn db(&self) -> &'static str {
+    pub fn exporter(&self) -> &'static dyn Exporter {
         match self {
-            Data::Contacts => "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
-            Data::Messages => "HomeDomain/Library/SMS/sms.db",
-            Data::Calendar => "HomeDomain/Library/Calendar/Calendar.sqlitedb",
-            Data::Calls => "HomeDomain/Library/CallHistoryDB/CallHistory.storedata",
-            Data::Voicemail => "HomeDomain/Library/Voicemail/voicemail.db",
-            Data::Notes => "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite",
-        }
-    }
-
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        match self {
-            Data::Contacts => contacts::export(src, out, names),
-            Data::Messages => messages::export(src, out, names),
-            Data::Calendar => calendar::export(src, out, names),
-            Data::Calls => calls::export(src, out, names),
-            Data::Voicemail => voicemail::export(src, out, names),
-            Data::Notes => notes::export(src, out, names),
+            Data::Contacts => &contacts::Contacts,
+            Data::Messages => &messages::Messages,
+            Data::Calendar => &calendar::Calendar,
+            Data::Calls => &calls::Calls,
+            Data::Voicemail => &voicemail::Voicemail,
+            Data::Notes => &notes::Notes,
         }
     }
 }
@@ -65,9 +59,11 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
     sel.sort();
     sel.dedup();
     // Decide from the manifest alone, so a backup with nothing to export is refused before any decrypt or write.
-    let has = |d: &Data| src.entries().iter().any(|e| e.kind == "file" && format!("{}/{}", e.domain, e.path) == d.db());
+    let has = |d: &Data| {
+        src.entries().iter().any(|e| e.kind == "file" && format!("{}/{}", e.domain, e.path) == d.exporter().db())
+    };
     if !sel.iter().any(has) {
-        let names: Vec<_> = sel.iter().map(Data::name).collect();
+        let names: Vec<_> = sel.iter().map(|d| d.exporter().name()).collect();
         bail!("nothing to export: this backup has no {}", names.join(", "));
     }
     let names = contacts::names(src).unwrap_or_else(|e| {
@@ -76,7 +72,8 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
     });
     let mut failed = 0;
     for d in sel {
-        let (name, dir) = (d.name(), out.join(d.name()));
+        let e = d.exporter();
+        let (name, dir) = (e.name(), out.join(e.name()));
         if !has(&d) {
             println!("{name}: not in this backup");
             continue;
@@ -86,7 +83,7 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
             failed += 1;
             continue;
         }
-        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| d.export(src, &dir, &names));
+        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| e.export(src, &dir, &names));
         match res {
             Ok(summary) => {
                 println!("{name}: {summary}");
@@ -226,6 +223,16 @@ pub fn fold(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_data_has_its_exporter() {
+        for d in Data::value_variants() {
+            let e = d.exporter();
+            let cli = d.to_possible_value().unwrap();
+            assert_eq!(e.name(), cli.get_name());
+            assert!(e.reads().iter().any(|p| e.db().starts_with(p)), "{}: reads() must cover db()", e.name());
+        }
+    }
 
     #[test]
     fn safe_name_contains_paths() {

@@ -6,7 +6,7 @@ use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::Connection;
 
-use super::{Data, cocoa, escape_text, fold};
+use super::{Exporter, cocoa, escape_text, fold};
 use crate::source::Source;
 
 const IMAGES: &str = "HomeDomain/Library/AddressBook/AddressBookImages.sqlitedb";
@@ -135,7 +135,7 @@ fn load(db: &Connection) -> Result<Book> {
 
 /// None when the backup has no address book.
 fn open(src: &Source) -> Result<Option<Book>> {
-    match src.sqlite(Data::Contacts.db())? {
+    match src.sqlite(DB)? {
         Some(p) => Ok(Some(load(&Connection::open(p)?)?)),
         None => Ok(None),
     }
@@ -180,6 +180,31 @@ fn photos(src: &Source) -> Result<HashMap<i64, Vec<u8>>> {
 fn param(label: &str) -> String {
     let l = label.replace('"', "'");
     if l.contains([',', ';', ':']) { format!("\"{l}\"") } else { l }
+}
+
+const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
+
+pub struct Contacts;
+
+impl Exporter for Contacts {
+    fn name(&self) -> &'static str {
+        "contacts"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &[
+            "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
+            "HomeDomain/Library/AddressBook/AddressBookImages.sqlitedb",
+        ]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
 }
 
 pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {

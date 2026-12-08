@@ -8,7 +8,7 @@ use flate2::read::GzDecoder;
 use minijinja::{Environment, HtmlEscape, context};
 use rusqlite::Connection;
 
-use super::{Copies, Data, Names, cocoa, href, notes_table::table_html, safe_name, write};
+use super::{Copies, Exporter, Names, cocoa, href, notes_table::table_html, safe_name, write};
 use crate::source::{Entry, Source};
 
 const DOMAIN: &str = "AppDomainGroup-group.com.apple.notes";
@@ -497,9 +497,31 @@ fn local(t: Option<DateTime<Utc>>) -> String {
     t.map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+const DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
+
+pub struct Notes;
+
+impl Exporter for Notes {
+    fn name(&self) -> &'static str {
+        "notes"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["AppDomainGroup-group.com.apple.notes/"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
 pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     // ponytail: only the iOS 9+ NoteStore. Older `notes.sqlite` (ZNOTE, HTML bodies) is not read.
-    let Some(path) = src.sqlite(Data::Notes.db())? else { return Ok("not in this backup".into()) };
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     let cols: Vec<String> = db
         .prepare("PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)")?

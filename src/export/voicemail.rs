@@ -6,7 +6,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 use rusqlite::{Connection, types::Value};
 
-use super::{Copies, Data, Names, csv_row, safe_name, write};
+use super::{Copies, Exporter, Names, csv_row, safe_name, write};
 use crate::source::Source;
 
 fn num(v: &Value) -> Option<f64> {
@@ -17,8 +17,30 @@ fn num(v: &Value) -> Option<f64> {
     }
 }
 
+const DB: &str = "HomeDomain/Library/Voicemail/voicemail.db";
+
+pub struct Voicemail;
+
+impl Exporter for Voicemail {
+    fn name(&self) -> &'static str {
+        "voicemail"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["HomeDomain/Library/Voicemail/"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
 pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(Data::Voicemail.db())? else { return Ok("not in this backup".into()) };
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     let mut q = db.prepare("SELECT ROWID, date, sender, duration, trashed_date FROM voicemail")?;
     let mut rows = q.query([])?;

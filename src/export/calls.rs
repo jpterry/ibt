@@ -6,7 +6,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use rusqlite::{Connection, types::Value};
 
-use super::{Data, Names, cocoa, csv_row};
+use super::{Exporter, Names, cocoa, csv_row};
 use crate::source::Source;
 
 fn num(v: &Value) -> Option<f64> {
@@ -17,8 +17,30 @@ fn num(v: &Value) -> Option<f64> {
     }
 }
 
+const DB: &str = "HomeDomain/Library/CallHistoryDB/CallHistory.storedata";
+
+pub struct Calls;
+
+impl Exporter for Calls {
+    fn name(&self) -> &'static str {
+        "calls"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["HomeDomain/Library/CallHistoryDB/CallHistory.storedata"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
 pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(Data::Calls.db())? else { return Ok("not in this backup".into()) };
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     let mut q =
         db.prepare("SELECT Z_PK, ZDATE, ZDURATION, ZORIGINATED, ZANSWERED, ZCALLTYPE, ZADDRESS FROM ZCALLRECORD")?;

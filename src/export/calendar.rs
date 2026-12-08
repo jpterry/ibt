@@ -6,13 +6,35 @@ use anyhow::Result;
 use chrono::Duration;
 use rusqlite::Connection;
 
-use super::{Data, Names, cocoa, escape_text, fold, safe_name};
+use super::{Exporter, Names, cocoa, escape_text, fold, safe_name};
 use crate::source::Source;
 
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
 
+const DB: &str = "HomeDomain/Library/Calendar/Calendar.sqlitedb";
+
+pub struct Calendar;
+
+impl Exporter for Calendar {
+    fn name(&self) -> &'static str {
+        "calendar"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["HomeDomain/Library/Calendar/Calendar.sqlitedb"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
 pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(Data::Calendar.db())? else { return Ok("not in this backup".into()) };
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     // Older databases have no `hidden` column.
     let has_hidden: i64 =

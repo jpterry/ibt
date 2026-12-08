@@ -22,7 +22,7 @@ use imessage_database::{
 };
 use minijinja::{Environment, Value, context};
 
-use super::{Copies, Data, Names, href, safe_name, write};
+use super::{Copies, Exporter, Names, href, safe_name, write};
 use crate::source::Source;
 
 /// One conversation's page, before rendering.
@@ -35,8 +35,30 @@ struct Conversation {
     messages: Vec<Value>,
 }
 
+const DB: &str = "HomeDomain/Library/SMS/sms.db";
+
+pub struct Messages;
+
+impl Exporter for Messages {
+    fn name(&self) -> &'static str {
+        "messages"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["HomeDomain/Library/SMS/sms.db", "MediaDomain/Library/SMS/Attachments/"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
 pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(Data::Messages.db())? else { return Ok("not in this backup".into()) };
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = get_connection(&path)?;
     let caps = Capabilities::determine(&db)?;
     let handles = Handle::load(&db)?;
