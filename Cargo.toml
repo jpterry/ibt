@@ -1,6 +1,6 @@
 [package]
 name = "ibt"
-version = "0.3.0-dev"
+version = "0.4.0-dev"
 edition = "2024"
 description = "Decrypt, export, clean and repack encrypted iOS backups"
 license = "GPL-3.0-or-later"
