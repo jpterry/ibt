@@ -53,16 +53,32 @@ impl Data {
     }
 }
 
-/// Write each selected data type to OUT/<data>. One that fails does not stop the others.
-pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
+/// Bytes of the files `e` reads, from the entry list alone. None when its database is not in the backup.
+/// ponytail: counts every file under the prefixes, so it is high when an export skips files.
+fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
+    let files =
+        || src.entries().iter().filter(|x| x.kind == "file").map(|x| (format!("{}/{}", x.domain, x.path), x.size));
+    files().any(|(n, _)| n == e.db()).then_some(())?;
+    Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
+}
+
+/// Print the size estimate, then write each selected data type to OUT/<data>.
+/// One that fails does not stop the others. With `estimate_only`, stop after the estimate.
+pub fn run(src: &Source, data: &[Data], out: &Path, estimate_only: bool) -> Result<()> {
     let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
     // Decide from the manifest alone, so a backup with nothing to export is refused before any decrypt or write.
-    let has = |d: &Data| {
-        src.entries().iter().any(|e| e.kind == "file" && format!("{}/{}", e.domain, e.path) == d.exporter().db())
-    };
-    if !sel.iter().any(has) {
+    let sizes: Vec<_> = sel.iter().map(|d| estimate(src, d.exporter())).collect();
+    println!("estimate (from the backup list, can be a little high):");
+    for (d, size) in sel.iter().zip(&sizes) {
+        println!("  {:<10} {}", d.exporter().name(), size.map_or("not in this backup".into(), human));
+    }
+    println!("  {:<10} {}", "total", human(sizes.iter().flatten().sum()));
+    if estimate_only {
+        return Ok(());
+    }
+    if sizes.iter().all(Option::is_none) {
         let names: Vec<_> = sel.iter().map(|d| d.exporter().name()).collect();
         bail!("nothing to export: this backup has no {}", names.join(", "));
     }
@@ -71,10 +87,10 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
         Names::default()
     });
     let mut failed = 0;
-    for d in sel {
+    for (d, size) in sel.iter().zip(&sizes) {
         let e = d.exporter();
         let (name, dir) = (e.name(), out.join(e.name()));
-        if !has(&d) {
+        if size.is_none() {
             println!("{name}: not in this backup");
             continue;
         }
@@ -102,6 +118,16 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
         bail!("{failed} data type(s) failed");
     }
     Ok(())
+}
+
+/// Decimal units, like Finder. Below GB the units are small enough that decimals are noise.
+pub fn human(bytes: u64) -> String {
+    let units = ["B", "kB", "MB", "GB", "TB"];
+    let i = (0..units.len()).rev().find(|&i| bytes >= 1000u64.pow(i as u32)).unwrap_or(0);
+    match i < 3 {
+        true => format!("{} {}", bytes / 1000u64.pow(i as u32), units[i]),
+        false => format!("{:.1} {}", bytes as f64 / 1000f64.powi(i as i32), units[i]),
+    }
 }
 
 /// One path component from untrusted text: no separators, no control characters, never `.` or `..`.
@@ -232,6 +258,17 @@ mod tests {
             assert_eq!(e.name(), cli.get_name());
             assert!(e.reads().iter().any(|p| e.db().starts_with(p)), "{}: reads() must cover db()", e.name());
         }
+    }
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(human(0), "0 B");
+        assert_eq!(human(999), "999 B");
+        assert_eq!(human(1_000), "1 kB");
+        assert_eq!(human(140_000_000), "140 MB");
+        assert_eq!(human(1_234_567_890), "1.2 GB");
+        assert_eq!(human(76_000_000_000), "76.0 GB");
+        assert_eq!(human(2_000_000_000_000), "2.0 TB");
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl Exporter for Calls {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &["HomeDomain/Library/CallHistoryDB/CallHistory.storedata"]
+        &[DB]
     }
 
     fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {

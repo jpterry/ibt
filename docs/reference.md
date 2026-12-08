@@ -171,6 +171,7 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 `export` turns app databases into files that open anywhere. `extract` copies every file as it is. `export` reads the databases and writes a vCard, HTML and so on. The output is plaintext: put it inside the vault.
 
 ```sh
+ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
 ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
@@ -201,7 +202,18 @@ ibt -b "$O" export "$O/exports" --all
 
 Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
-Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+`export` first prints a size estimate for the selected types, from the backup's file list. It decrypts nothing but Manifest.db. `--estimate` prints it and stops: nothing is made in OUT, and a backup without the data does not fail.
+
+```
+estimate (from the backup list, can be a little high):
+  contacts   140 MB
+  calls      not in this backup
+  total      76.2 GB
+```
+
+The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder.
+
+Each data type gets its own folder, `OUT/<data>`. After the estimate, `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 
 ### contacts
 

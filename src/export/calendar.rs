@@ -25,7 +25,7 @@ impl Exporter for Calendar {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &["HomeDomain/Library/Calendar/Calendar.sqlitedb"]
+        &[DB]
     }
 
     fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {

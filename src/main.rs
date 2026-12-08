@@ -69,6 +69,9 @@ enum Cmd {
         /// Export every type. Can be very large.
         #[arg(long, conflicts_with = "data")]
         all: bool,
+        /// Print the size estimate and stop. Writes nothing to OUT.
+        #[arg(long)]
+        estimate: bool,
     },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.
@@ -166,6 +169,8 @@ fn main() -> Result<()> {
     // own folder, under --tmp, else inside the output, else the system temp dir.
     // ponytail: a killed process (Ctrl-C) leaves its ibt-XXXXXX folder behind.
     let dest = match &cli.cmd {
+        // An estimate writes nothing, so it makes nothing in OUT.
+        Cmd::Export { estimate: true, .. } => None,
         Cmd::Extract { out, .. } | Cmd::Export { out, .. } => Some(out.clone()),
         _ => None,
     };
@@ -271,8 +276,8 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            Cmd::Export { out, data, .. } => {
-                let res = export::run(&src, &data, &out);
+            Cmd::Export { out, data, estimate, .. } => {
+                let res = export::run(&src, &data, &out, estimate);
                 if res.is_err() {
                     undo_made(&made, &cleanup.0);
                 }

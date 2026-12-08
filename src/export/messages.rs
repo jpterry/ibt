@@ -49,7 +49,7 @@ impl Exporter for Messages {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &["HomeDomain/Library/SMS/sms.db", "MediaDomain/Library/SMS/Attachments/"]
+        &[DB, "MediaDomain/Library/SMS/Attachments/"]
     }
 
     fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {

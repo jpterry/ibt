@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use super::{Exporter, cocoa, escape_text, fold};
 use crate::source::Source;
 
+const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
 const IMAGES: &str = "HomeDomain/Library/AddressBook/AddressBookImages.sqlitedb";
 
 /// Contact names by phone number or email, for the message exporter.
@@ -182,8 +183,6 @@ fn param(label: &str) -> String {
     if l.contains([',', ';', ':']) { format!("\"{l}\"") } else { l }
 }
 
-const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
-
 pub struct Contacts;
 
 impl Exporter for Contacts {
@@ -196,10 +195,7 @@ impl Exporter for Contacts {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &[
-            "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
-            "HomeDomain/Library/AddressBook/AddressBookImages.sqlitedb",
-        ]
+        &[DB, IMAGES]
     }
 
     fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
