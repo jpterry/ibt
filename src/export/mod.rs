@@ -3,8 +3,9 @@
 use std::{fmt::Display, fs, io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use clap::ValueEnum;
+use serde::Serialize;
 
 use crate::source::Source;
 pub use contacts::Names;
@@ -183,6 +184,25 @@ pub fn write(path: &Path, s: &str) -> Result<fs::File> {
     Ok(f)
 }
 
+/// Writes `{"version": 1, ...body}` pretty-printed with a final newline.
+pub fn write_json(path: &Path, body: &impl Serialize) -> Result<()> {
+    #[derive(Serialize)]
+    struct Versioned<'a, T> {
+        version: u32,
+        #[serde(flatten)]
+        body: &'a T,
+    }
+    let mut s = serde_json::to_string_pretty(&Versioned { version: 1, body })?;
+    s.push('\n');
+    write(path, &s)?;
+    Ok(())
+}
+
+/// RFC 3339 in local time with offset, to the second. None stays None (JSON null).
+pub fn rfc3339(d: Option<DateTime<Utc>>) -> Option<String> {
+    d.map(|d| d.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S%:z").to_string())
+}
+
 /// A path component as a relative URL. `safe_name` already removed `/`; these are the characters
 /// that would end the URL or the attribute early. Encoding them also leaves auto-escape nothing to do.
 pub fn href(name: &str) -> String {
@@ -260,6 +280,19 @@ mod tests {
             assert_eq!(e.name(), cli.get_name());
             assert!(e.reads().iter().any(|p| e.db().starts_with(p)), "{}: reads() must cover db()", e.name());
         }
+    }
+
+    #[test]
+    fn json_has_version_first() {
+        #[derive(serde::Serialize)]
+        struct B {
+            calls: Vec<u8>,
+        }
+        let dir = std::env::temp_dir().join(format!("ibt-json-{}", std::process::id()));
+        let p = dir.join("x.json");
+        write_json(&p, &B { calls: vec![1] }).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"version\": 1,\n  \"calls\": [\n    1\n  ]\n}\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

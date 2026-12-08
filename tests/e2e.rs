@@ -1474,7 +1474,7 @@ fn export_calendar_summary() {
 fn export_calls() {
     let t = Tmp::new("export-calls");
     let out = export_both(&t, &["calls"]);
-    assert_eq!(list(&out.join("calls")), ["calls.csv"]);
+    assert_eq!(list(&out.join("calls")), ["calls.csv", "calls.json"]);
     let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
     let rows: Vec<&str> = csv.lines().collect();
     assert_eq!(rows[0], "date,direction,answered,duration_s,type,number,name");
@@ -1488,6 +1488,51 @@ fn export_calls() {
     assert!(csv.contains(",out,yes,61,phone,+15550101234,Alice"), "{csv}");
     assert!(csv.contains(",in,no,0,facetime-audio,bob@example.com,\"Bob, Jr.\""), "{csv}");
     assert!(csv.contains("\"+1 555 \"\"x\"\", y\""), "{csv}");
+}
+
+#[test]
+fn export_calls_json() {
+    let t = Tmp::new("export-calls-json");
+    let out = export_both(&t, &["calls"]);
+    let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("calls/calls.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let calls = json["calls"].as_array().unwrap();
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(|l| parse_csv_line(l)).collect();
+    assert_eq!(calls.len(), rows.len());
+    for (c, r) in calls.iter().zip(&rows) {
+        assert_eq!(c["direction"], r[1].as_str());
+        assert_eq!(c["answered"], r[2] == "yes");
+        assert_eq!(c["duration_s"], r[3].parse::<i64>().unwrap());
+        assert_eq!(c["type"], r[4].as_str());
+        assert_eq!(c["number"], r[5].as_str());
+        assert_eq!(c["name"], r[6].as_str());
+        match c["date"].as_str() {
+            None => assert_eq!(r[0], ""),
+            Some(d) => assert_eq!(d.replace('T', " ").strip_suffix("+00:00").unwrap(), r[0]),
+        }
+    }
+    assert!(calls.iter().any(|c| c["date"].is_null()));
+}
+
+/// Splits one CSV line with quoted fields (no line breaks inside).
+fn parse_csv_line(l: &str) -> Vec<String> {
+    let (mut out, mut cur, mut q) = (vec![], String::new(), false);
+    let mut it = l.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, q) {
+            ('"', true) if it.peek() == Some(&'"') => {
+                cur.push('"');
+                it.next();
+            }
+            ('"', _) => q = !q,
+            (',', false) => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
 }
 
 /// The standard backup with the file `name` replaced by `data`.

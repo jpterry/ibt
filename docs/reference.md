@@ -178,6 +178,19 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 | Sort or search your call history | `calls` | `calls/calls.csv` in Numbers, Excel or Google Sheets |
 | Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
+| Read the data from a script | any type | the `.json` files |
+
+### JSON
+
+Every export also writes JSON beside its other files. There is no flag. A backup and its extract folder give the same bytes.
+
+- One top-level object. Its first key is `"version": 1`.
+- Keys are `snake_case`. The file is pretty-printed with 2-space indent and a final newline.
+- A time is RFC 3339 in the local time zone of the Mac, with its offset, to the second: `2026-12-07T14:03:00-08:00`. `TZ` changes it. A missing or invalid date is `null`.
+- Missing text is `""`. A yes/no value is `true` or `false`. A count or duration is a number.
+- A file path is relative to the JSON file.
+
+The fields of each file are listed under its data type.
 
 The input can be a recent backup or an old one from a phone that you no longer have.
 
@@ -294,6 +307,8 @@ date,direction,answered,duration_s,type,number,name
 - `type`: `phone`, `facetime-video` or `facetime-audio`. Any other call type shows as its number.
 - `number`: the phone number or email as the phone stored it.
 - `name`: the contact name for that number or email, else empty.
+
+JSON: `calls/calls.json` is `{"version": 1, "calls": [...]}`. Each call has `date`, `direction`, `answered`, `duration_s`, `type`, `number` and `name`, with the same values and order as the CSV. `answered` is `true` or `false`. `date` is RFC 3339 or `null`.
 
 Rows are sorted by date. A call with a missing or invalid date has an empty `date` field and comes last. The summary line counts these calls. With no calls, `calls.csv` holds the header only. A field with a comma, a quote or a line break is quoted, as CSV wants.
 
