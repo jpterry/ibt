@@ -511,12 +511,12 @@ photos/photos.csv               date,file,original_name,kind,latitude,longitude,
 photos/photos.json              the same list as JSON
 ```
 
-- `<date>` is `YYYY-MM-DD_HHMMSS`. `<name>` is the file name from the camera or import (`original_name`), else the name in the backup. If two files get the same name, the second gets `-<id>` before the extension.
+- `<date>` is `YYYY-MM-DD_HHMMSS`. `<name>` is the file name from the camera or import (`original_name`), else the name in the backup. If two files get the same name, the second gets `-<id>` before the extension. Names that differ only in case count as the same. If that name is also taken, `-<id>` is added again until the name is free. A photo never replaces another.
 - `date`: the time where the photo was taken, when iOS kept its time zone. Else the local time of the Mac (set `TZ` to change it). Each copied file gets this date as its modified time.
 - `file`: relative to `photos/`. Empty when the file is not in the backup. iOS can keep an original only in iCloud.
 - `kind`: `photo` or `video`.
 - `latitude`, `longitude`: empty when the photo has no place.
-- `albums`: the names of your albums that hold it, separated by `; `.
+- `albums`: the names of your own albums that hold it, separated by `; `. Smart albums and folders are not listed.
 - `hidden`: `yes` for a photo in the Hidden album. Hidden photos are exported.
 
 JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden}]}`. `date` is RFC 3339 with the photo's own offset. A missing value is `null`. `albums` is a list. `hidden` is `true` or `false`. Rows are in date order.

@@ -453,7 +453,9 @@ const DCIM: &str = "CameraRollDomain/Media/DCIM/100APPLE";
 /// Photos fixture. 1: a photo with an unsafe original name, a +1 h offset, a place and two albums
 /// (a third album is trashed). 2: a video with no offset. 3: trashed. 4: hidden, file not in the
 /// backup, no extra attributes. 5: ZDIRECTORY climbs out of DCIM (no file). 6: same name and time
-/// as 1. The album join is Z_27ASSETS; Z_26ASSETS is a decoy that links assets to something else.
+/// as 1. 7: same name as 1 but for case. 10: its name is the one 11 would get after `-11`, so 11
+/// clashes twice. The album join is Z_27ASSETS; Z_26ASSETS is a decoy that links assets to
+/// something else. Album 5 is a smart album (kind 1505), not a user album.
 fn photos_db() -> Vec<u8> {
     sqlite_bytes(
         "CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZKIND INTEGER, ZDIRECTORY TEXT, ZFILENAME TEXT,
@@ -469,15 +471,21 @@ fn photos_db() -> Vec<u8> {
             (3, 0, 'DCIM/100APPLE', 'IMG_0003.HEIC', 730994500, -180, -180, 1, 0),
             (4, 0, 'PhotoData/CPLAssets/group1', 'IMG_0004.JPG', 736214400, -180, -180, 0, 1),
             (5, 0, 'DCIM/..', 'x.JPG', 733622400, -180, -180, 0, 0),
-            (6, 0, 'DCIM/100APPLE', 'IMG_0006.HEIC', 730994400, -180, -180, 0, 0);
+            (6, 0, 'DCIM/100APPLE', 'IMG_0006.HEIC', 730994400, -180, -180, 0, 0),
+            (7, 0, 'DCIM/100APPLE', 'IMG_0007.HEIC', 730994400, -180, -180, 0, 0),
+            (10, 0, 'DCIM/100APPLE', 'IMG_0010.HEIC', 730994400, -180, -180, 0, 0),
+            (11, 0, 'DCIM/100APPLE', 'IMG_0011.HEIC', 730994400, -180, -180, 0, 0);
          INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES
             (11, 1, 'Beach/day.HEIC', 3600),
             (12, 2, 'IMG_0002.MOV', NULL),
             (13, 3, 'IMG_0003.HEIC', 0),
-            (16, 6, 'Beach/day.HEIC', 3600);
-         INSERT INTO ZGENERICALBUM VALUES (1, 'Zoo', 2, 0), (2, 'Trip', 2, 0), (3, 'Old', 2, 1), (4, NULL, 3999, 0);
+            (16, 6, 'Beach/day.HEIC', 3600),
+            (17, 7, 'beach/DAY.heic', 3600),
+            (20, 10, 'Beach_day-11.HEIC', 3600),
+            (21, 11, 'Beach/day.HEIC', 3600);
+         INSERT INTO ZGENERICALBUM VALUES (1, 'Zoo', 2, 0), (2, 'Trip', 2, 0), (3, 'Old', 2, 1), (4, NULL, 3999, 0), (5, 'Smart', 1505, 0);
          INSERT INTO Z_26ASSETS VALUES (1, 2), (2, 4);
-         INSERT INTO Z_27ASSETS VALUES (1, 1), (2, 1), (3, 1), (4, 1), (2, 6);",
+         INSERT INTO Z_27ASSETS VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (2, 6);",
     )
 }
 
@@ -768,6 +776,9 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{DCIM}/IMG_0002.MOV"), Item::File(b"mov two".to_vec(), 3)),
         (format!("{DCIM}/IMG_0003.HEIC"), Item::File(b"heic trashed".to_vec(), 3)),
         (format!("{DCIM}/IMG_0006.HEIC"), Item::File(b"heic six".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0007.HEIC"), Item::File(b"heic seven".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0010.HEIC"), Item::File(b"heic ten".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0011.HEIC"), Item::File(b"heic eleven".to_vec(), 3)),
         (p("CameraRollDomain/Media/DCIM/../x.JPG"), Item::File(b"outside".to_vec(), 3)),
     ]
 }
@@ -1947,11 +1958,29 @@ fn export_photos() {
         "2024/2024-03-01_150000-Beach_day-6.HEIC",
         "2023/2023-12-31_233000-IMG_0002.MOV",
     );
-    assert_eq!(list(&dir.join("2024")), ["2024-03-01_150000-Beach_day-6.HEIC", "2024-03-01_150000-Beach_day.HEIC"]);
-    assert_eq!(list(&dir.join("2023")), ["2023-12-31_233000-IMG_0002.MOV"]);
-    assert_eq!(fs::read(dir.join(one)).unwrap(), b"heic one");
-    assert_eq!(fs::read(dir.join(six)).unwrap(), b"heic six");
-    assert_eq!(fs::read(dir.join(video)).unwrap(), b"mov two");
+    // A name clash, also one that differs only in case or one with a name already taken by
+    // `-<id>`, never lands on another photo's file.
+    let (seven, ten, eleven) = (
+        "2024/2024-03-01_150000-beach_DAY-7.heic",
+        "2024/2024-03-01_150000-Beach_day-11.HEIC",
+        "2024/2024-03-01_150000-Beach_day-11-11.HEIC",
+    );
+    let files: [(&str, &[u8]); 6] = [
+        (one, b"heic one"),
+        (six, b"heic six"),
+        (seven, b"heic seven"),
+        (ten, b"heic ten"),
+        (eleven, b"heic eleven"),
+        (video, b"mov two"),
+    ];
+    let mut want: Vec<_> = files.iter().map(|(f, _)| f.split_once('/').unwrap()).collect();
+    want.sort();
+    let got: Vec<_> =
+        ["2023", "2024"].iter().flat_map(|y| list(&dir.join(y)).into_iter().map(move |f| (*y, f))).collect();
+    assert_eq!(got.iter().map(|(y, f)| (*y, f.as_str())).collect::<Vec<_>>(), want);
+    for (f, bytes) in files {
+        assert_eq!(fs::read(dir.join(f)).unwrap(), bytes, "{f}");
+    }
     // From the backup a stream copy, from the extract a clone: both get the photo's date and mode 0600.
     for o in [&out, &t.0.join("out-ex")] {
         let meta = fs::metadata(o.join("photos").join(one)).unwrap();
@@ -1966,6 +1995,9 @@ fn export_photos() {
             &format!("2023-12-31 23:30:00,{video},IMG_0002.MOV,video,,,,no"),
             &format!("2024-03-01 15:00:00,{one},Beach/day.HEIC,photo,51.5,-0.12,Trip; Zoo,no"),
             &format!("2024-03-01 15:00:00,{six},Beach/day.HEIC,photo,,,Trip,no"),
+            &format!("2024-03-01 15:00:00,{seven},beach/DAY.heic,photo,,,,no"),
+            &format!("2024-03-01 15:00:00,{ten},Beach_day-11.HEIC,photo,,,,no"),
+            &format!("2024-03-01 15:00:00,{eleven},Beach/day.HEIC,photo,,,,no"),
             "2024-04-01 00:00:00,,,photo,,,,no",
             "2024-05-01 00:00:00,,,photo,,,,yes",
         ]
@@ -1973,7 +2005,7 @@ fn export_photos() {
     let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("photos.json")).unwrap()).unwrap();
     assert_eq!(json["version"], 1);
     let l = json["photos"].as_array().unwrap();
-    assert_eq!(l.len(), 5);
+    assert_eq!(l.len(), 8);
     assert_eq!(
         l[1],
         serde_json::json!({"date": "2024-03-01T15:00:00+01:00", "file": one, "original_name": "Beach/day.HEIC",
@@ -1984,11 +2016,11 @@ fn export_photos() {
         serde_json::json!({"date": "2023-12-31T23:30:00+00:00", "file": video, "original_name": "IMG_0002.MOV",
             "kind": "video", "latitude": null, "longitude": null, "albums": [], "hidden": false})
     );
-    assert!(l[3]["file"].is_null() && l[3]["original_name"].is_null());
-    assert_eq!(l[4]["hidden"], true);
-    assert!(l[4]["file"].is_null());
+    assert!(l[6]["file"].is_null() && l[6]["original_name"].is_null());
+    assert_eq!(l[7]["hidden"], true);
+    assert!(l[7]["file"].is_null());
     let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "photos"]);
-    assert!(text.contains("photos: 4 photos, 1 videos (2 missing, 0 failed), 1 trashed skipped\n"), "{text}");
+    assert!(text.contains("photos: 7 photos, 1 videos (2 missing, 0 failed), 1 trashed skipped\n"), "{text}");
 }
 
 #[test]

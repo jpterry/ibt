@@ -83,7 +83,7 @@ impl Exporter for Photos {
         if let Some((table, album, asset)) = album_join(&db)? {
             let mut q = db.prepare(&format!(
                 "SELECT j.\"{asset}\", g.ZTITLE FROM \"{table}\" j JOIN ZGENERICALBUM g ON g.Z_PK = j.\"{album}\"
-                 WHERE g.ZTITLE IS NOT NULL AND IFNULL(g.ZTRASHEDSTATE, 0) = 0 ORDER BY g.ZTITLE"
+                 WHERE g.ZKIND = 2 AND g.ZTITLE IS NOT NULL AND IFNULL(g.ZTRASHEDSTATE, 0) = 0 ORDER BY g.ZTITLE"
             ))?;
             let mut rows = q.query([])?;
             while let Some(r) = rows.next()? {
@@ -152,19 +152,25 @@ impl Exporter for Photos {
             let (year, stamp) = when.map_or(("unknown-date".into(), "unknown-date".into()), |d| {
                 (d.format("%Y").to_string(), d.format("%Y-%m-%d_%H%M%S").to_string())
             });
-            let mut file = format!("{year}/{stamp}-{base}");
-            if !used.insert(file.clone()) {
-                file = match base.rsplit_once('.') {
-                    Some((stem, ext)) => format!("{year}/{stamp}-{stem}-{}.{ext}", r.id),
-                    None => format!("{year}/{stamp}-{base}-{}", r.id),
+            // `copy_to` replaces an existing file, so a name must never be used twice. APFS is
+            // usually case-insensitive: compare lowercased. Each clash adds `-<id>` once more, so
+            // the name grows until it is free.
+            let mut name = base.clone();
+            while !used.insert(format!("{year}/{stamp}-{name}").to_lowercase()) {
+                name = match name.rsplit_once('.') {
+                    Some((stem, ext)) => format!("{stem}-{}.{ext}", r.id),
+                    None => format!("{name}-{}", r.id),
                 };
-                used.insert(file.clone());
             }
+            let file = format!("{year}/{stamp}-{name}");
             let dest = out.join(&file);
             let copied = copies.copy(src, r.from.as_deref(), &dest, format_args!("photos: asset {}", r.id));
             if let (true, Some(d)) = (copied, r.date) {
-                // ponytail: a file system without mtimes keeps the copy time; the bytes are what matter.
-                let _ = fs::File::options().write(true).open(&dest).and_then(|f| f.set_modified(SystemTime::from(d)));
+                // The bytes are what matter: a file that keeps its copy time is not a failure.
+                let set = fs::File::options().write(true).open(&dest).and_then(|f| f.set_modified(SystemTime::from(d)));
+                if let Err(e) = set {
+                    eprintln!("photos: asset {}: set time: {:?}", r.id, e.kind());
+                }
             }
             let p = Photo {
                 date: when.map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, false)),
