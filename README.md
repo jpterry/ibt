@@ -4,6 +4,7 @@ Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 
 - Clean a backup: remove files and settings that survive every restore, such as old jailbreak proxies. Then restore the clean copy.
 - Extract a backup: decrypt your messages, photos and app data into normal files.
+- Export app data: turn messages, contacts, calendars, calls, voicemail and notes into files that open in a browser, a spreadsheet or another app.
 - Back up and restore over USB: write backups straight to an external drive, without Finder.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
@@ -54,7 +55,15 @@ ibt -b "$B" ls '*.plist' --domain HomeDomain     # list without extracting
 ibt -b "$B" extract /Volumes/vault/out           # everything, or add patterns to pick files
 ```
 
-Export app data as vCard and other open formats. [Details](docs/reference.md#export-app-data):
+Export app data into open formats. Some uses:
+
+- Keep your messages and notes as web pages before you erase, sell or lose a phone.
+- Move contacts (vCard) and calendars (iCalendar) to another phone or app.
+- Open your call history in a spreadsheet.
+- Keep your voicemail audio.
+- Read the data in an old backup of a phone that you no longer have.
+
+Exports can be very large, so check the size first. [Details](docs/reference.md#export-app-data):
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes nothing
@@ -78,6 +87,7 @@ ibt restore /Volumes/External/backups/<UDID>.clean
 
 - [Clean a device and restore it](docs/clean-restore.md): the full walkthrough, with Finder or with `ibt`.
 - [Extract into an encrypted vault](docs/export.md): set up the disk image, extract, check and browse.
+- [Export app data](docs/reference.md#export-app-data): what each data type writes, and how to open it.
 - [Reference](docs/reference.md): every command and option, the vault, passwords, detection rules and how `repack` works.
 
 ## Credits

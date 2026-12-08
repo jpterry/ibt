@@ -170,6 +170,17 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 
 `export` turns app databases into files that open anywhere. `extract` copies every file as it is. `export` reads the databases and writes a vCard, HTML and so on. The output is plaintext: put it inside the vault.
 
+| To do this | Export | Then open |
+|---|---|---|
+| Read and keep your messages | `messages` | `messages/index.html` in a web browser |
+| Move contacts to another phone or app | `contacts` | Import `contacts/contacts.vcf` into Contacts, Google Contacts or Outlook |
+| Move calendars | `calendar` | Import each `.ics` file into Calendar or Google Calendar |
+| Sort or search your call history | `calls` | `calls/calls.csv` in Numbers, Excel or Google Sheets |
+| Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
+| Read and keep your notes | `notes` | `notes/index.html` in a web browser |
+
+The input can be a recent backup or an old one from a phone that you no longer have.
+
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
 ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has
