@@ -16,6 +16,10 @@ use serde::Serialize;
 use super::{Exporter, Names, csv_row, write, write_json};
 use crate::{keybag::ClassKeys, source::Source};
 
+/// Access groups of the passwords a person saved in Safari or the Passwords app. Older iOS
+/// uses `com.apple.cfnetwork`.
+const SAVED: [&str; 2] = ["com.apple.password-manager", "com.apple.cfnetwork"];
+
 const KEYCHAIN: &str = "KeychainDomain/keychain-backup.plist";
 
 #[derive(Serialize)]
@@ -25,6 +29,8 @@ struct Password {
     username: String,
     password: String,
     notes: String,
+    /// The access group of an app login, `""` for a saved password.
+    app: String,
 }
 
 #[derive(Serialize)]
@@ -33,8 +39,10 @@ struct PasswordsFile<'a> {
 }
 
 /// `keys`: the backup keybag's class keys. Without them the export fails.
+/// `app_logins`: also export the logins that other apps keep.
 pub struct Passwords<'a> {
     pub keys: Option<&'a ClassKeys>,
+    pub app_logins: bool,
 }
 
 impl Exporter for Passwords<'_> {
@@ -55,12 +63,37 @@ impl Exporter for Passwords<'_> {
         eprintln!("passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.");
         let Some(bytes) = src.read(KEYCHAIN) else { return Ok("not in this backup".into()) };
         let kc: plist::Dictionary = plist::from_bytes(&bytes).context("read the keychain")?;
-        let (mut rows, mut n_device_only, mut unreadable) = (vec![], 0, 0);
+        let (mut rows, mut n_device_only, mut unreadable, mut not_text) = (vec![], 0, 0, 0);
+        let (mut apps, mut system) = (0, 0);
         // ponytail: `genp` (app tokens and other app secrets) is not exported. It has no URL to import by.
         for item in kc.get("inet").and_then(Value::as_array).into_iter().flatten() {
             let data = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data).unwrap_or_default();
             match decrypt(data, keys) {
-                Some(plain) => rows.push(password(&attrs(&plain))),
+                Some(plain) => {
+                    let a = attrs(&plain);
+                    let group = String::from_utf8_lossy(a.get("agrp").copied().unwrap_or_default()).into_owned();
+                    // Other apps keep their own logins and tokens in `inet` items too. Apple's
+                    // other groups (Health and system services) are never a password a person saved.
+                    let app = !SAVED.contains(&group.as_str());
+                    if app && (group.starts_with("com.apple.") || group == "apple") {
+                        system += 1;
+                    } else if app && !self.app_logins {
+                        apps += 1;
+                    } else if let Some(mut p) = password(&a) {
+                        if app {
+                            apps += 1;
+                            p.notes = [p.notes.as_str(), &format!("App: {group}")].join(if p.notes.is_empty() {
+                                ""
+                            } else {
+                                "\n"
+                            });
+                            p.app = group;
+                        }
+                        rows.push(p);
+                    } else {
+                        not_text += 1;
+                    }
+                }
                 None if device_only(data) => n_device_only += 1,
                 None => unreadable += 1,
             }
@@ -74,6 +107,17 @@ impl Exporter for Passwords<'_> {
         write(&out.join("passwords.csv"), &csv)?;
         write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;
         let mut s = format!("{} passwords ({n_device_only} this-device-only skipped)", rows.len());
+        match (apps, self.app_logins) {
+            (0, _) => {}
+            (_, true) => s += &format!(", {apps} app logins"),
+            (_, false) => s += &format!(", {apps} app logins skipped (--app-logins exports them)"),
+        }
+        if system > 0 {
+            s += &format!(", {system} Apple system items skipped");
+        }
+        if not_text > 0 {
+            s += &format!(", {not_text} not text skipped");
+        }
         if unreadable > 0 {
             s += &format!(", {unreadable} could not be read");
         }
@@ -130,20 +174,27 @@ fn attrs(der: &[u8]) -> HashMap<&str, &[u8]> {
     out
 }
 
-fn password(a: &HashMap<&str, &[u8]>) -> Password {
+/// None when the secret is not text: some `inet` items hold a token, such as a binary plist, not
+/// a password that a person types. A password manager cannot import those.
+fn password(a: &HashMap<&str, &[u8]>) -> Option<Password> {
+    let secret = str::from_utf8(a.get("v_Data").copied().unwrap_or_default()).ok()?;
+    if secret.chars().any(char::is_control) {
+        return None;
+    }
     let text = |k| String::from_utf8_lossy(a.get(k).copied().unwrap_or_default()).into_owned();
     // `ptcl` is a FourCharCode INTEGER, so its bytes are the four letters, like `htps`.
     let (scheme, default) = if a.get("ptcl") == Some(&&b"http"[..]) { ("http", 80) } else { ("https", 443) };
     let port = a.get("port").filter(|b| b.len() <= 4).map_or(0, |b| b.iter().fold(0u32, |n, x| n << 8 | *x as u32));
     let port = if port == 0 || port == default { String::new() } else { format!(":{port}") };
     let host = text("srvr");
-    Password {
+    Some(Password {
         url: format!("{scheme}://{host}{port}{}", text("path")),
         title: host,
         username: text("acct"),
-        password: text("v_Data"),
+        password: secret.to_string(),
         notes: text("icmt"),
-    }
+        app: String::new(),
+    })
 }
 
 #[cfg(test)]

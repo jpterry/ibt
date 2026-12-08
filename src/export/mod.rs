@@ -73,7 +73,7 @@ impl Data {
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
             Data::Health => &health::Health,
-            Data::Passwords => &passwords::Passwords { keys: None },
+            Data::Passwords => &passwords::Passwords { keys: None, app_logins: false },
             Data::Photos => &photos::Photos { deleted: false },
         }
     }
@@ -97,9 +97,11 @@ fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
 }
 
 /// Choices for some types. `deleted`: photos also exports the photos in Recently Deleted.
-/// `keys`: the backup keybag's class keys, which passwords needs.
+/// `keys`: the backup keybag's class keys, which passwords needs. `app_logins`: passwords also
+/// exports the logins that other apps keep.
 pub struct Options<'a> {
     pub deleted: bool,
+    pub app_logins: bool,
     pub keys: Option<&'a ClassKeys>,
 }
 
@@ -136,7 +138,7 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
     for (d, size) in sel.iter().zip(&sizes) {
         let e: &dyn Exporter = match d {
             Data::Photos if opts.deleted => &photos::Photos { deleted: true },
-            Data::Passwords => &passwords::Passwords { keys: opts.keys },
+            Data::Passwords => &passwords::Passwords { keys: opts.keys, app_logins: opts.app_logins },
             _ => d.exporter(),
         };
         let (name, dir) = (e.name(), out.join(e.name()));
