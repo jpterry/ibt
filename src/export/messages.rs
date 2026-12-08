@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::Local;
 use imessage_database::{
     message_types::variants::{Tapback, TapbackAction, Variant},
     tables::{
@@ -20,23 +19,38 @@ use imessage_database::{
     },
     util::query_context::QueryContext,
 };
-use minijinja::{Environment, Value, context};
 
-use super::{Copies, Data, Names, href, safe_name, write};
+use super::{
+    Copies, Exporter, Names,
+    chat::{Conversation, File, Msg, Reaction, write_chats},
+    rfc3339, safe_name,
+};
 use crate::source::Source;
 
-/// One conversation's page, before rendering.
-struct Conversation {
-    folder: String,
-    title: String,
-    people: Vec<String>,
-    /// Raw date of the newest message, for the index order.
-    last: i64,
-    messages: Vec<Value>,
+const DB: &str = "HomeDomain/Library/SMS/sms.db";
+
+pub struct Messages;
+
+impl Exporter for Messages {
+    fn name(&self) -> &'static str {
+        "messages"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &[DB, "MediaDomain/Library/SMS/"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
 }
 
-pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(Data::Messages.db())? else { return Ok("not in this backup".into()) };
+fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = get_connection(&path)?;
     let caps = Capabilities::determine(&db)?;
     let handles = Handle::load(&db)?;
@@ -75,12 +89,12 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     msgs.dedup_by(|a, b| a.rowid == b.rowid && conv_of(a) == conv_of(b));
 
     // Tapbacks by target GUID, in date order: a removal cancels the earlier add.
-    let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
+    let mut reactions: HashMap<String, Vec<Reaction>> = HashMap::new();
     for m in &msgs {
         let (Variant::Tapback(_, action, kind), Some((_, target))) = (m.variant(), m.clean_associated_guid()) else {
             continue;
         };
-        let r = format!("{} {}", emoji(&kind), sender(m));
+        let r = Reaction { emoji: emoji(&kind), sender: sender(m) };
         let list = reactions.entry(target.to_string()).or_default();
         match action {
             TapbackAction::Added => list.push(r),
@@ -96,11 +110,18 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         let conv = convs.entry(found.map(|(&id, _)| id)).or_insert_with(|| {
             let Some((id, chats_in)) = found else {
                 let title = "Orphaned".to_string();
-                return Conversation { folder: safe_name(&title), title, people: vec![], last: 0, messages: vec![] };
+                return Conversation {
+                    folder: safe_name(&title),
+                    title,
+                    participants: vec![],
+                    last: 0,
+                    messages: vec![],
+                };
             };
-            let people = people(chats_in, &members, &who);
-            let title = title(chats_in, &chats, &people);
-            Conversation { folder: format!("{}-{id}", safe_name(&title)), title, people, last: 0, messages: vec![] }
+            let participants = people(chats_in, &members, &who);
+            let title = title(chats_in, &chats, &participants);
+            let folder = format!("{}-{id}", safe_name(&title));
+            Conversation { folder, title, participants, last: 0, messages: vec![] }
         });
         let mut files = vec![];
         for a in Attachment::from_message(&db, m, &caps)? {
@@ -113,51 +134,42 @@ pub fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
             attached += 1;
             let from = a.filename.as_deref().and_then(source_name);
             let copied = copies.copy(src, from.as_deref(), &dest, format_args!("messages: attachment {}", a.rowid));
+            copies.check()?;
             let kind = match a.mime_type() {
                 MediaType::Image(_) => "image",
                 MediaType::Video(_) => "video",
                 MediaType::Audio(_) => "audio",
                 _ => "other",
             };
-            files.push(context! { href => href(&file), name => name, kind => kind, missing => !copied });
+            let path = copied.then(|| format!("attachments/{file}"));
+            files.push(File { path, name: name.into(), kind, missing: !copied });
         }
         // U+FFFC marks where an attachment sits in the text; the attachment shows below instead.
         let text = m.text.as_deref().unwrap_or("").replace('\u{FFFC}', "");
         conv.last = conv.last.max(m.date);
-        conv.messages.push(context! {
-            date => local(m),
-            from_me => m.is_from_me(),
-            sender => sender(m),
-            text => text.trim(),
+        conv.messages.push(Msg {
+            date: rfc3339(m.date().ok()),
+            from_me: m.is_from_me(),
+            sender: sender(m),
+            text,
             // ponytail: an edited message shows its final text only, not its history.
-            unsent => m.is_fully_unsent(),
-            reactions => reactions.get(&m.guid).cloned().unwrap_or_default(),
-            attachments => files,
+            unsent: m.is_fully_unsent(),
+            system: false,
+            reactions: reactions.get(&m.guid).cloned().unwrap_or_default(),
+            attachments: files,
         });
         count += 1;
     }
 
-    // ponytail: templates are built in. Upgrade path: a `--templates DIR` flag that loads these two names from DIR.
-    let mut env = Environment::new();
-    env.add_template("conversation.html", include_str!("templates/conversation.html"))?;
-    env.add_template("index.html", include_str!("templates/index.html"))?;
-    let mut index: Vec<&Conversation> = convs.values().collect();
-    index.sort_by(|a, b| b.last.cmp(&a.last).then(a.folder.cmp(&b.folder)));
-    let mut rows = vec![];
-    for c in &index {
-        let page = env.get_template("conversation.html")?.render(context! {
-            title => &c.title, participants => &c.people, messages => &c.messages,
-        })?;
-        write(&out.join(&c.folder).join("index.html"), &page)?;
-        let last = c.messages.last().and_then(|m| m.get_attr("date").ok()).unwrap_or_default();
-        rows.push(context! { href => href(&c.folder), title => &c.title, count => c.messages.len(), last => last });
-    }
-    write(&out.join("index.html"), &env.get_template("index.html")?.render(context! { conversations => rows })?)?;
+    let n = convs.len();
+    write_chats(
+        out,
+        convs.into_values().collect(),
+        (include_str!("templates/conversation.html"), include_str!("templates/index.html")),
+    )?;
     Ok(format!(
         "{} conversations, {count} messages, {attached} attachments ({} missing, {} failed)",
-        convs.len(),
-        copies.missing,
-        copies.failed
+        n, copies.missing, copies.failed
     ))
 }
 
@@ -199,14 +211,9 @@ fn emoji(t: &Tapback) -> String {
     }
 }
 
-/// Local time, minutes precision.
-fn local(m: &Message) -> String {
-    m.date().map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::href, *};
 
     #[test]
     fn attachment_paths() {

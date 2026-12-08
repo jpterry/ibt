@@ -7,8 +7,9 @@ use chrono::{DateTime, Local, Utc};
 use flate2::read::GzDecoder;
 use minijinja::{Environment, HtmlEscape, context};
 use rusqlite::Connection;
+use serde::Serialize;
 
-use super::{Copies, Data, Names, cocoa, href, notes_table::table_html, safe_name, write};
+use super::{Copies, Exporter, Names, cocoa, href, notes_table::table_html, rfc3339, safe_name, write, write_json};
 use crate::source::{Entry, Source};
 
 const DOMAIN: &str = "AppDomainGroup-group.com.apple.notes";
@@ -193,7 +194,7 @@ pub(super) fn esc(s: &str) -> String {
 }
 
 /// True for the URL schemes a page may link to. Others (javascript:, file:) stay text.
-fn safe_url(url: &str) -> bool {
+pub(super) fn safe_url(url: &str) -> bool {
     url.split_once(':')
         .is_some_and(|(s, _)| ["http", "https", "mailto", "tel"].iter().any(|k| s.eq_ignore_ascii_case(k)))
 }
@@ -355,6 +356,17 @@ struct Attacher<'a, 'b> {
     rows: HashMap<String, Row>,
     copies: Copies,
     count: usize,
+    /// The attachments drawn since the last take, in note order.
+    drawn: Vec<Attachment>,
+}
+
+/// One attachment in `note.json`. `path` is set only when a file was copied.
+#[derive(Serialize)]
+struct Attachment {
+    path: Option<String>,
+    r#type: String,
+    /// True when the summary counts it as missing or failed.
+    missing: bool,
 }
 
 impl Attacher<'_, '_> {
@@ -377,37 +389,46 @@ impl Attacher<'_, '_> {
         self.find(|p| p.contains(under) && p.contains(id))
     }
 
-    /// The HTML for the `n`th attachment of note `pk`, stored in `dir`.
+    /// The HTML for the `n`th attachment of note `pk`, stored in `dir`. Records it in `drawn`.
     fn draw(&mut self, a: Option<&Attach>, n: usize, pk: i64, dir: &Path) -> String {
         let id = a.map_or("", |a| a.id.as_str());
-        let row = self.rows.get(id);
-        let uti = row.and_then(|r| r.uti.as_deref()).or(a.map(|a| a.uti.as_str())).unwrap_or_default().to_string();
-        let missing = format!("<span class=\"missing\">[missing: {}]</span>", esc(&uti));
-        let Some(row) = row else {
+        let uti = self.rows.get(id).and_then(|r| r.uti.as_deref()).or(a.map(|a| a.uti.as_str())).unwrap_or_default();
+        let uti = uti.to_string();
+        let lost = self.copies.missing + self.copies.failed;
+        let (html, path) = self.html(id, &uti, n, pk, dir);
+        let missing = self.copies.missing + self.copies.failed > lost;
+        self.drawn.push(Attachment { path, r#type: uti, missing });
+        html
+    }
+
+    /// The HTML, and the copied file's path when there is one.
+    fn html(&mut self, id: &str, u: &str, n: usize, pk: i64, dir: &Path) -> (String, Option<String>) {
+        let missing = format!("<span class=\"missing\">[missing: {}]</span>", esc(u));
+        let Some(row) = self.rows.get(id) else {
             self.count += 1;
             self.copies.missing += 1;
-            return missing;
+            return (missing, None);
         };
-        let u = uti.as_str();
         if u.starts_with("com.apple.notes.inlinetextattachment.") {
-            return esc(row.alt.as_deref().unwrap_or_default());
+            return (esc(row.alt.as_deref().unwrap_or_default()), None);
         }
         if u == "com.apple.notes.table" {
             if let Some(html) = row.table.as_deref().and_then(gunzip).and_then(|raw| table_html(&raw)) {
-                return html;
+                return (html, None);
             }
             // Not a file, but it is lost content: count it with the attachments that cannot be read.
             self.count += 1;
             self.copies.failed += 1;
             eprintln!("notes: note {pk} attachment {n}: table cannot be read");
-            return "[table]".into();
+            return ("[table]".into(), None);
         }
         if u == "public.url" {
             let url = row.url.as_deref().unwrap_or_default();
-            return match safe_url(url) {
+            let html = match safe_url(url) {
                 true => format!("<a href=\"{0}\">{0}</a>", esc(url)),
                 false => esc(url),
             };
+            return (html, None);
         }
         let file = match u {
             _ if DRAWINGS.contains(&u) => self.fallback("/FallbackImages/", id),
@@ -422,10 +443,11 @@ impl Attacher<'_, '_> {
         let Some((from, name)) = file else {
             self.copies.missing += 1;
             // iOS often keeps a drawing only in iCloud, with no saved image: say so in plain words.
-            return match DRAWINGS.contains(&u) {
+            let html = match DRAWINGS.contains(&u) {
                 true => "<span class=\"missing\">[drawing not in backup]</span>".into(),
                 false => missing,
             };
+            return (html, None);
         };
         let local = format!("{n}-{}", safe_name(&name));
         if !self.copies.copy(
@@ -434,16 +456,17 @@ impl Attacher<'_, '_> {
             &dir.join("attachments").join(&local),
             format_args!("notes: note {pk} attachment {n}"),
         ) {
-            return missing;
+            return (missing, None);
         }
         let h = href(&local);
-        match u {
+        let html = match u {
             _ if DRAWINGS.contains(&u) => format!("<img src=\"attachments/{h}\" alt=\"drawing\">"),
             _ if IMAGES.contains(&u) => format!("<img src=\"attachments/{h}\" alt=\"{}\">", esc(&name)),
             _ if AUDIO.contains(&u) => format!("<audio controls src=\"attachments/{h}\"></audio>"),
             _ if VIDEO.contains(&u) => format!("<video controls src=\"attachments/{h}\"></video>"),
             _ => format!("<a href=\"attachments/{h}\">{}</a>", esc(&name)),
-        }
+        };
+        (html, Some(format!("attachments/{local}")))
     }
 }
 
@@ -492,14 +515,68 @@ struct Listed {
     pk: i64,
 }
 
+/// `note.json`.
+#[derive(Serialize)]
+struct Note<'a> {
+    title: &'a str,
+    folder: &'a str,
+    modified: Option<String>,
+    /// The decoded text without the attachment marks (U+FFFC).
+    text: String,
+    /// The body the page shows.
+    html: String,
+    attachments: Vec<Attachment>,
+}
+
+/// `notes/index.json`, in the `index.html` order.
+#[derive(Serialize)]
+struct Index<'a> {
+    folders: Vec<Folder<'a>>,
+}
+
+#[derive(Serialize)]
+struct Folder<'a> {
+    name: &'a str,
+    notes: Vec<Listing<'a>>,
+}
+
+#[derive(Serialize)]
+struct Listing<'a> {
+    title: &'a str,
+    path: String,
+    modified: Option<String>,
+}
+
 /// Local time, minutes precision.
 fn local(t: Option<DateTime<Utc>>) -> String {
     t.map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
+const DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
+
+pub struct Notes;
+
+impl Exporter for Notes {
+    fn name(&self) -> &'static str {
+        "notes"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &["AppDomainGroup-group.com.apple.notes/"]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
+fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     // ponytail: only the iOS 9+ NoteStore. Older `notes.sqlite` (ZNOTE, HTML bodies) is not read.
-    let Some(path) = src.sqlite(Data::Notes.db())? else { return Ok("not in this backup".into()) };
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     let cols: Vec<String> = db
         .prepare("PRAGMA table_info(ZICCLOUDSYNCINGOBJECT)")?
@@ -519,6 +596,7 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
         rows: rows(&db, &cols)?,
         copies: Copies::default(),
         count: 0,
+        drawn: vec![],
     };
     let mut env = Environment::new();
     env.add_template("note.html", include_str!("templates/note.html"))?;
@@ -558,29 +636,52 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
             n += 1;
             att.draw(a, n, pk, &note_dir)
         });
+        att.copies.check()?;
         let page = env.get_template("note.html")?.render(context! {
-            title => &title, folder => &folder, modified => local(modified), body => body,
+            title => &title, folder => &folder, modified => local(modified), body => &body,
         })?;
         let f = write(&note_dir.join("index.html"), &page)?;
         if let Some(t) = modified {
             f.set_times(std::fs::FileTimes::new().set_modified(SystemTime::from(t)))?;
         }
+        let note = Note {
+            title: &title,
+            folder: &folder,
+            modified: rfc3339(modified),
+            text: text.replace('\u{FFFC}', ""),
+            html: body,
+            attachments: mem::take(&mut att.drawn),
+        };
+        write_json(&note_dir.join("note.json"), &note)?;
         listed.push(Listed { folder: (folder, key), dir, title, modified, pk });
     }
     // Folders by name, then notes newest modified first.
     listed.sort_by(|a, b| a.folder.1.cmp(&b.folder.1).then(b.modified.cmp(&a.modified)).then(a.pk.cmp(&b.pk)));
     let mut folders: Vec<(&(String, String), Vec<minijinja::Value>)> = vec![];
+    let mut json: Vec<Folder> = vec![];
     for l in &listed {
         let note = context! {
             folder => href(&l.folder.1), dir => href(&l.dir), title => &l.title, modified => local(l.modified),
         };
-        match folders.last_mut() {
-            Some((f, notes)) if f.1 == l.folder.1 => notes.push(note),
-            _ => folders.push((&l.folder, vec![note])),
+        let entry = Listing {
+            title: &l.title,
+            path: format!("{}/{}/note.json", l.folder.1, l.dir),
+            modified: rfc3339(l.modified),
+        };
+        match (folders.last_mut(), json.last_mut()) {
+            (Some((f, notes)), Some(j)) if f.1 == l.folder.1 => {
+                notes.push(note);
+                j.notes.push(entry);
+            }
+            _ => {
+                folders.push((&l.folder, vec![note]));
+                json.push(Folder { name: &l.folder.0, notes: vec![entry] });
+            }
         }
     }
     let folders: Vec<_> = folders.into_iter().map(|(f, notes)| context! { name => &f.0, notes => notes }).collect();
     write(&out.join("index.html"), &env.get_template("notes-index.html")?.render(context! { folders => folders })?)?;
+    write_json(&out.join("index.json"), &Index { folders: json })?;
     Ok(format!(
         "{} notes, {} attachments ({} missing, {} failed), {locked_n} locked (skipped), {unreadable} unreadable (skipped)",
         listed.len(),

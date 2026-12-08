@@ -1,0 +1,33 @@
+<!-- ibt export index -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Export</title>
+<style>
+body { font: 15px/1.4 -apple-system, system-ui, sans-serif; max-width: 46rem; margin: 0 auto; padding: 1rem; background: #fff; color: #111; }
+h1 { font-size: 1.4rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #ddd; vertical-align: top; }
+ul { margin: 0; padding-left: 1rem; }
+@media (prefers-color-scheme: dark) {
+  body { background: #111; color: #eee; }
+  th, td { border-color: #333; }
+  a { color: #6af; }
+}
+</style>
+</head>
+<body>
+<h1>Export</h1>
+<table>
+<thead><tr><th>Data</th><th>Counts</th></tr></thead>
+<tbody>
+{%- for e in exports %}
+<tr><td><a href="{{ e.href }}">{{ e.name }}</a>
+{%- if e.files %}<ul>{% for f in e.files %}<li><a href="{{ f.href }}">{{ f.name }}</a></li>{% endfor %}</ul>{% endif %}</td><td>{{ e.counts }}</td></tr>
+{%- endfor %}
+</tbody>
+</table>
+</body>
+</html>

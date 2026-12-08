@@ -170,14 +170,39 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 
 `export` turns app databases into files that open anywhere. `extract` copies every file as it is. `export` reads the databases and writes a vCard, HTML and so on. The output is plaintext: put it inside the vault.
 
+An export from an `extract` folder on the same APFS volume clones the files it copies. A clone uses almost no extra space. On another volume, ibt copies the bytes.
+
+The bytes are the same either way. The modified time can differ. A clone keeps the modified time of the file in the extract folder. A copy gets the time of the copy. Photos with a date always get the photo date.
+
+| To do this | Export | Then open |
+|---|---|---|
+| Read and keep your messages | `messages` | `messages/index.html` in a web browser |
+| Move contacts to another phone or app | `contacts` | Import `contacts/contacts.vcf` into Contacts, Google Contacts or Outlook |
+| Move calendars | `calendar` | Import each `.ics` file into Calendar or Google Calendar |
+| Sort or search your call history | `calls` | `calls/calls.csv` in Numbers, Excel or Google Sheets |
+| Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
+| Read and keep your notes | `notes` | `notes/index.html` in a web browser |
+| Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
+| Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
+| Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
+| Keep your photos and videos | `photos` | The files in `photos/<year>/` in any viewer. `photos.csv` lists dates, places and albums. Not in `--all`. |
+| Read the data from a script | any type | the `.json` files |
+
+The input can be a recent backup or an old one from a phone that you no longer have.
+
 ```sh
-ibt -b "$B" export /Volumes/vault/apps              # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
+ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except photos
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
 ibt -b "$B" export /Volumes/vault/apps calls
 ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
+ibt -b "$B" export /Volumes/vault/apps whatsapp
+ibt -b "$B" export /Volumes/vault/apps voice-memos
+ibt -b "$B" export /Volumes/vault/apps safari
+ibt -b "$B" export /Volumes/vault/apps photos       # not in --all
 ```
 
 `-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
@@ -185,27 +210,87 @@ ibt -b "$B" export /Volumes/vault/apps notes
 OUT can be an extract folder or a folder in it. This is the usual way to keep exports beside an extract:
 
 ```sh
-ibt -b "$O" export "$O/exports"
+ibt -b "$O" export "$O/exports" --all
 ```
 
 `export` never changes `index.tsv`, `Manifest.db`, the plists or `files/`. `ls`, `info` and `audit` on the extract folder give the same output after it. OUT must not be a backup folder, a folder in a backup, or a folder in the `files/` of any extract folder. `export` refuses it and writes nothing.
 
 | Data | Source in the backup | Output |
 |---|---|---|
-| `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
-| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS/Attachments` | `messages/index.html`, one folder per conversation |
-| `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
-| `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
-| `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
-| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
+| `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` and `contacts.json` |
+| `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html` and `index.json`, one folder per conversation |
+| `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics` and `.json`, one pair per calendar |
+| `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` and `calls.json` |
+| `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv`, `voicemail.json` and the audio files |
+| `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
+| `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
+| `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
+| `safari` | `HomeDomain/Library/Safari/Bookmarks.db` | `safari/bookmarks.html` and `bookmarks.json` |
+| `photos` | `CameraRollDomain/Media/PhotoData/Photos.sqlite`, originals in `CameraRollDomain/Media` | `photos/<year>/` files, `photos.csv` and `photos.json` |
 
-Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+Name the data to export, or pass `--all` for every type except `photos`. Photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
+
+`export` first prints a size estimate for the selected types, from the backup's file list. It decrypts nothing but Manifest.db. `--estimate` prints it and stops: nothing is made in OUT, and a backup without the data does not fail.
+
+```
+estimate (from the backup list, can be a little high):
+  contacts   140 MB
+  messages   76.0 GB
+  calls      not in this backup
+  total      76.2 GB
+  photos     not in --all (48.3 GB)
+```
+
+With `--all`, the last line shows the size of the photos that `--all` leaves out. It is not in the total.
+
+The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder. Sizes below 1 GB are rounded down.
+
+Each data type gets its own folder, `OUT/<data>`. After the estimate, `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
+
+If the disk fills up, ibt stops that type. It removes the folder of that type and prints `<data>: FAIL the disk is full`. The other types still run. Check the free space with `--estimate` first.
+
+### Index
+
+After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `index.html` to start. It lists every type folder in OUT, from this run and from earlier runs. Each row links the main file of the type and shows its counts. `--estimate` writes no index.
+
+| Data | Link | Counts |
+|---|---|---|
+| `contacts` | `contacts/contacts.vcf` | `contacts` |
+| `messages`, `whatsapp` | `<data>/index.html` | `conversations`, `messages` |
+| `calendar` | `calendar/`, and each `.ics` file | `calendars`, `events` |
+| `calls` | `calls/calls.csv` | `calls` |
+| `voicemail` | `voicemail/voicemail.csv` | `voicemails` |
+| `notes` | `notes/index.html` | `notes` |
+| `voice-memos` | `voice-memos/voice-memos.csv` | `voice_memos` |
+| `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list` |
+| `photos` | `photos/photos.csv` | `photos`, `videos` |
+
+The counts come from the JSON of each type. A JSON file that is missing or cannot be read gives counts of 0.
+
+`index.json`: `{version, exports: [{type, path, counts}]}`. `path` is relative to OUT. `counts` maps each name in the table to a number.
+
+The first line of `index.html` is `<!-- ibt export index -->`. `export` replaces the index only if `index.html` starts with that line and `index.json` is absent or has `"version": 1` and an `exports` list. If OUT has another `index.html` or `index.json`, `export` does not change it, writes no index, and prints `index: not written: OUT has an index file that export did not write` to stderr. The run does not fail. If OUT is an extract folder, the index links only to the type folders, never into `files/`.
+
+### JSON
+
+Every export also writes JSON beside its other files. There is no flag. A backup and its extract folder give the same bytes.
+
+- One top-level object. Its first key is `"version": 1`.
+- Keys are `snake_case`. The file is pretty-printed with 2-space indent and a final newline.
+- A time is RFC 3339 in the local time zone of the Mac, with its offset, to the second: `2026-12-07T14:03:00-08:00`. `TZ` changes it. A photo date uses the photo's own offset when the library has one. A missing or invalid date is `null`.
+- Missing text is `""`. A yes/no value is `true` or `false`. A count or duration is a number.
+- An all-day date is `YYYY-MM-DD`.
+- A file path is relative to the JSON file.
+
+The fields of each file are listed under its data type.
 
 ### contacts
 
-Output: `contacts/contacts.vcf`, vCard 3.0, one card per contact in address book order.
+Output: `contacts/contacts.vcf`, vCard 3.0, one card per contact in address book order. `contacts/contacts.json` holds the same contacts.
 
 Fields: name, organization and department, job title, nickname, note, birthday, phone numbers, emails, addresses, URLs and the photo. A label such as Mobile or Home becomes `TYPE=`. The photo is the full-size image, else the thumbnail.
+
+JSON: `contacts/contacts.json` is `{"version": 1, "contacts": [...]}`, in the vCard order. Each contact has `display_name`, `first`, `last`, `middle`, `prefix`, `suffix`, `organization`, `department`, `title`, `nickname`, `note`, `birthday`, `phones`, `emails`, `urls`, `addresses` and `photo_jpeg_base64`. `phones`, `emails` and `urls` are lists of `{label, value}`. `addresses` is a list of `{label, street, city, state, zip, country}`. `label` is empty when the contact has none. `birthday` is `YYYY-MM-DD` or `null`. `photo_jpeg_base64` is the vCard photo bytes in base64, or `null`.
 
 Known limits:
 
@@ -219,7 +304,9 @@ Known limits:
 
 ```
 messages/index.html                                  all conversations, newest first
+messages/index.json                                  the same list as JSON
 messages/<title>-<chat id>/index.html                one conversation, oldest message first
+messages/<title>-<chat id>/conversation.json         the same conversation as JSON
 messages/<title>-<chat id>/attachments/<id>-<name>   the attachment files, copied as they are
 messages/Orphaned/index.html                         messages that belong to no chat, if any
 ```
@@ -229,6 +316,8 @@ messages/Orphaned/index.html                         messages that belong to no 
 A conversation page shows the participants and then each message: the sender, the date and time, the text and the attachments. The sender is `Me` for your messages. For others it is the contact name, else the phone number or email. An image, video or audio attachment plays in the page. Other files are links. Tapbacks show under the message they react to, as `<emoji> <sender>`. An unsent message shows `(unsent)`.
 
 The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. A message in both chats shows once. Times use the local time zone of the Mac. Set `TZ` to change it.
+
+JSON: `index.json` is `{"version": 1, "conversations": [...]}`, in the `index.html` order. Each conversation has `title`, `path`, `messages` and `last`. `path` is `<folder>/conversation.json`. `messages` is the message count. `last` is the date of the last message. `conversation.json` is `{"version": 1, "title", "participants", "messages": [...]}`, in the page order. Each message has `date`, `from_me`, `sender`, `text`, `unsent`, `system`, `reactions` and `attachments`. `system` is `true` for a group or system event. It is always `false` here. A reaction is `{emoji, sender}`. An attachment is `{path, name, kind, missing}`. `path` is `attachments/<id>-<name>`, or `null` when the file was not copied. `kind` is `image`, `video`, `audio` or `other`. `missing` is `true` when the file was not copied. Dates are RFC 3339 in the local time zone, or `null` when missing. Paths are not URL-encoded.
 
 Known limits:
 
@@ -245,6 +334,8 @@ Known limits:
 Output: one iCalendar file per calendar that has events, `calendar/<title>-<id>.ics`. `<id>` is the calendar's row number, so two calendars with the same title do not collide. An event whose calendar row is missing goes to `calendar/Orphaned.ics`, and that file counts as a calendar. The summary line also counts skipped events: the start date is missing or not a date, or an all-day end date is out of range.
 
 Fields: UID, summary, description, location (with its address), URL, start and end, and the recurrence. Times are UTC. An all-day event gets dates, and its end is the day after the last day, as iCalendar wants. A moved occurrence of a repeating event is its own event with `RECURRENCE-ID` and the UID of the series. For an all-day event, `RECURRENCE-ID` is a date. Hidden events are left out. Events are sorted by start. `DTSTAMP` is the start time, so the same backup always gives the same file.
+
+JSON: each `.ics` has a `.json` file with the same name, such as `calendar/Work-1.json` and `calendar/Orphaned.json`. It is `{"version": 1, "calendar": "<title>", "events": [...]}`, with the events in the `.ics` order. Each event has `uid`, `summary`, `description`, `location`, `url`, `all_day`, `start`, `end`, `recurrence_id` and `recurrence`. `location` is the place and address, joined as in the `.ics`. Timed events use RFC 3339 for `start`, `end` and `recurrence_id`. All-day events use `YYYY-MM-DD`. For an all-day event, `end` is the last day as iOS stores it, not the day after that the `.ics` uses. `end` and `recurrence_id` are `null` when missing. `recurrence` is `null` or `{frequency, interval, count, until}`. `frequency` is `daily`, `weekly`, `monthly` or `yearly`. `count` and `until` are `null` when unset, and `until` is `null` when `count` is set. `until` follows the date type of `start`.
 
 Known limits:
 
@@ -269,6 +360,8 @@ date,direction,answered,duration_s,type,number,name
 - `number`: the phone number or email as the phone stored it.
 - `name`: the contact name for that number or email, else empty.
 
+JSON: `calls/calls.json` is `{"version": 1, "calls": [...]}`. Each call has `date`, `direction`, `answered`, `duration_s`, `type`, `number` and `name`, with the same values and order as the CSV. `answered` is `true` or `false`. `date` is RFC 3339 or `null`.
+
 Rows are sorted by date. A call with a missing or invalid date has an empty `date` field and comes last. The summary line counts these calls. With no calls, `calls.csv` holds the header only. A field with a comma, a quote or a line break is quoted, as CSV wants.
 
 Known limits:
@@ -292,6 +385,8 @@ voicemail/voicemail.csv                       date,number,name,duration_s,trashe
 - `trashed`: `yes` for a voicemail in the Deleted folder. It is exported like the others.
 - `file`: the audio file name, or empty when the audio is not in the backup.
 
+JSON: `voicemail/voicemail.json` is `{"version": 1, "voicemails": [...]}`. Each voicemail has `date`, `number`, `name`, `duration_s`, `trashed` and `file`, in the CSV order. `trashed` is `true` or `false`. `date` is RFC 3339 or `null`. `file` is the audio file name beside the JSON, or `null` when the audio is not in the backup.
+
 Rows are sorted by date. A voicemail with a missing or invalid date has an empty `date` field, `unknown-date` in its file name, and comes last. `voicemail.csv` is written even when no audio is in the backup. With no voicemails it holds the header only.
 
 The summary line counts voicemails, missing audio, failed audio and voicemails without a date. Audio that is not in the backup is missing. Audio that cannot be read or decrypted is failed: stderr gets `voicemail: audio <id>: <error kind>`, the export goes on and exits 0. Both leave `file` empty.
@@ -307,11 +402,13 @@ Output: one HTML page per note, in one folder per Notes folder, with the note's 
 
 ```
 notes/index.html
+notes/index.json
 notes/<folder>/<title>-<id>/index.html
+notes/<folder>/<title>-<id>/note.json
 notes/<folder>/<title>-<id>/attachments/<n>-<name>
 ```
 
-- `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first.
+- `index.html`: the Notes folders by name. Each folder lists its notes, newest modified first. `index.json` and `note.json` hold the same data as JSON.
 - `<folder>`: the Notes folder name. A note with no folder, or whose folder is missing, goes to `notes/Notes`. Notes in Recently Deleted are exported too. They go to the folder named by that folder's title, like any other folder.
 - `<title>`: the note title. A note with no title is named `_-<id>`.
 - `<id>`: the note's row number. Two notes with the same title do not collide.
@@ -333,6 +430,8 @@ The page's modified time is the note's modified date, or its created date if the
 
 The summary line counts notes written, attachment files, locked notes and unreadable notes. A locked note (password protected) is skipped. A note whose data cannot be decoded is skipped and counted as unreadable. An attachment whose file is not in the backup counts as missing. One that cannot be read or decrypted counts as failed and shows its note's row number on stderr. A missing or failed attachment shows `[missing: <type>]` on the page. A drawing that is not in the backup shows `[drawing not in backup]`. iOS often keeps a drawing only in iCloud. Open the note on the device, then back up again. A table that cannot be read also counts as a failed attachment, but the page shows `[table]` for it. None of these stop the export.
 
+JSON: `index.json` is `{"version": 1, "folders": [...]}`, in the `index.html` order. Each folder has `name` and `notes`. Each note has `title`, `path` and `modified`. `path` is `<folder>/<title>-<id>/note.json`. `note.json` is `{"version": 1, "title", "folder", "modified", "text", "html", "attachments": [...]}`. `text` is the plain text of the note, without the attachment marks (U+FFFC). `html` is the body that the page shows. `attachments` lists each attachment in note order, also the ones the page shows inline. An attachment is `{path, type, missing}`. `type` is the attachment's UTI. `path` is `attachments/<n>-<name>`, or `null` when no file was copied. A table, a link, a hashtag or a mention has no file. `missing` is `true` when the summary line counts the attachment as missing or failed. A table that cannot be read is `missing` too. Dates are RFC 3339 in the local time zone, or `null` when missing. Paths are not URL-encoded. The JSON files keep the time they were written.
+
 Known limits:
 
 - A drawing is exported as its saved image, not as strokes. A drawing with no saved image shows as missing.
@@ -344,6 +443,120 @@ Known limits:
 - Locked notes are skipped. The backup holds them encrypted.
 - Unreadable notes are skipped.
 - iOS 8 and older (`notes.sqlite`) are not supported. The command reports `not in this backup`.
+
+### whatsapp
+
+Output: one HTML page per chat, with its media beside it. The layout and the JSON are the same as `messages`.
+
+```
+whatsapp/index.html                                  all chats, newest first
+whatsapp/index.json                                  the same list as JSON
+whatsapp/<title>-<chat id>/index.html                one chat, oldest message first
+whatsapp/<title>-<chat id>/conversation.json         the same chat as JSON
+whatsapp/<title>-<chat id>/attachments/<id>-<name>   the media files, copied as they are
+```
+
+The source is `ChatStorage.sqlite` in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared`. Media files come from the `Message` folder of the same domain.
+
+A chat page shows each message: the sender, the time, the text and the media. The pages use WhatsApp-like colors. They follow the light or dark mode of the browser.
+
+- Text shows as text. An image, video or audio file plays in the page. Other files are links.
+- The caption of a photo, video, GIF or sticker shows as its text. The attachment name is the file name. A document shows its own name.
+- A location shows `Location: <latitude>, <longitude>`, with 6 decimals. If the location has a place name, it shows `Location: <place> (<latitude>, <longitude>)`.
+- A contact card shows `Contact: <name>`.
+- A deleted message shows `This message was deleted`. In JSON, `unsent` is `true`.
+- A group or system event shows as a centered line. In JSON, `system` is `true` and `sender` is `""`. With no text, it shows `group event` or `system message`.
+- A photo, video, audio, document, GIF or sticker whose file is not on the phone shows `[missing: <name>]`.
+- A link preview has no file. It shows only its text.
+- A message with no text and no media is skipped. The summary line counts it.
+
+Names:
+
+- The sender is `Me` for your messages.
+- For others, the name is the contact name for the phone number. Else it is the name in the group member list. Else it is the WhatsApp profile name. Else it is `+<number>`.
+- An `@lid` sender with no name shows the raw JID, for example `123456789@lid`. The digits of an `@lid` JID are not a phone number.
+- In a group, a message with no member row and no number shows `Unknown`.
+- A chat page shows the sender above each incoming message whose sender is not the chat title.
+- The title of a one-to-one chat is the contact name, else the chat name in WhatsApp. The title of a group is the group name.
+- The participants of a group are its members.
+
+A chat with no messages writes no folder. A removed chat is not exported. Status updates and broadcast lists are not exported. The summary line is `<n> chats, <m> messages, <a> attachments (<x> missing, <y> failed), <s> skipped`. An attachment that cannot be read or decrypted counts as failed, and stderr gets `whatsapp: attachment <id>: <error kind>`.
+
+JSON: the same as `messages`. `reactions` is always empty.
+
+Known limits:
+
+- Calls, reactions, edit history, polls and status updates are not exported.
+- Files are copied as they are. Opus voice notes do not play in some browsers.
+- The page layout is built in. There is no flag to use your own templates.
+
+### voice-memos
+
+Output: the audio files and `voice-memos/voice-memos.csv`, one row per recording.
+
+```
+voice-memos/<date>-<title>-<id>.m4a     the audio, copied as it is (`.qta` for some recordings)
+voice-memos/voice-memos.csv             date,title,duration_s,file
+voice-memos/voice-memos.json            the same list as JSON
+```
+
+- `date`: local time of the Mac, `YYYY-MM-DD HH:MM:SS`. Set `TZ` to change it. In the file name it is `YYYY-MM-DD_HHMM`.
+- `title`: the name of the recording in Voice Memos.
+- `duration_s`: whole seconds, rounded down.
+- `file`: empty when the audio is not in the backup. iOS can keep a recording only in iCloud.
+
+JSON: `{"version": 1, "voice_memos": [{date, title, duration_s, file}]}`. `date` is RFC 3339 in the local time zone. `file` is `null` when no audio was copied. Rows are in date order.
+
+A recording with a missing or invalid date has an empty `date` field, `unknown-date` in its file name, and comes last.
+
+The source is `CloudRecordings.db` in `AppDomainGroup-group.com.apple.VoiceMemos.shared`. Folder names are encrypted in the database, so folders are not exported. The summary line is `<n> voice memos (<x> missing, <y> failed)`.
+
+Audio that is not in the backup is missing. Audio that cannot be read or decrypted is failed: stderr gets `voice-memos: audio <id>: <error kind>`, and the export goes on. Both leave `file` empty.
+
+### safari
+
+Output: `safari/bookmarks.html` and `safari/bookmarks.json`.
+
+```
+safari/bookmarks.html    Netscape bookmark file, any browser can import it
+safari/bookmarks.json    the same data as JSON
+```
+
+- The Favorites bar is the folder `Favorites`. The Bookmarks menu is the folder `Bookmarks Menu`. Other folders keep their names, in Safari's order.
+- The Reading List is the last folder, `Reading List`.
+- Deleted items are skipped. Bookmarks with no URL are skipped. Hidden folders are skipped. A special folder with nothing in it is skipped.
+- Titles and URLs are HTML-escaped. A URL that does not start with `http`, `https`, `mailto` or `tel`, such as `javascript:`, is written as text after the title and not as a link.
+
+JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
+
+The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.
+
+### photos
+
+Not in `--all`. Name it: `export OUT photos`. It is often tens of GB. From an `extract` folder on the same APFS volume, the files are clones and use almost no extra space. Check the size with `--estimate` first.
+
+```
+photos/<year>/<date>-<name>     the original file, copied as it is (HEIC, JPG, MOV and so on)
+photos/photos.csv               date,file,original_name,kind,latitude,longitude,albums,hidden
+photos/photos.json              the same list as JSON
+```
+
+- `<year>` and `<date>` are `unknown-date` for a photo with a missing or invalid date: `photos/unknown-date/unknown-date-<name>`. ibt does not set the modified time of such a file.
+- `<date>` is `YYYY-MM-DD_HHMMSS`. `<name>` is the file name from the camera or import (`original_name`), else the name in the backup. If two files get the same name, the second gets `-<id>` before the extension. Names that differ only in case count as the same. If that name is also taken, `-<id>` is added again until the name is free. A photo never replaces another.
+- `date`: the time where the photo was taken, when iOS kept its time zone. Else the local time of the Mac (set `TZ` to change it). Each copied file gets this date as its modified time.
+- `file`: relative to `photos/`. Empty when the file is not in the backup. iOS can keep an original only in iCloud.
+- `kind`: `photo` or `video`.
+- `latitude`, `longitude`: empty when the photo has no place.
+- `albums`: the names of your own albums that hold it, separated by `; `. Smart albums and folders are not listed.
+- `hidden`: `yes` for a photo in the Hidden album. Hidden photos are exported.
+
+JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden}]}`. `date` is RFC 3339 with the photo's own offset when the library has one, else the local offset of the Mac. A missing `date`, `file`, `latitude` or `longitude` is `null`. A missing `original_name` is `""`. `albums` is a list. `hidden` is `true` or `false`. Rows are in date order. Photos without a date come last.
+
+Photos in Recently Deleted are skipped. Edited versions, the video half of a Live Photo, shared albums, faces and memories are not exported. The estimate counts `CameraRollDomain/Media/DCIM` and `Photos.sqlite` only. Originals in other folders under `Media`, such as `PhotoData`, are copied too, so the real size can be larger. The estimate can also be too high. It counts all of `DCIM`, also files that are not exported, such as the video half of a Live Photo.
+
+The summary line is `<n> photos, <v> videos (<x> missing, <y> failed), <t> trashed skipped`.
+
+A file that is not in the backup is missing. A file that cannot be read or decrypted is failed: stderr gets `photos: asset <id>: <error kind>`, and the export goes on. Both leave `file` empty. If ibt cannot set the modified time of a copied file, stderr gets `photos: asset <id>: set time: <error kind>`. The file is still exported and is not counted as failed.
 
 ## Back up and restore over USB
 

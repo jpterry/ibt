@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+:root {
+  --bar: #008069; --bar-text: #fff; --wall: #efeae2; --dots: rgba(84, 101, 111, .06);
+  --in: #fff; --out: #d9fdd3; --text: #111b21; --time: #667781; --pill: #fff8c5; --pill-text: #54656f;
+  --missing: #b3261e; --link: #027eb5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14.5px/1.4 -apple-system, "Helvetica Neue", "Segoe UI", system-ui, sans-serif; color: var(--text);
+  background: var(--wall) radial-gradient(var(--dots) 1.2px, transparent 1.3px) 0 0 / 18px 18px; }
+header { position: sticky; top: 0; z-index: 1; background: var(--bar); color: var(--bar-text); padding: .6rem 0; }
+header .inner, main { max-width: 52rem; margin: 0 auto; padding-left: 1rem; padding-right: 1rem; }
+header a { color: inherit; font-size: 13px; opacity: .85; text-decoration: none; }
+header a:hover, header a:focus-visible { opacity: 1; text-decoration: underline; }
+h1 { font-size: 17px; font-weight: 600; margin: .15rem 0 0; }
+.people { font-size: 13px; opacity: .8; margin: .1rem 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+main { padding-top: .8rem; padding-bottom: 2rem; display: flex; flex-direction: column; gap: 3px; }
+.message { max-width: min(75%, 34rem); align-self: flex-start; }
+.message.from-me { align-self: flex-end; }
+.message.system { align-self: center; max-width: 85%; margin: .5rem 0; }
+.bubble { position: relative; background: var(--in); border-radius: 8px; border-top-left-radius: 0; padding: .35rem .5rem .3rem .55rem;
+  box-shadow: 0 1px .5px rgba(11, 20, 26, .13); overflow-wrap: anywhere; display: flow-root; }
+.from-me .bubble { background: var(--out); border-top-left-radius: 8px; border-top-right-radius: 0; }
+.sender { display: block; font-size: 12.8px; font-weight: 600; margin-bottom: 1px; }
+.c0 { color: #1f7aec; } .c1 { color: #c4532d; } .c2 { color: #6a4ed6; } .c3 { color: #027b6b; } .c4 { color: #b5137f; } .c5 { color: #9a6b00; }
+.text { white-space: pre-wrap; }
+.unsent .text { font-style: italic; color: var(--time); }
+time { float: right; font-size: 11px; color: var(--time); margin: .45rem 0 -.2rem .8rem; white-space: nowrap; }
+.attachment { margin: .2rem 0 .1rem; }
+.attachment img, .attachment video { display: block; max-width: 100%; max-height: 24rem; border-radius: 6px; }
+.attachment audio { max-width: 100%; }
+.attachment a { color: var(--link); }
+.missing { color: var(--missing); font-size: 13px; }
+.system .pill { background: var(--pill); color: var(--pill-text); font-size: 12.5px; text-align: center; padding: .3rem .7rem;
+  border-radius: 7px; box-shadow: 0 1px .5px rgba(11, 20, 26, .13); }
+.system time { float: none; display: block; margin: .1rem 0 0; }
+@media (prefers-color-scheme: dark) {
+  :root { --bar: #202c33; --bar-text: #e9edef; --wall: #0b141a; --dots: rgba(255, 255, 255, .03); --in: #202c33; --out: #005c4b;
+    --text: #e9edef; --time: #8696a0; --pill: #182229; --pill-text: #8696a0; --missing: #f28b82; --link: #53bdeb; }
+  .from-me time { color: #99beb7; }
+  .c0 { color: #53bdeb; } .c1 { color: #fc9775; } .c2 { color: #a79cff; } .c3 { color: #25d366; } .c4 { color: #ff72a1; } .c5 { color: #ffbc38; }
+}
+</style>
+</head>
+<body>
+<header><div class="inner">
+<a href="../index.html">All chats</a>
+<h1>{{ title }}</h1>
+<p class="people">{{ participants|join(", ") }}</p>
+</div></header>
+<main>
+{%- for m in messages %}
+{%- if m.system %}
+<div class="message system"><div class="pill">{{ m.text|trim }}<time>{{ m.date|local }}</time></div></div>
+{%- else %}
+<div class="message{% if m.from_me %} from-me{% endif %}{% if m.unsent %} unsent{% endif %}">
+<div class="bubble">
+{%- if not m.from_me and m.sender != title %}<span class="sender c{{ m.sender|length % 6 }}">{{ m.sender }}</span>{% endif %}
+{%- for a in m.attachments %}
+<div class="attachment {{ a.kind }}">
+{%- if a.missing %}<span class="missing">[missing: {{ a.name }}]</span>
+{%- elif a.kind == "image" %}<a href="{{ a.path|href }}"><img src="{{ a.path|href }}" alt="{{ a.name }}"></a>
+{%- elif a.kind == "video" %}<video controls src="{{ a.path|href }}"></video>
+{%- elif a.kind == "audio" %}<audio controls src="{{ a.path|href }}"></audio>
+{%- else %}<a href="{{ a.path|href }}">{{ a.name }}</a>
+{%- endif %}</div>
+{%- endfor %}
+{%- if m.unsent %}<span class="text">This message was deleted</span>
+{%- elif m.text|trim %}<span class="text">{{ m.text|trim }}</span>
+{%- endif %}<time>{{ m.date|local }}</time>
+</div>
+</div>
+{%- endif %}
+{%- endfor %}
+</main>
+</body>
+</html>

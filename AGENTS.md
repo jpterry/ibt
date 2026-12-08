@@ -18,7 +18,7 @@
 - `src/repack.rs`: delete entries and edit plists, re-encrypt Manifest.db, reopen and verify.
 - `src/detect/`: rules that add fixes to a repack `Plan`. One module per rule.
 - `src/source.rs`: one reader for a backup or an `extract` folder (`Source`, `Entry`). Read-only commands and `export` use it.
-- `src/export/`: `export` command. `mod.rs` has `Data`, `run` and the shared helpers; one module per data type.
+- `src/export/`: `export` command. `mod.rs` has `Data`, the `Exporter` trait, `run` and the shared helpers; one module per data type. Every exporter also writes JSON beside its files, from typed `Serialize` records, with `write_json` and `rfc3339` in `mod.rs`. Paths are relative to the JSON file. A missing date or a file that was not copied is `null`. `index.rs` writes `OUT/index.html` and `index.json` after each run, from the JSON of every type folder in OUT. It replaces only its own `index.html` (marker first line).
 - `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
 - `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
 - `src/scan.rs`: content search.
@@ -46,9 +46,5 @@
 ## Open threads
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
-- Export roadmap (user wants these, not started):
-  - `voice-memos`: audio plus CSV, like voicemail. Source: `Recordings/` and `CloudRecordings.db`.
-  - `safari`: bookmarks and Reading List as an HTML bookmarks file. Source: `Bookmarks.db`.
-  - `OUT/index.html`: one page that links to each export in OUT, with its summary counts.
-  - `photos`: originals with the real date in each name, plus a CSV of dates, places and albums. Source: `CameraRollDomain` `Media/DCIM` and `Photos.sqlite`. It is often tens of GB, so it runs only when named. An `export` with no DATA leaves it out, and the docs say so.
+- Export: not possible for Signal (iOS keeps its database out of backups, and the key is this-device-only) or Telegram (no files in a test backup).
 - Ideas, not requested: a `pack` command that builds a backup from an export, symlink targets in `extract`, an audit of `mis.db` provisioning profiles, keychain owner names for classes 6-8.

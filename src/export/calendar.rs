@@ -3,16 +3,166 @@
 use std::{collections::BTreeMap, io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::Result;
-use chrono::Duration;
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::Connection;
+use serde::Serialize;
 
-use super::{Data, Names, cocoa, escape_text, fold, safe_name};
+use super::{Exporter, Names, cocoa, escape_text, fold, rfc3339, safe_name, write_json};
 use crate::source::Source;
 
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
 
-pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
-    let Some(path) = src.sqlite(Data::Calendar.db())? else { return Ok("not in this backup".into()) };
+const DB: &str = "HomeDomain/Library/Calendar/Calendar.sqlitedb";
+
+struct Rule {
+    frequency: &'static str,
+    interval: i64,
+    count: Option<i64>,
+    until: Option<DateTime<Utc>>,
+}
+
+struct Event {
+    uid: String,
+    summary: String,
+    description: String,
+    location: String,
+    url: String,
+    all_day: bool,
+    start: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+    /// The day after `end`, which iCalendar wants for an all-day event.
+    all_day_end: Option<DateTime<Utc>>,
+    recurrence_id: Option<DateTime<Utc>>,
+    recurrence: Option<Rule>,
+}
+
+#[derive(Serialize)]
+struct JsonRule {
+    frequency: &'static str,
+    interval: i64,
+    count: Option<i64>,
+    until: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JsonEvent<'a> {
+    uid: &'a str,
+    summary: &'a str,
+    description: &'a str,
+    location: &'a str,
+    url: &'a str,
+    all_day: bool,
+    start: Option<String>,
+    end: Option<String>,
+    recurrence_id: Option<String>,
+    recurrence: Option<JsonRule>,
+}
+
+#[derive(Serialize)]
+struct CalendarFile<'a> {
+    calendar: &'a str,
+    events: Vec<JsonEvent<'a>>,
+}
+
+impl Event {
+    fn ics(&self, body: &mut String) {
+        let mut line = |l: String| body.push_str(&fold(&l));
+        let t = escape_text;
+        line("BEGIN:VEVENT".into());
+        line(format!("UID:{}", t(&self.uid)));
+        if let Some(d) = self.recurrence_id {
+            // RECURRENCE-ID has the type of DTSTART.
+            match self.all_day {
+                true => line(format!("RECURRENCE-ID;VALUE=DATE:{}", d.format("%Y%m%d"))),
+                false => line(format!("RECURRENCE-ID:{}", d.format(STAMP))),
+            }
+        }
+        // The start, not the export time, so the same backup gives the same bytes.
+        line(format!("DTSTAMP:{}", self.start.format(STAMP)));
+        if self.all_day {
+            line(format!("DTSTART;VALUE=DATE:{}", self.start.format("%Y%m%d")));
+            if let Some(e) = self.all_day_end {
+                line(format!("DTEND;VALUE=DATE:{}", e.format("%Y%m%d")));
+            }
+        } else {
+            line(format!("DTSTART:{}", self.start.format(STAMP)));
+            if let Some(e) = self.end {
+                line(format!("DTEND:{}", e.format(STAMP)));
+            }
+        }
+        line(format!("SUMMARY:{}", t(&self.summary)));
+        if !self.description.is_empty() {
+            line(format!("DESCRIPTION:{}", t(&self.description)));
+        }
+        if !self.location.is_empty() {
+            line(format!("LOCATION:{}", t(&self.location)));
+        }
+        if !self.url.is_empty() {
+            // A URL is a URI, not TEXT: escaping would corrupt a comma in it.
+            line(format!("URL:{}", self.url.replace(['\r', '\n'], "")));
+        }
+        if let Some(r) = &self.recurrence {
+            let mut rule = format!("RRULE:FREQ={};INTERVAL={}", r.frequency.to_uppercase(), r.interval);
+            if let Some(n) = r.count {
+                rule.push_str(&format!(";COUNT={n}"));
+            }
+            if let Some(u) = r.until {
+                // UNTIL has the type of DTSTART.
+                rule.push_str(&format!(";UNTIL={}", u.format(if self.all_day { "%Y%m%d" } else { STAMP })));
+            }
+            line(rule);
+        }
+        line("END:VEVENT".into());
+    }
+
+    fn json(&self) -> JsonEvent<'_> {
+        // All-day values are dates. `end` is the last day as iOS stores it, not the iCalendar day after.
+        let when = |d: Option<DateTime<Utc>>| match self.all_day {
+            true => d.map(|d| d.format("%Y-%m-%d").to_string()),
+            false => rfc3339(d),
+        };
+        JsonEvent {
+            uid: &self.uid,
+            summary: &self.summary,
+            description: &self.description,
+            location: &self.location,
+            url: &self.url,
+            all_day: self.all_day,
+            start: when(Some(self.start)),
+            end: when(self.end),
+            recurrence_id: when(self.recurrence_id),
+            recurrence: self.recurrence.as_ref().map(|r| JsonRule {
+                frequency: r.frequency,
+                interval: r.interval,
+                count: r.count,
+                until: when(r.until),
+            }),
+        }
+    }
+}
+
+pub struct Calendar;
+
+impl Exporter for Calendar {
+    fn name(&self) -> &'static str {
+        "calendar"
+    }
+
+    fn db(&self) -> &'static str {
+        DB
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &[DB]
+    }
+
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
+        export(src, out, names)
+    }
+}
+
+fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
+    let Some(path) = src.sqlite(DB)? else { return Ok("not in this backup".into()) };
     let db = Connection::open(path)?;
     // Older databases have no `hidden` column.
     let has_hidden: i64 =
@@ -34,7 +184,7 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
     ))?;
     let mut rows = q.query([])?;
     // By calendar ROWID (None: no Calendar row): its title and its VEVENTs in start order.
-    let mut cals: BTreeMap<Option<i64>, (String, String)> = BTreeMap::new();
+    let mut cals: BTreeMap<Option<i64>, (String, Vec<Event>)> = BTreeMap::new();
     let (mut events, mut skipped) = (0, 0);
     while let Some(r) = rows.next()? {
         let text = |i| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
@@ -55,87 +205,59 @@ pub fn export(src: &Source, out: &Path, _names: &Names) -> Result<String> {
             e => e.flatten(),
         };
         let id: Option<i64> = r.get(0)?;
-        let body = &mut cals
-            .entry(id)
-            .or_insert_with(|| (id.map_or("Orphaned".into(), |_| text(1).unwrap_or_default()), String::new()))
-            .1;
-        let mut line = |l: String| body.push_str(&fold(&l));
-        let t = escape_text;
-        line("BEGIN:VEVENT".into());
-        line(format!("UID:{}", t(&text(10)?)));
-        if let Some(d) = date(11)? {
-            // RECURRENCE-ID has the type of DTSTART.
-            match all_day {
-                true => line(format!("RECURRENCE-ID;VALUE=DATE:{}", d.format("%Y%m%d"))),
-                false => line(format!("RECURRENCE-ID:{}", d.format(STAMP))),
-            }
-        }
-        // The start, not the export time, so the same backup gives the same bytes.
-        line(format!("DTSTAMP:{}", start.format(STAMP)));
-        if all_day {
-            line(format!("DTSTART;VALUE=DATE:{}", start.format("%Y%m%d")));
-            if let Some(e) = all_day_end {
-                line(format!("DTEND;VALUE=DATE:{}", e.format("%Y%m%d")));
-            }
-        } else {
-            line(format!("DTSTART:{}", start.format(STAMP)));
-            if let Some(e) = end {
-                line(format!("DTEND:{}", e.format(STAMP)));
-            }
-        }
-        line(format!("SUMMARY:{}", t(&text(2)?)));
-        let desc = text(3)?;
-        if !desc.is_empty() {
-            line(format!("DESCRIPTION:{}", t(&desc)));
-        }
-        let (place, addr) = (text(4)?, text(5)?);
-        let place = [place, addr].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
-        if !place.is_empty() {
-            line(format!("LOCATION:{}", t(&place)));
-        }
-        let url = text(6)?;
-        if !url.is_empty() {
-            // A URL is a URI, not TEXT: escaping would corrupt a comma in it.
-            line(format!("URL:{}", url.replace(['\r', '\n'], "")));
-        }
-        if let Some(freq) = r.get::<_, Option<i64>>(12)? {
+        let place = [text(4)?, text(5)?];
+        let recurrence = match r.get::<_, Option<i64>>(12)? {
             // ponytail: Recurrence.specifier (BYDAY, BYMONTHDAY...) is not translated. Parse it into BY* parts to fix.
-            let name = match freq {
-                1 => "DAILY",
-                2 => "WEEKLY",
-                3 => "MONTHLY",
-                4 => "YEARLY",
-                _ => "",
-            };
-            if !name.is_empty() {
-                let mut rule =
-                    format!("RRULE:FREQ={name};INTERVAL={}", r.get::<_, Option<i64>>(13)?.unwrap_or(1).max(1));
+            Some(f @ 1..=4) => {
                 let count = r.get::<_, Option<i64>>(14)?.filter(|n| *n > 0);
-                if let Some(n) = count {
-                    rule.push_str(&format!(";COUNT={n}"));
-                }
-                // RFC 5545: COUNT and UNTIL MUST NOT both be set. iOS can store both; COUNT wins.
-                let until = r.get::<_, Option<f64>>(15)?.filter(|v| count.is_none() && *v > 0.0).and_then(cocoa);
-                if let Some(u) = until {
-                    // UNTIL has the type of DTSTART.
-                    rule.push_str(&format!(";UNTIL={}", u.format(if all_day { "%Y%m%d" } else { STAMP })));
-                }
-                line(rule);
+                Some(Rule {
+                    frequency: ["daily", "weekly", "monthly", "yearly"][f as usize - 1],
+                    interval: r.get::<_, Option<i64>>(13)?.unwrap_or(1).max(1),
+                    count,
+                    // RFC 5545: COUNT and UNTIL MUST NOT both be set. iOS can store both; COUNT wins.
+                    until: r.get::<_, Option<f64>>(15)?.filter(|v| count.is_none() && *v > 0.0).and_then(cocoa),
+                })
             }
-        }
-        line("END:VEVENT".into());
+            _ => None,
+        };
+        cals.entry(id)
+            .or_insert_with(|| (id.map_or("Orphaned".into(), |_| text(1).unwrap_or_default()), Vec::new()))
+            .1
+            .push(Event {
+                uid: text(10)?,
+                summary: text(2)?,
+                description: text(3)?,
+                location: place.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
+                url: text(6)?,
+                all_day,
+                start,
+                end,
+                all_day_end,
+                recurrence_id: date(11)?,
+                recurrence,
+            });
         events += 1;
     }
-    for (id, (title, body)) in &cals {
+    for (id, (title, list)) in &cals {
+        let mut body = String::new();
+        for e in list {
+            e.ics(&mut body);
+        }
+        let stem = id.map_or("Orphaned".into(), |id| format!("{}-{id}", safe_name(title)));
         let mut ics = fold("BEGIN:VCALENDAR");
         ics.push_str(&fold("VERSION:2.0"));
         ics.push_str(&fold("PRODID:-//ibt//export//EN"));
         ics.push_str(&fold(&format!("X-WR-CALNAME:{}", escape_text(title))));
-        ics.push_str(body);
+        ics.push_str(&body);
         ics.push_str(&fold("END:VCALENDAR"));
-        let name = id.map_or("Orphaned.ics".into(), |id| format!("{}-{id}.ics", safe_name(title)));
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out.join(name))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(out.join(format!("{stem}.ics")))?;
         f.write_all(ics.as_bytes())?;
+        let events: Vec<_> = list.iter().map(Event::json).collect();
+        write_json(&out.join(format!("{stem}.json")), &CalendarFile { calendar: title, events })?;
     }
     Ok(format!("{} calendars, {events} events, {skipped} skipped", cals.len()))
 }

@@ -278,6 +278,76 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
     sqlite_with_wal(&sql, &wal)
 }
 
+const WA_DB: &str = "AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite";
+const WA_IMAGE: &str =
+    "AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message/Media/15550101234@s.whatsapp.net/a/b/photo.jpg";
+
+/// WhatsApp fixture. Chat 1 is Alice (a contact) 1:1. Chat 2 is the group "Hiking": Alice, Carol
+/// (named only in the group member row) and a member known only by a push name. Chat 3 has no
+/// messages. Chat 4 is removed. Chat 5 is a status feed: not exported. Chat 6 is the group "Duo"
+/// with one member row (Dave, first name only), a sender known only by the message push name and
+/// one with no name at all. Message 9 has no text and no media: skipped.
+fn whatsapp_db() -> Vec<u8> {
+    let alice = "'15550101234@s.whatsapp.net'";
+    let msg = |id: u32, chat: u32, me: u32, secs: i64, text: &str, kind: u32, member: &str, media: &str| {
+        // 730994700 is 2024-03-01 14:05 UTC in Cocoa seconds. Real data stores the date as REAL.
+        format!(
+            "INSERT INTO ZWAMESSAGE VALUES ({id}, {chat}, {me}, {}.5, {text}, {kind}, {}, {member}, NULL, {media});",
+            730_994_700 + secs,
+            if chat == 1 { alice } else { "'1203630001@g.us'" }
+        )
+    };
+    let mut sql = format!(
+        "CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZPARTNERNAME TEXT, ZCONTACTJID TEXT,
+             ZSESSIONTYPE INTEGER, ZREMOVED INTEGER, ZHIDDEN INTEGER);
+         CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISFROMME INTEGER,
+             ZMESSAGEDATE TIMESTAMP, ZTEXT VARCHAR, ZMESSAGETYPE INTEGER, ZFROMJID VARCHAR, ZGROUPMEMBER INTEGER,
+             ZPUSHNAME VARCHAR, ZMEDIAITEM INTEGER);
+         CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT,
+             ZCONTACTNAME TEXT, ZFIRSTNAME TEXT);
+         CREATE TABLE ZWAPROFILEPUSHNAME (Z_PK INTEGER PRIMARY KEY, ZJID TEXT, ZPUSHNAME TEXT);
+         CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZMEDIALOCALPATH TEXT, ZTITLE TEXT, ZLATITUDE REAL,
+             ZLONGITUDE REAL, ZVCARDNAME TEXT);
+         INSERT INTO ZWACHATSESSION VALUES (1, 'Ally on WA', {alice}, 0, 0, 0),
+             (2, 'Hiking', '1203630001@g.us', 1, 0, 0), (3, 'Nobody', '15550109999@s.whatsapp.net', 0, 0, 0),
+             (4, 'Gone', '15550108888@s.whatsapp.net', 0, 1, 0), (5, 'Status', '15550105555@status', 3, 0, 0),
+             (6, 'Duo', '1203630002@g.us', 1, 0, 0);
+         INSERT INTO ZWAGROUPMEMBER VALUES (1, 2, {alice}, NULL, NULL),
+             (2, 2, '15550107777@s.whatsapp.net', NULL, NULL), (3, 2, '15550106666@s.whatsapp.net', 'Carol C', 'Carol'),
+             (4, 6, '15550104444@s.whatsapp.net', NULL, 'Dave');
+         INSERT INTO ZWAPROFILEPUSHNAME VALUES (1, '15550107777@s.whatsapp.net', 'Pushy');
+         INSERT INTO ZWAMEDIAITEM VALUES
+             (1, '/Media/15550101234@s.whatsapp.net/a/b/photo.jpg', 'At the tower', 48.858370, 2.294481, 'internal-1'),
+             (2, NULL, NULL, NULL, NULL, NULL),
+             (3, NULL, NULL, NULL, NULL, 'internal-3'),
+             (4, NULL, 'Ferry Building', 37.5, -122.419416, NULL),
+             (5, NULL, NULL, NULL, NULL, 'Dan D');
+         INSERT INTO ZWAMESSAGE VALUES (20, 4, 0, 730994700, 'removed chat', 0, '15550108888@s.whatsapp.net', NULL, NULL, NULL),
+             (21, 5, 0, 730994700, 'my status', 0, '15550105555@status', NULL, NULL, NULL),
+             (22, 6, 0, 730994400, 'yo', 0, '1203630002@g.us', 4, NULL, NULL),
+             (23, 6, 0, 730994460, 'hello', 0, '15550103333@s.whatsapp.net', NULL, 'Eve', NULL),
+             (24, 6, 0, 730994520, 'who', 0, '1203630002@g.us', NULL, NULL, NULL);
+        "
+    );
+    sql += &msg(1, 1, 0, 0, "'hi <b>'", 0, "NULL", "NULL");
+    // A link preview: a media item row with no file.
+    sql += &msg(2, 1, 1, 60, "'hello'", 0, "NULL", "3");
+    sql += &msg(3, 1, 0, 120, "NULL", 1, "NULL", "1");
+    // An image whose file is not on the phone.
+    sql += &msg(4, 1, 0, 180, "NULL", 1, "NULL", "2");
+    sql += &msg(5, 1, 0, 240, "NULL", 5, "NULL", "4");
+    sql += &msg(6, 1, 1, 300, "NULL", 4, "NULL", "5");
+    sql += &msg(7, 1, 0, 360, "NULL", 14, "NULL", "NULL");
+    sql += &msg(9, 1, 0, 400, "NULL", 7, "NULL", "NULL");
+    // The group is the newest chat.
+    sql += &msg(10, 2, 0, 600, "'morning'", 0, "1", "NULL");
+    sql += &msg(11, 2, 0, 660, "'hey all'", 0, "2", "NULL");
+    sql += &msg(12, 2, 0, 720, "NULL", 6, "NULL", "NULL");
+    sql += &msg(13, 2, 0, 780, "'carol here'", 0, "3", "NULL");
+    sql += &msg(14, 2, 1, 840, "'me too'", 0, "NULL", "NULL");
+    sqlite_bytes(&sql)
+}
+
 /// Cocoa seconds for a Unix time.
 fn cocoa_secs(unix: i64) -> i64 {
     unix - 978_307_200
@@ -359,6 +429,93 @@ fn voicemail_db_with(rows: &str) -> Vec<u8> {
          {}",
         if rows.is_empty() { String::new() } else { format!("INSERT INTO voicemail VALUES {rows};") }
     ))
+}
+
+const VM_DIR: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings";
+const VM_DB: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db";
+
+/// Voice memo fixture: an m4a, a qta whose title holds a `/`, and one whose ZPATH climbs out of
+/// Recordings/ (no file). Rows are out of date order on purpose.
+fn voice_memos_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE ZCLOUDRECORDING (Z_PK INTEGER PRIMARY KEY, ZDATE REAL, ZDURATION REAL,
+            ZCUSTOMLABEL TEXT, ZPATH TEXT, ZEVICTIONDATE REAL);
+         INSERT INTO ZCLOUDRECORDING VALUES
+            (3, 730994520, 3, 'Gone', '../a.m4a', NULL),
+            (2, 730994460.5, 5, 'Idea/2', 'b.qta', NULL),
+            (1, 730994400, 12.7, 'Standup, daily', 'a.m4a', NULL);",
+    )
+}
+
+const PHOTOS_DB: &str = "CameraRollDomain/Media/PhotoData/Photos.sqlite";
+const DCIM: &str = "CameraRollDomain/Media/DCIM/100APPLE";
+
+/// Photos fixture. 1: a photo with an unsafe original name, a +1 h offset, a place and two albums
+/// (a third album is trashed). 2: a video with no offset. 3: trashed. 4: hidden, file not in the
+/// backup, no extra attributes. 5: ZDIRECTORY climbs out of DCIM (no file). 6: same name and time
+/// as 1. 7: same name as 1 but for case. 10: its name is the one 11 would get after `-11`, so 11
+/// clashes twice. The album join is Z_27ASSETS; Z_26ASSETS is a decoy that links assets to
+/// something else. Album 5 is a smart album (kind 1505), not a user album.
+fn photos_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZKIND INTEGER, ZDIRECTORY TEXT, ZFILENAME TEXT,
+            ZDATECREATED TIMESTAMP, ZLATITUDE FLOAT, ZLONGITUDE FLOAT, ZTRASHEDSTATE INTEGER, ZHIDDEN INTEGER);
+         CREATE TABLE ZADDITIONALASSETATTRIBUTES (Z_PK INTEGER PRIMARY KEY, ZASSET INTEGER,
+            ZORIGINALFILENAME VARCHAR, ZTIMEZONEOFFSET INTEGER);
+         CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZTITLE VARCHAR, ZKIND INTEGER, ZTRASHEDSTATE INTEGER);
+         CREATE TABLE Z_26ASSETS (Z_26MEMORIES INTEGER, Z_3ASSETS INTEGER);
+         CREATE TABLE Z_27ASSETS (Z_27ALBUMS INTEGER, Z_3ASSETS INTEGER);
+         INSERT INTO ZASSET VALUES
+            (1, 0, 'DCIM/100APPLE', 'IMG_0001.HEIC', 730994400, 51.5, -0.12, 0, 0),
+            (2, 1, 'DCIM/100APPLE', 'IMG_0002.MOV', 725758200, -180, -180, 0, 0),
+            (3, 0, 'DCIM/100APPLE', 'IMG_0003.HEIC', 730994500, -180, -180, 1, 0),
+            (4, 0, 'PhotoData/CPLAssets/group1', 'IMG_0004.JPG', 736214400, -180, -180, 0, 1),
+            (5, 0, 'DCIM/..', 'x.JPG', 733622400, -180, -180, 0, 0),
+            (6, 0, 'DCIM/100APPLE', 'IMG_0006.HEIC', 730994400, -180, -180, 0, 0),
+            (7, 0, 'DCIM/100APPLE', 'IMG_0007.HEIC', 730994400, -180, -180, 0, 0),
+            (10, 0, 'DCIM/100APPLE', 'IMG_0010.HEIC', 730994400, -180, -180, 0, 0),
+            (11, 0, 'DCIM/100APPLE', 'IMG_0011.HEIC', 730994400, -180, -180, 0, 0);
+         INSERT INTO ZADDITIONALASSETATTRIBUTES VALUES
+            (11, 1, 'Beach/day.HEIC', 3600),
+            (12, 2, 'IMG_0002.MOV', NULL),
+            (13, 3, 'IMG_0003.HEIC', 0),
+            (16, 6, 'Beach/day.HEIC', 3600),
+            (17, 7, 'beach/DAY.heic', 3600),
+            (20, 10, 'Beach_day-11.HEIC', 3600),
+            (21, 11, 'Beach/day.HEIC', 3600);
+         INSERT INTO ZGENERICALBUM VALUES (1, 'Zoo', 2, 0), (2, 'Trip', 2, 0), (3, 'Old', 2, 1), (4, NULL, 3999, 0), (5, 'Smart', 1505, 0);
+         INSERT INTO Z_26ASSETS VALUES (1, 2), (2, 4);
+         INSERT INTO Z_27ASSETS VALUES (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (2, 6);",
+    )
+}
+
+const SAFARI_DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
+
+/// Safari fixture: Favorites (two bookmarks, one in a subfolder), a menu with a title that needs
+/// escaping, a deleted bookmark, a javascript: bookmark, a hidden folder, an empty special folder
+/// and a Reading List with one unread and one read item.
+fn safari_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE bookmarks (id INTEGER PRIMARY KEY, special_id INTEGER, parent INTEGER, type INTEGER,
+            title TEXT, url TEXT, order_index INTEGER, deleted INTEGER, hidden INTEGER, read INTEGER, added REAL);
+         INSERT INTO bookmarks VALUES
+            (0, 0, NULL, 1, 'Root', NULL, 0, 0, 0, 0, NULL),
+            (1, 1, 0, 1, 'BookmarksBar', NULL, 0, 0, 0, 0, NULL),
+            (2, 2, 0, 1, 'BookmarksMenu', NULL, 1, 0, 0, 0, NULL),
+            (3, 3, 0, 1, 'com.apple.ReadingList', NULL, 2, 0, 0, 0, NULL),
+            (6, 6, 0, 1, 'Empty special', NULL, 3, 0, 0, 0, NULL),
+            (7, 0, 0, 1, 'Hidden folder', NULL, 4, 0, 1, 0, NULL),
+            (11, 0, 1, 1, 'Sub', NULL, 1, 0, 0, 0, NULL),
+            (12, 0, 11, 0, 'Second', 'https://sub.example/', 0, 0, 0, 0, NULL),
+            (10, 0, 1, 0, 'First', 'https://a.example/', 0, 0, 0, 0, NULL),
+            (13, 0, 2, 0, 'Fish <&> \"Chips\" it''s', 'https://b.example/?x=1&y=2', 0, 0, 0, 0, NULL),
+            (14, 0, 2, 0, 'Deleted one', 'https://gone.example/', 1, 1, 0, 0, NULL),
+            (15, 0, 2, 0, 'Bad', 'javascript:alert(1)', 2, 0, 0, 0, NULL),
+            (16, 0, 2, 0, 'No url', NULL, 3, 0, 0, 0, NULL),
+            (22, 0, 3, 0, 'Empty url', '', 2, 0, 0, 0, NULL),
+            (21, 0, 3, 0, 'Read item', 'https://r.example/read', 1, 0, 0, 1, NULL),
+            (20, 0, 3, 0, 'Unread item', 'https://r.example/unread', 0, 0, 0, 0, NULL);",
+    )
 }
 
 const NOTES_DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
@@ -603,6 +760,26 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{NOTES_MEDIA_DIR}/M-AUD/memo.m4a"), Item::File(b"audio".to_vec(), 3)),
         (format!("{NOTES_MEDIA_DIR}/M-VID/clip.mov"), Item::File(b"video".to_vec(), 3)),
         (format!("{NOTES_MEDIA_DIR}/M-DOC/list.docx"), Item::File(b"doc".to_vec(), 3)),
+        (p(WA_DB), Item::File(whatsapp_db(), 3)),
+        (p(WA_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
+        (p(VM_DB), Item::File(voice_memos_db(), 3)),
+        (format!("{VM_DIR}/a.m4a"), Item::File(b"m4a audio".to_vec(), 3)),
+        (format!("{VM_DIR}/b.qta"), Item::File(b"qta audio".to_vec(), 3)),
+        (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
+        (p("HomeDomain/Library/Safari"), Item::Dir),
+        (p(SAFARI_DB), Item::File(safari_db(), 3)),
+        (p("CameraRollDomain/Media/DCIM"), Item::Dir),
+        (p(DCIM), Item::Dir),
+        (p("CameraRollDomain/Media/PhotoData"), Item::Dir),
+        (p(PHOTOS_DB), Item::File(photos_db(), 3)),
+        (format!("{DCIM}/IMG_0001.HEIC"), Item::File(b"heic one".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0002.MOV"), Item::File(b"mov two".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0003.HEIC"), Item::File(b"heic trashed".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0006.HEIC"), Item::File(b"heic six".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0007.HEIC"), Item::File(b"heic seven".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0010.HEIC"), Item::File(b"heic ten".to_vec(), 3)),
+        (format!("{DCIM}/IMG_0011.HEIC"), Item::File(b"heic eleven".to_vec(), 3)),
+        (p("CameraRollDomain/Media/DCIM/../x.JPG"), Item::File(b"outside".to_vec(), 3)),
     ]
 }
 
@@ -911,7 +1088,15 @@ fn empty_selection_fails_fast() {
     assert_fails(&b, &["scan", "x", "--domain", "NoSuchDomain"], "--domain NoSuchDomain matches no files");
     assert_fails(&b, &["scan", "x", "--max-size", "1"], "none under --max-size 1");
     // A domain that holds only folders has no files to scan: not the size filter's fault.
-    assert_fails(&b, &["scan", "x", "--domain", "CameraRollDomain"], "--domain CameraRollDomain matches no files");
+    let folders_only = t.0.join("folders-only");
+    let mut c = contents();
+    c.retain(|(n, i)| !n.starts_with("CameraRollDomain/") || matches!(i, Item::Dir));
+    make_backup_with(&folders_only, c);
+    assert_fails(
+        &folders_only,
+        &["scan", "x", "--domain", "CameraRollDomain"],
+        "--domain CameraRollDomain matches no files",
+    );
     // An OUT that already exists is not ours to remove.
     let pre = t.0.join("pre");
     fs::create_dir(&pre).unwrap();
@@ -936,7 +1121,11 @@ fn out_inside_a_backup_is_refused() {
     // extract folder: OUT in any backup is refused.
     for out in [b.join("apps"), b.join("new/deep"), b.clone(), link.join("apps")] {
         for (src, cmd) in [(&b, "export"), (&b, "extract"), (&ex, "export")] {
-            let r = ibt(src, &[cmd, out.to_str().unwrap()]);
+            let mut args = vec![cmd, out.to_str().unwrap()];
+            if cmd == "export" {
+                args.push("--all");
+            }
+            let r = ibt(src, &args);
             let err = String::from_utf8_lossy(&r.stderr);
             assert!(!r.status.success(), "{cmd} into {out:?} must fail");
             assert!(err.contains("ibt never writes to a backup"), "{cmd} {out:?}: {err}");
@@ -947,7 +1136,7 @@ fn out_inside_a_backup_is_refused() {
     assert!(!b.join(".ibt-tmp").exists(), "no temp base in the backup");
     // From an extract folder, OUT may be the folder itself, but not inside its files folder.
     for out in [ex.join("files"), ex.join("files/HomeDomain/new")] {
-        let r = ibt_nopw(&ex, &["export", out.to_str().unwrap()]);
+        let r = ibt_nopw(&ex, &["export", out.to_str().unwrap(), "--all"]);
         let err = String::from_utf8_lossy(&r.stderr);
         assert!(!r.status.success() && err.contains("files folder of the extract folder"), "{out:?}: {err}");
     }
@@ -966,14 +1155,18 @@ fn no_write_into_any_files_folder_or_backup_temp() {
     // OUT in the files folder of an extract that is not the source.
     for out in [x2.join("files"), x2.join("files/new")] {
         for (src, cmd) in [(&b, "export"), (&b, "extract"), (&x1, "export")] {
-            let r = ibt(src, &[cmd, out.to_str().unwrap()]);
+            let mut args = vec![cmd, out.to_str().unwrap()];
+            if cmd == "export" {
+                args.push("--all");
+            }
+            let r = ibt(src, &args);
             let err = String::from_utf8_lossy(&r.stderr);
             assert!(!r.status.success() && err.contains("files folder of the extract folder"), "{cmd} {out:?}: {err}");
         }
     }
     // A temp folder in a backup or in an extract's files folder, for any command.
     for tmp in [b.join("t"), x2.join("files/t")] {
-        for args in [vec!["ls"], vec!["export", t.0.join("o").to_str().unwrap()]] {
+        for args in [vec!["ls"], vec!["export", t.0.join("o").to_str().unwrap(), "--all"]] {
             let mut a = vec!["--tmp", tmp.to_str().unwrap()];
             a.extend(args.iter().copied());
             let r = ibt(&b, &a);
@@ -986,10 +1179,24 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 }
 
 /// The files of an extract and of exports in one OUT. Exports are the folders named by a data
-/// type, and `exports/`.
+/// type, `exports/`, and the export index.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 7] = ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "exports"];
+    const DATA: [&str; 13] = [
+        "contacts",
+        "messages",
+        "calendar",
+        "calls",
+        "voicemail",
+        "notes",
+        "whatsapp",
+        "voice-memos",
+        "safari",
+        "photos",
+        "exports",
+        "index.html",
+        "index.json",
+    ];
     tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
 }
 
@@ -1011,13 +1218,16 @@ fn extract_then_export_share_out() {
     }
     assert!(before.keys().any(|k| k.starts_with("files")));
     // The usual way: exports in X/exports. X itself works too, and a backup can export into X.
-    ok_nopw(&x, &["export", x.join("exports").to_str().unwrap()]);
+    ok_nopw(&x, &["export", x.join("exports").to_str().unwrap(), "--all"]);
     ok_nopw(&x, &["export", xs, "calls"]);
     ok(&b, &["export", xs, "contacts"]);
     // A failed run cleans up only what it made.
     assert_fails(&b, &["extract", xs, "nomatch-xyz"], "no entries match");
     let (extract, exports) = split(&x);
-    assert_eq!(subdirs(&x.join("exports")), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+    assert_eq!(
+        subdirs(&x.join("exports")),
+        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+    );
     assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
     assert_eq!(extract, before, "export must not touch the extract");
     assert_eq!(ok_nopw(&x, &["ls", "-l"]), ls);
@@ -1031,7 +1241,7 @@ fn export_then_extract_share_out() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let o = out.to_str().unwrap();
-    ok(&b, &["export", o]);
+    ok(&b, &["export", o, "--all"]);
     let (none, exports) = split(&out);
     assert!(none.is_empty() && !exports.is_empty());
     ok(&b, &["extract", o]);
@@ -1275,13 +1485,6 @@ fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
     from_backup
 }
 
-/// The one file in `dir`.
-fn only_file(dir: &Path) -> PathBuf {
-    let files: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()).collect();
-    assert_eq!(files.len(), 1, "{files:?}");
-    files[0].clone()
-}
-
 /// Folders in `dir`, sorted, not counting the `.ibt-tmp` temp base.
 fn subdirs(dir: &Path) -> Vec<String> {
     let mut v: Vec<_> = fs::read_dir(dir)
@@ -1322,6 +1525,10 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("/CallHistoryDB")
             && !n.contains("/Voicemail")
             && !n.contains("group.com.apple.notes")
+            && !n.contains("WhatsApp")
+            && !n.contains("VoiceMemos")
+            && !n.contains("/Safari")
+            && !n.contains("CameraRollDomain/Media/")
     });
     c
 }
@@ -1330,8 +1537,7 @@ fn without_app_data() -> Vec<(String, Item)> {
 fn export_contacts() {
     let t = Tmp::new("export-contacts");
     let out = export_both(&t, &["contacts"]);
-    assert_eq!(list(&out.join("contacts")), ["contacts.vcf"]);
-    assert_eq!(only_file(&out.join("contacts")).file_name().unwrap(), "contacts.vcf");
+    assert_eq!(list(&out.join("contacts")), ["contacts.json", "contacts.vcf"]);
     let v = fs::read_to_string(out.join("contacts/contacts.vcf")).unwrap();
     assert_eq!(v.matches("BEGIN:VCARD\r\n").count(), 2);
     assert_eq!(v.matches("END:VCARD\r\n").count(), 2);
@@ -1361,10 +1567,51 @@ fn export_contacts() {
 }
 
 #[test]
+fn export_contacts_json() {
+    let t = Tmp::new("export-contacts-json");
+    let out = export_both(&t, &["contacts"]);
+    let dir = out.join("contacts");
+    let vcf = fs::read_to_string(dir.join("contacts.vcf")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("contacts.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let list = json["contacts"].as_array().unwrap();
+    let cards: Vec<&str> = vcf.split("BEGIN:VCARD\r\n").skip(1).collect();
+    assert_eq!(list.len(), vcf.matches("BEGIN:VCARD").count());
+    assert_eq!(list.len(), cards.len());
+    let unescape = |s: &str| s.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
+    for (c, card) in list.iter().zip(&cards) {
+        let fn_ = card.lines().find_map(|l| l.strip_prefix("FN:")).unwrap();
+        assert_eq!(c["display_name"], unescape(fn_).as_str());
+        for (key, tag) in [("phones", "TEL"), ("emails", "EMAIL")] {
+            for m in c[key].as_array().unwrap() {
+                let line = format!("{}:{}", tag, m["value"].as_str().unwrap().replace(',', "\\,"));
+                assert!(card.lines().any(|l| l.starts_with(tag) && l.ends_with(&line[tag.len()..])), "{line}");
+            }
+        }
+        assert_eq!(c["photo_jpeg_base64"].is_string(), card.contains("PHOTO;"));
+    }
+    let alice = &list[0];
+    assert_eq!(alice["first"], "Alice");
+    assert_eq!(alice["organization"], "Acme");
+    assert_eq!(alice["note"], "line1\nline2, ok");
+    assert_eq!(alice["birthday"], "2002-01-01");
+    assert_eq!(alice["phones"][0]["label"], "Mobile");
+    assert_eq!(alice["urls"][0]["value"], "https://example.com/alice");
+    assert_eq!(alice["photo_jpeg_base64"], "AQIDBA==");
+    let bob = &list[1];
+    assert!(bob["birthday"].is_null());
+    assert_eq!(bob["emails"][0]["label"], "");
+    assert_eq!(alice["addresses"][0]["street"], "1 Main St");
+    assert_eq!(alice["addresses"][0]["label"], "Home");
+    assert_eq!(bob["photo_jpeg_base64"], "CQkJCQ==");
+}
+
+#[test]
 fn export_calendar() {
     let t = Tmp::new("export-calendar");
     let out = export_both(&t, &["calendar"]);
-    assert_eq!(list(&out.join("calendar")), ["Orphaned.ics", "Work-1.ics"]);
+    assert_eq!(list(&out.join("calendar")), ["Orphaned.ics", "Orphaned.json", "Work-1.ics", "Work-1.json"]);
     // An event whose calendar row is gone is kept, in its own file.
     let lost = fs::read_to_string(out.join("calendar/Orphaned.ics")).unwrap();
     assert!(lost.contains("UID:lost-uid\r\n") && lost.contains("SUMMARY:Lost\r\n"), "{lost}");
@@ -1430,6 +1677,43 @@ fn export_calendar_all_day_moved_occurrence() {
     let ics = fs::read_to_string(out.join("calendar/Work-1.ics")).unwrap();
     // RECURRENCE-ID has the type of DTSTART.
     assert!(ics.contains("RECURRENCE-ID;VALUE=DATE:20240308\r\n"), "{ics}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("calendar/Work-1.json")).unwrap()).unwrap();
+    assert_eq!(json["events"][1]["recurrence_id"], "2024-03-08");
+}
+
+#[test]
+fn export_calendar_json() {
+    let t = Tmp::new("export-calendar-json");
+    let out = export_both(&t, &["calendar"]);
+    for stem in ["Orphaned", "Work-1"] {
+        let ics = fs::read_to_string(out.join(format!("calendar/{stem}.ics"))).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join(format!("calendar/{stem}.json"))).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        let events = json["events"].as_array().unwrap();
+        assert_eq!(events.len(), ics.matches("BEGIN:VEVENT").count());
+        for e in events {
+            let uid = format!("UID:{}\r\n", e["uid"].as_str().unwrap());
+            assert!(ics.contains(&uid), "{uid}");
+        }
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("calendar/Work-1.json")).unwrap()).unwrap();
+    assert_eq!(json["calendar"], "Work");
+    let events = json["events"].as_array().unwrap();
+    let all_day = events.iter().find(|e| e["all_day"] == true).unwrap();
+    assert_eq!(all_day["start"].as_str().unwrap().len(), 10);
+    // The last day as iOS stores it, not the day after.
+    assert_eq!(all_day["end"], all_day["start"]);
+    let timed = events.iter().find(|e| e["uid"] == "dentist-uid" && e["recurrence_id"].is_null()).unwrap();
+    assert_eq!(timed["start"], "2024-03-01T14:00:00+00:00");
+    let moved = events.iter().find(|e| e["uid"] == "dentist-uid" && e["recurrence_id"].is_string()).unwrap();
+    assert_eq!(moved["location"], "Clinic, 1 Main St");
+    assert_eq!(moved["recurrence_id"], "2024-03-15T14:00:00+00:00");
+    let weekly = events.iter().find(|e| e["recurrence"]["frequency"] == "weekly").unwrap();
+    assert_eq!(weekly["recurrence"]["count"], 4);
+    assert!(weekly["recurrence"]["until"].is_null());
 }
 
 #[test]
@@ -1466,7 +1750,7 @@ fn export_calendar_summary() {
 fn export_calls() {
     let t = Tmp::new("export-calls");
     let out = export_both(&t, &["calls"]);
-    assert_eq!(list(&out.join("calls")), ["calls.csv"]);
+    assert_eq!(list(&out.join("calls")), ["calls.csv", "calls.json"]);
     let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
     let rows: Vec<&str> = csv.lines().collect();
     assert_eq!(rows[0], "date,direction,answered,duration_s,type,number,name");
@@ -1480,6 +1764,51 @@ fn export_calls() {
     assert!(csv.contains(",out,yes,61,phone,+15550101234,Alice"), "{csv}");
     assert!(csv.contains(",in,no,0,facetime-audio,bob@example.com,\"Bob, Jr.\""), "{csv}");
     assert!(csv.contains("\"+1 555 \"\"x\"\", y\""), "{csv}");
+}
+
+#[test]
+fn export_calls_json() {
+    let t = Tmp::new("export-calls-json");
+    let out = export_both(&t, &["calls"]);
+    let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("calls/calls.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let calls = json["calls"].as_array().unwrap();
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(|l| parse_csv_line(l)).collect();
+    assert_eq!(calls.len(), rows.len());
+    for (c, r) in calls.iter().zip(&rows) {
+        assert_eq!(c["direction"], r[1].as_str());
+        assert_eq!(c["answered"], r[2] == "yes");
+        assert_eq!(c["duration_s"], r[3].parse::<i64>().unwrap());
+        assert_eq!(c["type"], r[4].as_str());
+        assert_eq!(c["number"], r[5].as_str());
+        assert_eq!(c["name"], r[6].as_str());
+        match c["date"].as_str() {
+            None => assert_eq!(r[0], ""),
+            Some(d) => assert_eq!(d.replace('T', " ").strip_suffix("+00:00").unwrap(), r[0]),
+        }
+    }
+    assert!(calls.iter().any(|c| c["date"].is_null()));
+}
+
+/// Splits one CSV line with quoted fields (no line breaks inside).
+fn parse_csv_line(l: &str) -> Vec<String> {
+    let (mut out, mut cur, mut q) = (vec![], String::new(), false);
+    let mut it = l.chars().peekable();
+    while let Some(c) = it.next() {
+        match (c, q) {
+            ('"', true) if it.peek() == Some(&'"') => {
+                cur.push('"');
+                it.next();
+            }
+            ('"', _) => q = !q,
+            (',', false) => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
 }
 
 /// The standard backup with the file `name` replaced by `data`.
@@ -1508,6 +1837,205 @@ fn export_calls_empty_table_writes_header() {
     assert!(text.contains("calls: 0 calls\n"), "{text}");
     let csv = fs::read_to_string(out.join("calls/calls.csv")).unwrap();
     assert_eq!(csv, "date,direction,answered,duration_s,type,number,name\n");
+}
+
+#[test]
+fn export_voicemail_json() {
+    let t = Tmp::new("export-voicemail-json");
+    let out = export_both(&t, &["voicemail"]);
+    let dir = out.join("voicemail");
+    let csv = fs::read_to_string(dir.join("voicemail.csv")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("voicemail.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let list = json["voicemails"].as_array().unwrap();
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(|l| parse_csv_line(l)).collect();
+    assert_eq!(list.len(), rows.len());
+    for (v, r) in list.iter().zip(&rows) {
+        assert_eq!(v["number"], r[1].as_str());
+        assert_eq!(v["name"], r[2].as_str());
+        assert_eq!(v["duration_s"], r[3].parse::<i64>().unwrap());
+        assert_eq!(v["trashed"], r[4] == "yes");
+        match v["date"].as_str() {
+            None => assert_eq!(r[0], ""),
+            Some(d) => assert_eq!(d.replace('T', " ").strip_suffix("+00:00").unwrap(), r[0]),
+        }
+        match v["file"].as_str() {
+            None => assert_eq!(r[5], ""),
+            Some(f) => {
+                assert_eq!(f, r[5]);
+                assert!(dir.join(f).exists());
+            }
+        }
+    }
+    assert!(list.iter().any(|v| v["file"].is_null()));
+    assert!(list.iter().any(|v| v["file"].is_string()));
+}
+
+#[test]
+fn export_voice_memos() {
+    let t = Tmp::new("export-voice-memos");
+    let out = export_both(&t, &["voice-memos"]);
+    let dir = out.join("voice-memos");
+    let (a, b) = ("2024-03-01_1400-Standup, daily-1.m4a", "2024-03-01_1401-Idea_2-2.qta");
+    assert_eq!(list(&dir), [a, b, "voice-memos.csv", "voice-memos.json"]);
+    assert_eq!(fs::read(dir.join(a)).unwrap(), b"m4a audio");
+    assert_eq!(fs::read(dir.join(b)).unwrap(), b"qta audio");
+    let csv = fs::read_to_string(dir.join("voice-memos.csv")).unwrap();
+    let rows: Vec<&str> = csv.lines().collect();
+    assert_eq!(rows[0], "date,title,duration_s,file");
+    assert_eq!(rows[1], format!("2024-03-01 14:00:00,\"Standup, daily\",12,\"{a}\""));
+    assert_eq!(rows[2], format!("2024-03-01 14:01:00,Idea/2,5,{b}"));
+    assert_eq!(rows[3], "2024-03-01 14:02:00,Gone,3,");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("voice-memos.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let l = json["voice_memos"].as_array().unwrap();
+    assert_eq!(l.len(), 3);
+    assert_eq!(l[0]["date"], "2024-03-01T14:00:00+00:00");
+    assert_eq!(l[0]["title"], "Standup, daily");
+    assert_eq!(l[0]["duration_s"], 12);
+    assert_eq!(l[0]["file"], a);
+    assert_eq!(l[1]["file"], b);
+    assert!(l[2]["file"].is_null());
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "voice-memos"]);
+    assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)\n"), "{text}");
+}
+
+#[test]
+fn export_safari() {
+    let t = Tmp::new("export-safari");
+    let out = export_both(&t, &["safari"]);
+    let dir = out.join("safari");
+    assert_eq!(list(&dir), ["bookmarks.html", "bookmarks.json"]);
+    let html = fs::read_to_string(dir.join("bookmarks.html")).unwrap();
+    assert!(html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"), "{html}");
+    let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s} missing in {html}"));
+    assert!(at("<H3>Favorites</H3>") < at("First") && at("First") < at("<H3>Sub</H3>"));
+    assert!(at("<H3>Sub</H3>") < at(">Second<") && at(">Second<") < at("<H3>Bookmarks Menu</H3>"));
+    assert!(at("<H3>Bookmarks Menu</H3>") < at("<H3>Reading List</H3>"));
+    assert!(at("Unread item") < at("Read item"));
+    assert!(
+        html.contains("<A HREF=\"https://b.example/?x=1&amp;y=2\">Fish &lt;&amp;&gt; &quot;Chips&quot; it&#39;s</A>"),
+        "{html}"
+    );
+    assert!(!html.contains("No url") && !html.contains("Empty url"), "{html}");
+    assert!(!html.contains("Deleted one") && !html.contains("gone.example"));
+    assert!(!html.contains("Hidden folder") && !html.contains("Empty special"));
+    assert!(html.contains("javascript:alert(1)"), "the URL stays as text");
+    assert!(!html.contains("HREF=\"javascript"), "{html}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("bookmarks.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let b = json["bookmarks"].as_array().unwrap();
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0]["title"], "Favorites");
+    let kids = b[0]["children"].as_array().unwrap();
+    assert_eq!(kids[0], serde_json::json!({"title": "First", "url": "https://a.example/"}));
+    assert_eq!(kids[1]["title"], "Sub");
+    assert_eq!(kids[1]["children"][0]["url"], "https://sub.example/");
+    assert_eq!(b[1]["title"], "Bookmarks Menu");
+    assert_eq!(b[1]["children"].as_array().unwrap().len(), 2);
+    assert_eq!(b[1]["children"][1]["url"], "javascript:alert(1)");
+    assert_eq!(
+        json["reading_list"],
+        serde_json::json!([
+            {"title": "Unread item", "url": "https://r.example/unread", "read": false},
+            {"title": "Read item", "url": "https://r.example/read", "read": true}
+        ])
+    );
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "safari"]);
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
+}
+
+#[test]
+fn export_photos() {
+    let t = Tmp::new("export-photos");
+    let out = export_both(&t, &["photos"]);
+    let dir = out.join("photos");
+    assert_eq!(subdirs(&dir), ["2023", "2024"]);
+    assert_eq!(list(&dir), ["photos.csv", "photos.json"]);
+    let (one, six, video) = (
+        "2024/2024-03-01_150000-Beach_day.HEIC",
+        "2024/2024-03-01_150000-Beach_day-6.HEIC",
+        "2023/2023-12-31_233000-IMG_0002.MOV",
+    );
+    // A name clash, also one that differs only in case or one with a name already taken by
+    // `-<id>`, never lands on another photo's file.
+    let (seven, ten, eleven) = (
+        "2024/2024-03-01_150000-beach_DAY-7.heic",
+        "2024/2024-03-01_150000-Beach_day-11.HEIC",
+        "2024/2024-03-01_150000-Beach_day-11-11.HEIC",
+    );
+    let files: [(&str, &[u8]); 6] = [
+        (one, b"heic one"),
+        (six, b"heic six"),
+        (seven, b"heic seven"),
+        (ten, b"heic ten"),
+        (eleven, b"heic eleven"),
+        (video, b"mov two"),
+    ];
+    let mut want: Vec<_> = files.iter().map(|(f, _)| f.split_once('/').unwrap()).collect();
+    want.sort();
+    let got: Vec<_> =
+        ["2023", "2024"].iter().flat_map(|y| list(&dir.join(y)).into_iter().map(move |f| (*y, f))).collect();
+    assert_eq!(got.iter().map(|(y, f)| (*y, f.as_str())).collect::<Vec<_>>(), want);
+    for (f, bytes) in files {
+        assert_eq!(fs::read(dir.join(f)).unwrap(), bytes, "{f}");
+    }
+    // From the backup a stream copy, from the extract a clone: both get the photo's date and mode 0600.
+    for o in [&out, &t.0.join("out-ex")] {
+        let meta = fs::metadata(o.join("photos").join(one)).unwrap();
+        assert_eq!(meta.modified().unwrap(), UNIX_EPOCH + Duration::from_secs(1_709_301_600));
+        assert_eq!(meta.st_mode() & 0o777, 0o600);
+    }
+    let csv = fs::read_to_string(dir.join("photos.csv")).unwrap();
+    assert_eq!(
+        csv.lines().collect::<Vec<_>>(),
+        [
+            "date,file,original_name,kind,latitude,longitude,albums,hidden",
+            &format!("2023-12-31 23:30:00,{video},IMG_0002.MOV,video,,,,no"),
+            &format!("2024-03-01 15:00:00,{one},Beach/day.HEIC,photo,51.5,-0.12,Trip; Zoo,no"),
+            &format!("2024-03-01 15:00:00,{six},Beach/day.HEIC,photo,,,Trip,no"),
+            &format!("2024-03-01 15:00:00,{seven},beach/DAY.heic,photo,,,,no"),
+            &format!("2024-03-01 15:00:00,{ten},Beach_day-11.HEIC,photo,,,,no"),
+            &format!("2024-03-01 15:00:00,{eleven},Beach/day.HEIC,photo,,,,no"),
+            "2024-04-01 00:00:00,,,photo,,,,no",
+            "2024-05-01 00:00:00,,,photo,,,,yes",
+        ]
+    );
+    let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("photos.json")).unwrap()).unwrap();
+    assert_eq!(json["version"], 1);
+    let l = json["photos"].as_array().unwrap();
+    assert_eq!(l.len(), 8);
+    assert_eq!(
+        l[1],
+        serde_json::json!({"date": "2024-03-01T15:00:00+01:00", "file": one, "original_name": "Beach/day.HEIC",
+            "kind": "photo", "latitude": 51.5, "longitude": -0.12, "albums": ["Trip", "Zoo"], "hidden": false})
+    );
+    assert_eq!(
+        l[0],
+        serde_json::json!({"date": "2023-12-31T23:30:00+00:00", "file": video, "original_name": "IMG_0002.MOV",
+            "kind": "video", "latitude": null, "longitude": null, "albums": [], "hidden": false})
+    );
+    assert!(l[6]["file"].is_null());
+    assert_eq!(l[6]["original_name"], "");
+    assert_eq!(l[7]["hidden"], true);
+    assert!(l[7]["file"].is_null());
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "photos"]);
+    assert!(text.contains("photos: 7 photos, 1 videos (2 missing, 0 failed), 1 trashed skipped\n"), "{text}");
+}
+
+#[test]
+fn export_all_leaves_photos_out() {
+    let t = Tmp::new("export-all-photos");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    assert!(!out.join("photos").exists(), "--all must not export photos");
+    let line = text.lines().find(|l| l.starts_with("  photos     ")).expect("a photos line in the estimate");
+    assert!(line.starts_with("  photos     not in --all (") && line.ends_with("B)"), "{line}");
+    assert!(!text.lines().any(|l| l.starts_with("photos: ")), "{text}");
 }
 
 #[test]
@@ -1554,7 +2082,7 @@ fn export_voicemail_summary_and_failed_audio() {
     assert!(stdout.contains("voicemail: 2 voicemails (1 missing, 1 failed)"), "{stdout}");
     let line = stderr.lines().find(|l| l.starts_with("voicemail: audio 1: ")).expect("a line for voicemail 1");
     assert!(!line.contains("Alice") && !line.contains("+1555") && !line.contains('/'), "{line}");
-    assert_eq!(list(&out.join("voicemail")), ["voicemail.csv"], "no half-written file");
+    assert_eq!(list(&out.join("voicemail")), ["voicemail.csv", "voicemail.json"], "no half-written file");
     let csv = fs::read_to_string(out.join("voicemail/voicemail.csv")).unwrap();
     assert!(csv.lines().skip(1).all(|l| l.ends_with(',')), "{csv}");
 }
@@ -1583,7 +2111,7 @@ fn export_voicemail_undated_audio_name() {
     let b = with_voicemail(&t, "(1, NULL, '+15550101234', 5, 0)");
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
-    assert_eq!(list(&out.join("voicemail")), ["unknown-date-Alice Smith-1.amr", "voicemail.csv"]);
+    assert_eq!(list(&out.join("voicemail")), ["unknown-date-Alice Smith-1.amr", "voicemail.csv", "voicemail.json"]);
 }
 
 #[test]
@@ -1592,7 +2120,7 @@ fn export_voicemail_unknown_sender_names_the_file_by_number() {
     let b = with_voicemail(&t, "(1, 1709301600, '+15550100077', 5, 0)");
     let out = t.0.join("out");
     ok(&b, &["export", out.to_str().unwrap(), "voicemail"]);
-    assert_eq!(list(&out.join("voicemail")), ["2024-03-01_1400-+15550100077-1.amr", "voicemail.csv"]);
+    assert_eq!(list(&out.join("voicemail")), ["2024-03-01_1400-+15550100077-1.amr", "voicemail.csv", "voicemail.json"]);
 }
 
 #[test]
@@ -1607,6 +2135,32 @@ fn export_voicemail_empty_table_writes_header() {
 }
 
 #[test]
+fn export_needs_data_or_all() {
+    let t = Tmp::new("export-needs-data");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    // No password: the check runs before the prompt.
+    let r = ibt_nopw(&b, &["export", o]);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success());
+    assert!(
+        err.contains(
+            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos, safari, photos"
+        ),
+        "{err}"
+    );
+    assert!(!out.exists(), "OUT must not be created");
+    assert_fails(&b, &["export", o, "--all", "calls"], "cannot be used with");
+    assert!(!out.exists(), "OUT must not be created");
+    ok(&b, &["export", o, "--all"]);
+    assert_eq!(
+        subdirs(&out),
+        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+    );
+}
+
+#[test]
 fn export_nothing_fails_fast() {
     let t = Tmp::new("export-nothing");
     let b = t.0.join("backup");
@@ -1615,9 +2169,43 @@ fn export_nothing_fails_fast() {
     let o = out.to_str().unwrap();
     assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts\n");
     assert!(!out.exists(), "OUT must not be created");
-    // No DATA means every data type, so the message names them all.
-    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages, calendar, calls");
+    // --all means every data type, so the message names them all.
+    assert_fails(
+        &b,
+        &["export", o, "--all"],
+        "nothing to export: this backup has no contacts, messages, calendar, calls",
+    );
     assert!(!out.exists(), "OUT must not be created");
+    // --estimate reports what is missing and does not fail.
+    let est = ok(&b, &["export", o, "--all", "--estimate"]);
+    assert!(est.contains("\n  contacts   not in this backup\n"), "{est}");
+    assert!(est.contains("\n  total      0 B\n"), "{est}");
+    assert!(!out.exists(), "--estimate must make nothing in OUT");
+}
+
+#[test]
+fn export_estimate_writes_nothing_and_matches_extract() {
+    let t = Tmp::new("export-estimate");
+    let b = t.0.join("backup");
+    let mut c = contents();
+    // 3 MB of attachments dominates the small fixture sms.db, so the line is known.
+    c.push(("MediaDomain/Library/SMS/Attachments/aa/x.jpg".into(), Item::File(vec![0; 2_000_000], 3)));
+    // Outside Attachments/ but still read, so it counts.
+    c.push(("MediaDomain/Library/SMS/StickerCache/y.png".into(), Item::File(vec![0; 1_000_000], 3)));
+    make_backup_with(&b, c);
+    let (out, ex) = (t.0.join("out"), t.0.join("ex"));
+    let o = out.to_str().unwrap();
+    let est = ok(&b, &["export", o, "--all", "--estimate"]);
+    assert!(est.starts_with("estimate (from the backup list, can be a little high):\n"), "{est}");
+    assert!(est.contains("\n  messages   3 MB\n"), "{est}");
+    assert!(est.contains("\n  total      "), "{est}");
+    assert!(!out.exists(), "--estimate must make nothing in OUT");
+    ok(&b, &["extract", ex.to_str().unwrap()]);
+    assert_eq!(ok_nopw(&ex, &["export", o, "--all", "--estimate"]), est, "backup and extract must estimate the same");
+    // A normal run prints the same estimate first, then exports.
+    let run = ok(&b, &["export", o, "calls"]);
+    assert!(run.starts_with("estimate (from the backup list, can be a little high):\n  calls      "), "{run}");
+    assert!(out.join("calls").is_dir());
 }
 
 #[test]
@@ -1635,25 +2223,143 @@ fn export_never_overwrites() {
     assert_eq!(fs::read(out.join("contacts/contacts.vcf")).unwrap(), first);
 }
 
+fn index_json(out: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(out.join("index.json")).unwrap()).unwrap()
+}
+
 #[test]
-fn export_without_data_means_everything() {
+fn export_index() {
+    const MARK: &str = "<!-- ibt export index -->\n";
+    let t = Tmp::new("export-index");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    ok(&b, &["export", o, "calls"]);
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.starts_with(MARK), "{html}");
+    assert!(html.contains(r#"href="calls/calls.csv""#), "{html}");
+    // A second run where one type fails still rewrites the index, from every type folder in OUT.
+    let r = ibt(&b, &["export", o, "calls", "contacts"]);
+    assert!(!r.status.success());
+    let html = fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(html.starts_with(MARK));
+    for link in ["calls/calls.csv", "contacts/contacts.vcf"] {
+        assert!(html.contains(&format!(r#"href="{link}""#)), "{link}: {html}");
+    }
+    assert!(html.contains("6 calls") && html.contains("2 contacts"), "{html}");
+    assert_eq!(
+        index_json(&out),
+        serde_json::json!({"version": 1, "exports": [
+            {"type": "contacts", "path": "contacts/contacts.vcf", "counts": {"contacts": 2}},
+            {"type": "calls", "path": "calls/calls.csv", "counts": {"calls": 6}},
+        ]})
+    );
+    assert_eq!(fs::metadata(out.join("index.html")).unwrap().st_mode() & 0o777, 0o600);
+
+    // An index.html that export did not write stays as it is.
+    let mine = t.0.join("mine");
+    fs::create_dir_all(&mine).unwrap();
+    fs::write(mine.join("index.html"), "my page\n").unwrap();
+    let text = ok(&b, &["export", mine.to_str().unwrap(), "calls"]);
+    assert!(text.contains("index: not written: OUT has an index file that export did not write"), "{text}");
+    assert_eq!(fs::read_to_string(mine.join("index.html")).unwrap(), "my page\n");
+    assert!(!mine.join("index.json").exists());
+    // Any other index file blocks the index too: a foreign index.json beside our old page,
+    // an index.json alone, a dangling link.
+    let foreign = |name: &str, html: Option<&str>, json: Option<&str>| {
+        let d = t.0.join(name);
+        fs::create_dir_all(&d).unwrap();
+        html.map(|h| fs::write(d.join("index.html"), h).unwrap());
+        json.map(|j| fs::write(d.join("index.json"), j).unwrap());
+        let text = ok(&b, &["export", d.to_str().unwrap(), "calls"]);
+        assert!(text.contains("index: not written:"), "{name}: {text}");
+        assert_eq!(fs::read_to_string(d.join("index.html")).ok().as_deref(), html, "{name}");
+        assert_eq!(fs::read_to_string(d.join("index.json")).ok().as_deref(), json, "{name}");
+    };
+    foreign("old-page", Some("<!-- ibt export index -->\nold\n"), Some("{\"mine\": 1}\n"));
+    foreign("json-only", None, Some("{\"version\": 1}\n"));
+    let link = t.0.join("link");
+    fs::create_dir_all(&link).unwrap();
+    std::os::unix::fs::symlink(t.0.join("nowhere"), link.join("index.html")).unwrap();
+    let text = ok(&b, &["export", link.to_str().unwrap(), "calls"]);
+    assert!(text.contains("index: not written:"), "{text}");
+    assert_eq!(fs::read_link(link.join("index.html")).unwrap(), t.0.join("nowhere"));
+    assert!(!t.0.join("nowhere").exists() && !link.join("index.json").exists());
+    // --estimate writes no index, even when OUT has a type folder.
+    let est = t.0.join("est");
+    fs::create_dir_all(est.join("calls")).unwrap();
+    ok(&b, &["export", est.to_str().unwrap(), "calls", "--estimate"]);
+    assert!(!est.join("index.html").exists() && !est.join("index.json").exists());
+
+    // Every type, with the counts of its summary line. A later run replaces the index.
+    let all = t.0.join("all");
+    ok(&b, &["export", all.to_str().unwrap(), "--all"]);
+    ok(&b, &["export", all.to_str().unwrap(), "photos"]);
+    let counts: Vec<_> = index_json(&all)["exports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (e["type"].as_str().unwrap().to_string(), e["path"].as_str().unwrap().to_string(), e["counts"].clone())
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("contacts", "contacts/contacts.vcf", serde_json::json!({"contacts": 2})),
+            ("messages", "messages/index.html", serde_json::json!({"conversations": 3, "messages": 9})),
+            ("calendar", "calendar/", serde_json::json!({"calendars": 2, "events": 5})),
+            ("calls", "calls/calls.csv", serde_json::json!({"calls": 6})),
+            ("voicemail", "voicemail/voicemail.csv", serde_json::json!({"voicemails": 2})),
+            ("notes", "notes/index.html", serde_json::json!({"notes": 2})),
+            ("whatsapp", "whatsapp/index.html", serde_json::json!({"conversations": 3, "messages": 15})),
+            ("voice-memos", "voice-memos/voice-memos.csv", serde_json::json!({"voice_memos": 3})),
+            ("safari", "safari/bookmarks.html", serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2})),
+            ("photos", "photos/photos.csv", serde_json::json!({"photos": 7, "videos": 1})),
+        ]
+        .map(|(a, b, c)| (a.to_string(), b.to_string(), c))
+    );
+    let html = fs::read_to_string(all.join("index.html")).unwrap();
+    for ics in ["calendar/Orphaned.ics", "calendar/Work-1.ics"] {
+        assert!(html.contains(&format!(r#"href="{ics}""#)), "{ics}: {html}");
+    }
+
+    // In an extract folder, the index links only the type folders, never files/.
+    let x = t.0.join("x");
+    ok(&b, &["extract", x.to_str().unwrap()]);
+    ok_nopw(&x, &["export", x.to_str().unwrap(), "calls"]);
+    let html = fs::read_to_string(x.join("index.html")).unwrap();
+    assert!(!html.contains("files/") && html.contains(r#"href="calls/calls.csv""#), "{html}");
+    assert!(
+        index_json(&x)["exports"].as_array().unwrap().iter().all(|e| e["path"].as_str().unwrap().starts_with("calls/"))
+    );
+}
+
+#[test]
+fn export_all_writes_every_type() {
     let t = Tmp::new("export-all");
     let b = fixture(&t);
     let out = t.0.join("out");
-    let text = ok(&b, &["export", out.to_str().unwrap()]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes"] {
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos", "safari"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
     let done = text.lines().position(|l| l.starts_with("done -> ")).expect("a done line");
     assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+    assert_eq!(
+        subdirs(&out),
+        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+    );
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List"), "{text}");
+    assert!(text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(
             "notes: 2 notes, 9 attachments (2 missing, 1 failed), 1 locked (skipped), 0 unreadable (skipped)"
@@ -1672,12 +2378,16 @@ fn export_without_data_means_everything() {
         "Main St",
         "hi <b>",
         "hello",
-        "book",
+        "book time",
         "IMG_",
         "Audio",
         "Plan",
         "Work",
         "step",
+        "Hiking",
+        "Pushy",
+        "photo.jpg",
+        "Beach",
     ] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
@@ -1753,6 +2463,64 @@ fn export_messages() {
 }
 
 #[test]
+fn export_messages_json() {
+    let t = Tmp::new("export-messages-json");
+    let out = export_both(&t, &["messages"]);
+    let dir = out.join("messages");
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+    let raw = fs::read_to_string(dir.join("index.json")).unwrap();
+    let at = |k: &str| raw.find(&format!("\"{k}\":")).unwrap();
+    assert!(at("title") < at("path") && at("path") < at("messages") && at("messages") < at("last"), "spec key order");
+    let idx = read(&dir.join("index.json"));
+    assert_eq!(idx["version"], 1);
+    let convs = idx["conversations"].as_array().unwrap();
+    assert_eq!(convs.len(), subdirs(&dir).len(), "one entry per conversation folder");
+    let titles: Vec<_> = convs.iter().map(|c| c["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Book club", "Alice Smith", "Orphaned"], "the index.html order");
+    let (mut reactions, mut copied, mut missing) = (0, 0, 0);
+    for c in convs {
+        let path = dir.join(c["path"].as_str().unwrap());
+        let conv = read(&path);
+        assert_eq!(conv["version"], 1);
+        assert_eq!(conv["title"], c["title"]);
+        let msgs = conv["messages"].as_array().unwrap();
+        assert_eq!(c["messages"], msgs.len());
+        let page = fs::read_to_string(path.with_file_name("index.html")).unwrap();
+        assert_eq!(msgs.len(), page.matches("class=\"message").count());
+        assert_eq!(c["last"], msgs.last().unwrap()["date"]);
+        for m in msgs {
+            assert_eq!(m["system"], false, "a message is not a system line");
+            for r in m["reactions"].as_array().unwrap() {
+                assert!(!r["emoji"].as_str().unwrap().is_empty() && !r["sender"].as_str().unwrap().is_empty());
+                reactions += 1;
+            }
+            for a in m["attachments"].as_array().unwrap() {
+                match a["missing"].as_bool().unwrap() {
+                    false => assert!(path.with_file_name(a["path"].as_str().unwrap()).is_file(), "{a}"),
+                    true => assert!(a["path"].is_null(), "a missing attachment has no path: {a}"),
+                }
+                *if a["missing"] == true { &mut missing } else { &mut copied } += 1;
+            }
+        }
+    }
+    assert_eq!((reactions, copied, missing), (1, 2, 1));
+    let alice = read(&dir.join("Alice Smith-1/conversation.json"));
+    assert_eq!(alice["participants"], serde_json::json!(["Alice Smith"]));
+    let msgs = alice["messages"].as_array().unwrap();
+    assert!(msgs.iter().any(|m| m["text"] == "hi <b>"), "raw text, not HTML");
+    let hello = msgs.iter().find(|m| m["text"] == "hello").unwrap();
+    assert_eq!(hello["from_me"], true);
+    assert_eq!(hello["sender"], "Me");
+    assert_eq!(hello["reactions"], serde_json::json!([{"emoji": "❤️", "sender": "Alice Smith"}]));
+    assert!(msgs.iter().any(|m| m["unsent"] == true));
+    let audio = msgs.iter().flat_map(|m| m["attachments"].as_array().unwrap()).find(|a| a["kind"] == "audio").unwrap();
+    assert_eq!(audio["path"], "attachments/3-Audio Message.caf", "unencoded");
+    assert_eq!(audio["name"], "Audio Message.caf");
+    assert_eq!(msgs.iter().find(|m| m["text"] == "via sms").unwrap()["date"].as_str().unwrap().len(), 25);
+    assert!(read(&dir.join("Orphaned/conversation.json"))["messages"].as_array().unwrap().len() >= 2);
+}
+
+#[test]
 fn export_messages_attachment_failure_is_counted() {
     let t = Tmp::new("export-messages-fail");
     let b = fixture(&t);
@@ -1802,6 +2570,80 @@ fn export_missing_kind_is_not_an_error() {
 }
 
 #[test]
+fn export_whatsapp() {
+    let t = Tmp::new("export-whatsapp");
+    let out = export_both(&t, &["whatsapp"]);
+    let dir = out.join("whatsapp");
+    // Chat 3 has no messages and chat 4 is removed: no folders.
+    // Chat 5 is a status feed: no folder, even with a message.
+    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Duo-6", "Hiking-2"]);
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+    let idx = read(&dir.join("index.json"));
+    let titles: Vec<_> = idx["conversations"].as_array().unwrap().iter().map(|c| c["title"].clone()).collect();
+    assert_eq!(titles, ["Hiking", "Alice Smith", "Duo"], "newest first");
+
+    let alice = read(&dir.join("Alice Smith-1/conversation.json"));
+    assert_eq!(alice["participants"], serde_json::json!(["Alice Smith"]));
+    let msgs = alice["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 7, "message 9 has no text and no media: skipped");
+    let hi = &msgs[0];
+    assert_eq!(
+        (hi["text"].as_str(), hi["sender"].as_str(), hi["from_me"].as_bool()),
+        (Some("hi <b>"), Some("Alice Smith"), Some(false))
+    );
+    assert_eq!(hi["date"], "2024-03-01T14:05:00+00:00");
+    assert_eq!(msgs[1]["sender"], "Me");
+    assert_eq!(msgs[1]["attachments"], serde_json::json!([]), "a link preview row with no file is no attachment");
+    assert_eq!(
+        msgs[2]["attachments"],
+        serde_json::json!([{"path": "attachments/1-photo.jpg", "name": "photo.jpg", "kind": "image", "missing": false}])
+    );
+    assert_eq!(fs::read(dir.join("Alice Smith-1/attachments/1-photo.jpg")).unwrap(), IMAGE_BYTES);
+    assert_eq!(msgs[2]["text"], "At the tower", "ZTITLE is the caption; coordinates and card name do not show");
+    assert_eq!(
+        msgs[3]["attachments"],
+        serde_json::json!([{"path": null, "name": "attachment", "kind": "image", "missing": true}]),
+        "no path: the kind comes from the message type"
+    );
+    assert_eq!(msgs[4]["text"], "Location: Ferry Building (37.500000, -122.419416)");
+    assert_eq!(msgs[5]["text"], "Contact: Dan D");
+    assert_eq!(msgs[6]["unsent"], true);
+    assert!(msgs.iter().all(|m| m["system"] == false));
+
+    let group = read(&dir.join("Hiking-2/conversation.json"));
+    assert_eq!(group["participants"], serde_json::json!(["Alice Smith", "Carol C", "Pushy"]));
+    let senders: Vec<_> = group["messages"].as_array().unwrap().iter().map(|m| m["sender"].clone()).collect();
+    assert_eq!(senders, ["Alice Smith", "Pushy", "", "Carol C", "Me"]);
+    let event = &group["messages"][2];
+    assert_eq!((event["system"].as_bool(), event["text"].as_str()), (Some(true), Some("group event")));
+
+    let duo = read(&dir.join("Duo-6/conversation.json"));
+    assert_eq!(duo["participants"], serde_json::json!(["Dave"]));
+    let senders: Vec<_> = duo["messages"].as_array().unwrap().iter().map(|m| m["sender"].clone()).collect();
+    assert_eq!(senders, ["Dave", "Eve", "Unknown"], "first name, message push name, then Unknown");
+    // A group with one member row still names each incoming sender.
+    let page = fs::read_to_string(dir.join("Duo-6/index.html")).unwrap();
+    assert!(page.contains(">Dave</span>") && page.contains(">Eve</span>"), "{page}");
+    let page = fs::read_to_string(dir.join("Hiking-2/index.html")).unwrap();
+    assert!(page.contains(">Carol C</span>") && !page.contains(">Me</span>"));
+
+    let page = fs::read_to_string(dir.join("Alice Smith-1/index.html")).unwrap();
+    assert!(!page.contains("class=\"sender"), "a 1:1 chat names no sender");
+    assert!(page.contains("hi &lt;b&gt;") && !page.contains("hi <b>"), "text is escaped");
+    assert!(page.contains("#d9fdd3") && page.contains("[missing: attachment]"));
+    assert!(page.contains("src=\"attachments/1-photo.jpg\""));
+    let idx = fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(idx.contains("href=\"Hiking-2/index.html\"") && idx.contains("#008069"));
+
+    // export_both made this backup.
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "whatsapp"]);
+    assert!(
+        text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn export_notes() {
     let t = Tmp::new("export-notes");
     let out = export_both(&t, &["notes"]);
@@ -1813,7 +2655,7 @@ fn export_notes() {
     assert_eq!(subdirs(&notes), ["Work"]);
     assert_eq!(subdirs(&notes.join("Work")), ["Plan-2", "Rich-4"]);
     let plan = notes.join("Work/Plan-2/index.html");
-    assert_eq!(list(&notes.join("Work/Plan-2")), ["index.html"]);
+    assert_eq!(list(&notes.join("Work/Plan-2")), ["index.html", "note.json"]);
     let page = fs::read_to_string(&plan).unwrap();
     assert!(page.contains("<p>Plan</p><p>step 1</p>"), "{page}");
     assert!(page.contains("<title>Plan</title>") && page.contains("href=\"../../index.html\""), "{page}");
@@ -1874,6 +2716,62 @@ fn export_notes_drawing_not_in_backup() {
     let page = fs::read_to_string(out.join("notes/Work/Rich-4/index.html")).unwrap();
     assert!(page.contains("[drawing not in backup]"), "{page}");
     assert!(!page.contains("[missing: com.apple.drawing.2]"), "{page}");
+}
+
+#[test]
+fn export_notes_json() {
+    let t = Tmp::new("export-notes-json");
+    let out = export_both(&t, &["notes"]);
+    let notes = out.join("notes");
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+    let idx = read(&notes.join("index.json"));
+    assert_eq!(idx["version"], 1);
+    let folders = idx["folders"].as_array().unwrap();
+    assert_eq!(folders.iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), subdirs(&notes));
+    let listed: Vec<_> = folders[0]["notes"].as_array().unwrap().iter().collect();
+    assert_eq!(listed.iter().map(|n| n["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Plan", "Rich"]);
+    assert_eq!(listed.len(), subdirs(&notes.join("Work")).len(), "one entry per note folder");
+    for n in &listed {
+        let note = read(&notes.join(n["path"].as_str().unwrap()));
+        assert_eq!((&note["version"], &note["title"], &note["folder"]), (&1.into(), &n["title"], &"Work".into()));
+        assert_eq!(note["modified"], n["modified"]);
+        assert_eq!(n["modified"].as_str().unwrap().len(), 25, "{n}");
+    }
+    assert_eq!(listed[1]["path"], "Work/Rich-4/note.json");
+    let dir = notes.join("Work/Rich-4");
+    let rich = read(&dir.join("note.json"));
+    assert_eq!(rich["text"], "Rich\nBold https\nItem\n\n", "decoded text without U+FFFC");
+    let html = rich["html"].as_str().unwrap();
+    assert!(html.starts_with("<h1>Rich</h1>"), "{html}");
+    assert!(fs::read_to_string(dir.join("index.html")).unwrap().contains(html), "the page's body");
+    let a =
+        |path: Option<&str>, ty: &str, missing: bool| serde_json::json!({"path": path, "type": ty, "missing": missing});
+    let want = [
+        a(Some("attachments/1-photo.jpg"), "public.jpeg", false),
+        a(Some("attachments/2-FallbackImage.png"), "com.apple.drawing.2", false),
+        a(None, "public.url", false),
+        a(None, "com.apple.notes.inlinetextattachment.hashtag", false),
+        a(None, "com.apple.notes.table", false),
+        a(None, "public.png", true),
+        a(None, "com.adobe.pdf", true),
+        a(Some("attachments/8-FallbackPDF.pdf"), "com.apple.paper.doc.scan", false),
+        a(Some("attachments/9-memo.m4a"), "com.apple.m4a-audio", false),
+        a(Some("attachments/10-clip.mov"), "com.apple.quicktime-movie", false),
+        a(Some("attachments/11-list.docx"), "org.openxmlformats.wordprocessingml.document", false),
+        // The table that cannot be read is lost content.
+        a(None, "com.apple.notes.table", true),
+    ];
+    assert_eq!(rich["attachments"], serde_json::json!(want));
+    for p in want.iter().filter_map(|a| a["path"].as_str()) {
+        assert!(dir.join(p).is_file(), "{p}");
+    }
+    // A drawing that is not in the backup.
+    let b = t.0.join("no-drawing");
+    make_backup_with(&b, contents().into_iter().filter(|(p, _)| !p.ends_with("FallbackImage.png")).collect());
+    let out = t.0.join("no-drawing-out");
+    ok(&b, &["export", out.to_str().unwrap(), "notes"]);
+    let rich = read(&out.join("notes/Work/Rich-4/note.json"));
+    assert_eq!(rich["attachments"][1], a(None, "com.apple.drawing.2", true));
 }
 
 #[test]
@@ -2093,7 +2991,7 @@ fn export_all_on_real_backup() {
     let r = Command::new(env!("CARGO_BIN_EXE_ibt"))
         .arg("-b")
         .arg(&real)
-        .args(["export", out.to_str().unwrap()])
+        .args(["export", out.to_str().unwrap(), "--all"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&r.stdout).into_owned();

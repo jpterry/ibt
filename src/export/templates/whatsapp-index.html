@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatsApp chats</title>
+<style>
+:root { --bar: #008069; --bar-text: #fff; --page: #fff; --text: #111b21; --sub: #667781; --line: #e9edef; --hover: #f5f6f6; --badge: #dfe5e7; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.4 -apple-system, "Helvetica Neue", "Segoe UI", system-ui, sans-serif; background: var(--page); color: var(--text); }
+header { background: var(--bar); color: var(--bar-text); padding: 1rem; }
+h1 { max-width: 46rem; margin: 0 auto; font-size: 19px; font-weight: 600; }
+ul { list-style: none; max-width: 46rem; margin: 0 auto; padding: 0; }
+a { display: flex; align-items: center; gap: .8rem; padding: .7rem 1rem; color: inherit; text-decoration: none; border-bottom: 1px solid var(--line); }
+a:hover, a:focus-visible { background: var(--hover); }
+a:focus-visible { outline: 2px solid var(--bar); outline-offset: -2px; }
+.initial { flex: none; width: 2.6rem; height: 2.6rem; border-radius: 50%; background: var(--badge); color: var(--sub);
+  display: grid; place-items: center; font-weight: 600; font-size: 17px; }
+.body { flex: 1; min-width: 0; }
+.top { display: flex; justify-content: space-between; gap: 1rem; }
+.title { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+time, .count { font-size: 12.5px; color: var(--sub); white-space: nowrap; }
+@media (prefers-color-scheme: dark) {
+  :root { --bar: #202c33; --bar-text: #e9edef; --page: #111b21; --text: #e9edef; --sub: #8696a0; --line: #222d34; --hover: #202c33; --badge: #2a3942; }
+}
+</style>
+</head>
+<body>
+<header><h1>WhatsApp chats</h1></header>
+<ul>
+{%- for c in conversations %}
+<li><a href="{{ c.href }}/index.html"><span class="initial" aria-hidden="true">{{ c.title|first }}</span>
+<span class="body"><span class="top"><span class="title">{{ c.title }}</span><time>{{ c.last }}</time></span>
+<span class="count">{{ c.count }} messages</span></span></a></li>
+{%- endfor %}
+</ul>
+</body>
+</html>

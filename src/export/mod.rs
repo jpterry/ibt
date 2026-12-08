@@ -3,19 +3,26 @@
 use std::{fmt::Display, fs, io::Write as _, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, SecondsFormat, Utc};
 use clap::ValueEnum;
+use serde::Serialize;
 
 use crate::source::Source;
 pub use contacts::Names;
 
 pub mod calendar;
 pub mod calls;
+mod chat;
 pub mod contacts;
+mod index;
 pub mod messages;
 pub mod notes;
 mod notes_table;
+pub mod photos;
+pub mod safari;
+pub mod voice_memos;
 pub mod voicemail;
+pub mod whatsapp;
 
 /// What `export` can write. Variant order is run order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
@@ -27,47 +34,80 @@ pub enum Data {
     Calls,
     Voicemail,
     Notes,
+    Whatsapp,
+    #[value(name = "voice-memos")]
+    VoiceMemos,
+    Safari,
+    Photos,
+}
+
+/// One data type's exporter. The trait is the whole interface `run` and the size estimate use.
+pub trait Exporter {
+    /// The CLI value and the folder name under OUT.
+    fn name(&self) -> &'static str;
+    /// DOMAIN/PATH of the database. No such file entry = not in this backup.
+    fn db(&self) -> &'static str;
+    /// DOMAIN/PATH prefixes of every file this exporter reads. The estimate adds up their sizes.
+    fn reads(&self) -> &'static [&'static str];
+    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String>;
 }
 
 impl Data {
-    /// The CLI value, and the folder name under OUT.
-    pub fn name(&self) -> String {
-        self.to_possible_value().expect("no skipped variants").get_name().to_string()
-    }
-
-    /// The database's DOMAIN/PATH in the backup.
-    pub fn db(&self) -> &'static str {
+    pub fn exporter(&self) -> &'static dyn Exporter {
         match self {
-            Data::Contacts => "HomeDomain/Library/AddressBook/AddressBook.sqlitedb",
-            Data::Messages => "HomeDomain/Library/SMS/sms.db",
-            Data::Calendar => "HomeDomain/Library/Calendar/Calendar.sqlitedb",
-            Data::Calls => "HomeDomain/Library/CallHistoryDB/CallHistory.storedata",
-            Data::Voicemail => "HomeDomain/Library/Voicemail/voicemail.db",
-            Data::Notes => "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite",
+            Data::Contacts => &contacts::Contacts,
+            Data::Messages => &messages::Messages,
+            Data::Calendar => &calendar::Calendar,
+            Data::Calls => &calls::Calls,
+            Data::Voicemail => &voicemail::Voicemail,
+            Data::Notes => &notes::Notes,
+            Data::Whatsapp => &whatsapp::Whatsapp,
+            Data::VoiceMemos => &voice_memos::VoiceMemos,
+            Data::Safari => &safari::Safari,
+            Data::Photos => &photos::Photos,
         }
     }
 
-    fn export(&self, src: &Source, out: &Path, names: &Names) -> Result<String> {
-        match self {
-            Data::Contacts => contacts::export(src, out, names),
-            Data::Messages => messages::export(src, out, names),
-            Data::Calendar => calendar::export(src, out, names),
-            Data::Calls => calls::export(src, out, names),
-            Data::Voicemail => voicemail::export(src, out, names),
-            Data::Notes => notes::export(src, out, names),
-        }
+    /// Photos can be hundreds of GB, so `--all` leaves them out: the user names them.
+    pub fn in_all(&self) -> bool {
+        *self != Data::Photos
     }
 }
 
-/// Write each selected data type to OUT/<data>. One that fails does not stop the others.
-pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
-    let mut sel = if data.is_empty() { Data::value_variants().to_vec() } else { data.to_vec() };
+/// Bytes of the files `e` reads, from the entry list alone. None when its database is not in the backup.
+/// ponytail: counts every file under the prefixes, so it is high when an export skips files.
+fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
+    let files =
+        || src.entries().iter().filter(|x| x.kind == "file").map(|x| (format!("{}/{}", x.domain, x.path), x.size));
+    if !files().any(|(n, _)| n == e.db()) {
+        return None;
+    }
+    Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
+}
+
+/// Print the size estimate, then write each selected data type to OUT/<data>.
+/// One that fails does not stop the others. With `estimate_only`, stop after the estimate.
+/// With `all`, the estimate also shows the size of each type that `--all` leaves out.
+pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool) -> Result<()> {
+    let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
     // Decide from the manifest alone, so a backup with nothing to export is refused before any decrypt or write.
-    let has = |d: &Data| src.entries().iter().any(|e| e.kind == "file" && format!("{}/{}", e.domain, e.path) == d.db());
-    if !sel.iter().any(has) {
-        let names: Vec<_> = sel.iter().map(Data::name).collect();
+    let sizes: Vec<_> = sel.iter().map(|d| estimate(src, d.exporter())).collect();
+    println!("estimate (from the backup list, can be a little high):");
+    for (d, size) in sel.iter().zip(&sizes) {
+        println!("  {:<10} {}", d.exporter().name(), size.map_or("not in this backup".into(), human));
+    }
+    println!("  {:<10} {}", "total", human(sizes.iter().flatten().sum()));
+    for d in Data::value_variants().iter().filter(|d| all && !d.in_all()) {
+        let size = estimate(src, d.exporter()).map_or("not in this backup".into(), human);
+        println!("  {:<10} not in --all ({size})", d.exporter().name());
+    }
+    if estimate_only {
+        return Ok(());
+    }
+    if sizes.iter().all(Option::is_none) {
+        let names: Vec<_> = sel.iter().map(|d| d.exporter().name()).collect();
         bail!("nothing to export: this backup has no {}", names.join(", "));
     }
     let names = contacts::names(src).unwrap_or_else(|e| {
@@ -75,9 +115,10 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
         Names::default()
     });
     let mut failed = 0;
-    for d in sel {
-        let (name, dir) = (d.name(), out.join(d.name()));
-        if !has(&d) {
+    for (d, size) in sel.iter().zip(&sizes) {
+        let e = d.exporter();
+        let (name, dir) = (e.name(), out.join(e.name()));
+        if size.is_none() {
             println!("{name}: not in this backup");
             continue;
         }
@@ -86,7 +127,7 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
             failed += 1;
             continue;
         }
-        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| d.export(src, &dir, &names));
+        let res = fs::create_dir_all(&dir).map_err(Into::into).and_then(|_| e.export(src, &dir, &names));
         match res {
             Ok(summary) => {
                 println!("{name}: {summary}");
@@ -100,11 +141,26 @@ pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
             }
         }
     }
+    // ponytail: an index error is printed but does not fail the run, because the exports it would
+    // list are already complete on disk. Ceiling: exit 0 can hide a stale index. Upgrade: count it in `failed`.
+    if let Err(e) = index::write_index(out) {
+        eprintln!("index: FAIL {e:#}");
+    }
     println!("done -> {}", out.display());
     if failed > 0 {
         bail!("{failed} data type(s) failed");
     }
     Ok(())
+}
+
+/// Decimal units, like Finder. Below GB the units are small enough that decimals are noise.
+fn human(bytes: u64) -> String {
+    let units = ["B", "kB", "MB", "GB", "TB"];
+    let i = (0..units.len()).rev().find(|&i| bytes >= 1000u64.pow(i as u32)).unwrap_or(0);
+    match i < 3 {
+        true => format!("{} {}", bytes / 1000u64.pow(i as u32), units[i]),
+        false => format!("{:.1} {}", bytes as f64 / 1000f64.powi(i as i32), units[i]),
+    }
 }
 
 /// One path component from untrusted text: no separators, no control characters, never `.` or `..`.
@@ -127,17 +183,25 @@ pub fn safe_name(s: &str) -> String {
 pub struct Copies {
     pub missing: usize,
     pub failed: usize,
+    full: bool,
 }
 
 impl Copies {
     /// Copy DOMAIN/PATH `name` to `dest`. No name, or no bytes in the source, counts as missing.
     /// A read or decrypt error counts as failed and prints `what` with the error kind only:
-    /// the error text can hold a path. The run goes on either way.
+    /// the error text can hold a path. The run goes on either way, unless the disk is full:
+    /// then no more copies are tried, and `check` stops the export.
     pub fn copy(&mut self, src: &Source, name: Option<&str>, dest: &Path, what: impl Display) -> bool {
+        if self.full {
+            self.failed += 1;
+            return false;
+        }
         match name.map(|n| src.copy_to(n, dest)) {
             Some(Ok(true)) => true,
             Some(Err(e)) => {
-                let kind = e.root_cause().downcast_ref::<std::io::Error>().map(|e| format!("{:?}", e.kind()));
+                let io = e.root_cause().downcast_ref::<std::io::Error>();
+                self.full = io.is_some_and(disk_full);
+                let kind = io.map(|e| format!("{:?}", e.kind()));
                 eprintln!("{what}: {}", kind.as_deref().unwrap_or("cannot read or decrypt"));
                 self.failed += 1;
                 false
@@ -148,6 +212,24 @@ impl Copies {
             }
         }
     }
+
+    /// Err once a copy found the disk full. A half export is of no use, and `run` removes its folder.
+    pub fn check(&self) -> Result<()> {
+        if self.full {
+            bail!("the disk is full");
+        }
+        Ok(())
+    }
+}
+
+/// True when the error means no space is left on the disk or under the user's quota.
+fn disk_full(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
+}
+
+/// One plain path component from an untrusted database: not empty, `.` or `..`, and no `/`.
+pub fn plain(s: &str) -> bool {
+    !matches!(s, "" | "." | "..") && !s.contains('/')
 }
 
 /// Plaintext: owner only, and never over an existing file.
@@ -156,6 +238,25 @@ pub fn write(path: &Path, s: &str) -> Result<fs::File> {
     let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
     f.write_all(s.as_bytes())?;
     Ok(f)
+}
+
+/// Writes `{"version": 1, ...body}` pretty-printed with a final newline.
+pub fn write_json(path: &Path, body: &impl Serialize) -> Result<()> {
+    #[derive(Serialize)]
+    struct Versioned<'a, T> {
+        version: u32,
+        #[serde(flatten)]
+        body: &'a T,
+    }
+    let mut s = serde_json::to_string_pretty(&Versioned { version: 1, body })?;
+    s.push('\n');
+    write(path, &s)?;
+    Ok(())
+}
+
+/// RFC 3339 in local time with offset, to the second. None stays None (JSON null).
+pub fn rfc3339(d: Option<DateTime<Utc>>) -> Option<String> {
+    d.map(|d| d.with_timezone(&Local).to_rfc3339_opts(SecondsFormat::Secs, false))
 }
 
 /// A path component as a relative URL. `safe_name` already removed `/`; these are the characters
@@ -169,6 +270,15 @@ pub fn href(name: &str) -> String {
         }
     }
     s
+}
+
+/// A SQLite number as f64. Core Data stores dates as REAL and flags as INTEGER.
+pub fn num(v: &rusqlite::types::Value) -> Option<f64> {
+    match v {
+        rusqlite::types::Value::Integer(i) => Some(*i as f64),
+        rusqlite::types::Value::Real(f) => Some(*f),
+        _ => None,
+    }
 }
 
 /// Cocoa time: seconds since 2001-01-01 UTC. None when the value is not a date (NaN, or past chrono's range).
@@ -228,6 +338,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_data_has_its_exporter() {
+        for d in Data::value_variants() {
+            let e = d.exporter();
+            let cli = d.to_possible_value().unwrap();
+            assert_eq!(e.name(), cli.get_name());
+            assert!(e.reads().iter().any(|p| e.db().starts_with(p)), "{}: reads() must cover db()", e.name());
+        }
+    }
+
+    #[test]
+    fn json_has_version_first() {
+        #[derive(serde::Serialize)]
+        struct B {
+            calls: Vec<u8>,
+        }
+        let dir = std::env::temp_dir().join(format!("ibt-json-{}", std::process::id()));
+        let p = dir.join("x.json");
+        write_json(&p, &B { calls: vec![1] }).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"version\": 1,\n  \"calls\": [\n    1\n  ]\n}\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(human(0), "0 B");
+        assert_eq!(human(999), "999 B");
+        assert_eq!(human(1_000), "1 kB");
+        assert_eq!(human(140_000_000), "140 MB");
+        assert_eq!(human(1_234_567_890), "1.2 GB");
+        assert_eq!(human(76_000_000_000), "76.0 GB");
+        assert_eq!(human(2_000_000_000_000), "2.0 TB");
+    }
+
+    #[test]
     fn safe_name_contains_paths() {
         assert_eq!(safe_name("../etc/passwd"), ".._etc_passwd");
         assert_eq!(safe_name(".."), "_");
@@ -262,5 +406,15 @@ mod tests {
         assert_eq!(cocoa(86400.5).unwrap().to_rfc3339(), "2001-01-02T00:00:00.500+00:00");
         assert_eq!(cocoa(1e15), None);
         assert_eq!(cocoa(f64::NAN), None);
+    }
+
+    #[test]
+    fn disk_full_errors() {
+        use std::io::{Error, ErrorKind};
+        assert!(disk_full(&Error::from_raw_os_error(libc::ENOSPC)));
+        assert!(disk_full(&Error::from_raw_os_error(libc::EDQUOT)));
+        assert!(disk_full(&Error::from(ErrorKind::StorageFull)));
+        assert!(!disk_full(&Error::from(ErrorKind::NotFound)));
+        assert!(!disk_full(&Error::from_raw_os_error(libc::EIO)));
     }
 }
