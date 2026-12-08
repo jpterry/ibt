@@ -1405,7 +1405,7 @@ fn export_contacts_json() {
 fn export_calendar() {
     let t = Tmp::new("export-calendar");
     let out = export_both(&t, &["calendar"]);
-    assert_eq!(list(&out.join("calendar")), ["Orphaned.ics", "Work-1.ics"]);
+    assert_eq!(list(&out.join("calendar")), ["Orphaned.ics", "Orphaned.json", "Work-1.ics", "Work-1.json"]);
     // An event whose calendar row is gone is kept, in its own file.
     let lost = fs::read_to_string(out.join("calendar/Orphaned.ics")).unwrap();
     assert!(lost.contains("UID:lost-uid\r\n") && lost.contains("SUMMARY:Lost\r\n"), "{lost}");
@@ -1471,6 +1471,43 @@ fn export_calendar_all_day_moved_occurrence() {
     let ics = fs::read_to_string(out.join("calendar/Work-1.ics")).unwrap();
     // RECURRENCE-ID has the type of DTSTART.
     assert!(ics.contains("RECURRENCE-ID;VALUE=DATE:20240308\r\n"), "{ics}");
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("calendar/Work-1.json")).unwrap()).unwrap();
+    assert_eq!(json["events"][1]["recurrence_id"], "2024-03-08");
+}
+
+#[test]
+fn export_calendar_json() {
+    let t = Tmp::new("export-calendar-json");
+    let out = export_both(&t, &["calendar"]);
+    for stem in ["Orphaned", "Work-1"] {
+        let ics = fs::read_to_string(out.join(format!("calendar/{stem}.ics"))).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(out.join(format!("calendar/{stem}.json"))).unwrap()).unwrap();
+        assert_eq!(json["version"], 1);
+        let events = json["events"].as_array().unwrap();
+        assert_eq!(events.len(), ics.matches("BEGIN:VEVENT").count());
+        for e in events {
+            let uid = format!("UID:{}\r\n", e["uid"].as_str().unwrap());
+            assert!(ics.contains(&uid), "{uid}");
+        }
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(out.join("calendar/Work-1.json")).unwrap()).unwrap();
+    assert_eq!(json["calendar"], "Work");
+    let events = json["events"].as_array().unwrap();
+    let all_day = events.iter().find(|e| e["all_day"] == true).unwrap();
+    assert_eq!(all_day["start"].as_str().unwrap().len(), 10);
+    // The last day as iOS stores it, not the day after.
+    assert_eq!(all_day["end"], all_day["start"]);
+    let timed = events.iter().find(|e| e["uid"] == "dentist-uid" && e["recurrence_id"].is_null()).unwrap();
+    assert_eq!(timed["start"], "2024-03-01T14:00:00+00:00");
+    let moved = events.iter().find(|e| e["uid"] == "dentist-uid" && e["recurrence_id"].is_string()).unwrap();
+    assert_eq!(moved["location"], "Clinic, 1 Main St");
+    assert_eq!(moved["recurrence_id"], "2024-03-15T14:00:00+00:00");
+    let weekly = events.iter().find(|e| e["recurrence"]["frequency"] == "weekly").unwrap();
+    assert_eq!(weekly["recurrence"]["count"], 4);
+    assert!(weekly["recurrence"]["until"].is_null());
 }
 
 #[test]

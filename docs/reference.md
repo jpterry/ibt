@@ -207,7 +207,7 @@ ibt -b "$O" export "$O/exports" --all
 |---|---|---|
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` |
 | `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html`, one folder per conversation |
-| `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics`, one per calendar |
+| `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics` and `.json`, one pair per calendar |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
@@ -286,6 +286,8 @@ Known limits:
 Output: one iCalendar file per calendar that has events, `calendar/<title>-<id>.ics`. `<id>` is the calendar's row number, so two calendars with the same title do not collide. An event whose calendar row is missing goes to `calendar/Orphaned.ics`, and that file counts as a calendar. The summary line also counts skipped events: the start date is missing or not a date, or an all-day end date is out of range.
 
 Fields: UID, summary, description, location (with its address), URL, start and end, and the recurrence. Times are UTC. An all-day event gets dates, and its end is the day after the last day, as iCalendar wants. A moved occurrence of a repeating event is its own event with `RECURRENCE-ID` and the UID of the series. For an all-day event, `RECURRENCE-ID` is a date. Hidden events are left out. Events are sorted by start. `DTSTAMP` is the start time, so the same backup always gives the same file.
+
+JSON: each `.ics` has a `.json` file with the same name, such as `calendar/Work-1.json` and `calendar/Orphaned.json`. It is `{"version": 1, "calendar": "<title>", "events": [...]}`, with the events in the `.ics` order. Each event has `uid`, `summary`, `description`, `location`, `url`, `all_day`, `start`, `end`, `recurrence_id` and `recurrence`. `location` is the place and address, joined as in the `.ics`. Timed events use RFC 3339 for `start`, `end` and `recurrence_id`. All-day events use `YYYY-MM-DD`. For an all-day event, `end` is the last day as iOS stores it, not the day after that the `.ics` uses. `end` and `recurrence_id` are `null` when missing. `recurrence` is `null` or `{frequency, interval, count, until}`. `frequency` is `daily`, `weekly`, `monthly` or `yearly`. `count` and `until` are `null` when unset, and `until` is `null` when `count` is set. `until` follows the date type of `start`.
 
 Known limits:
 
