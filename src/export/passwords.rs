@@ -16,6 +16,9 @@ use serde::Serialize;
 use super::{Exporter, Names, csv_row, write, write_json};
 use crate::{keybag::ClassKeys, source::Source};
 
+/// The access group of the passwords saved in Safari and the Passwords app.
+const PASSWORDS_APP: &str = "com.apple.password-manager";
+
 const KEYCHAIN: &str = "KeychainDomain/keychain-backup.plist";
 
 #[derive(Serialize)]
@@ -55,15 +58,23 @@ impl Exporter for Passwords<'_> {
         eprintln!("passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.");
         let Some(bytes) = src.read(KEYCHAIN) else { return Ok("not in this backup".into()) };
         let kc: plist::Dictionary = plist::from_bytes(&bytes).context("read the keychain")?;
-        let (mut rows, mut n_device_only, mut unreadable, mut not_text) = (vec![], 0, 0, 0);
+        let (mut rows, mut n_device_only, mut unreadable, mut not_text, mut other_app) = (vec![], 0, 0, 0, 0);
         // ponytail: `genp` (app tokens and other app secrets) is not exported. It has no URL to import by.
         for item in kc.get("inet").and_then(Value::as_array).into_iter().flatten() {
             let data = item.as_dictionary().and_then(|d| d.get("v_Data")).and_then(Value::as_data).unwrap_or_default();
             match decrypt(data, keys) {
-                Some(plain) => match password(&attrs(&plain)) {
-                    Some(p) => rows.push(p),
-                    None => not_text += 1,
-                },
+                Some(plain) => {
+                    let a = attrs(&plain);
+                    // Other apps keep their own logins and tokens in `inet` items too. Only the
+                    // Passwords app group holds the passwords a person saved.
+                    if a.get("agrp") != Some(&PASSWORDS_APP.as_bytes()) {
+                        other_app += 1;
+                    } else if let Some(p) = password(&a) {
+                        rows.push(p);
+                    } else {
+                        not_text += 1;
+                    }
+                }
                 None if device_only(data) => n_device_only += 1,
                 None => unreadable += 1,
             }
@@ -77,6 +88,9 @@ impl Exporter for Passwords<'_> {
         write(&out.join("passwords.csv"), &csv)?;
         write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;
         let mut s = format!("{} passwords ({n_device_only} this-device-only skipped)", rows.len());
+        if other_app > 0 {
+            s += &format!(", {other_app} from other apps skipped");
+        }
         if not_text > 0 {
             s += &format!(", {not_text} not text skipped");
         }

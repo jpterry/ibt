@@ -628,12 +628,13 @@ passwords/passwords.json   the same passwords as JSON
 - One row per website password (`inet` item), sorted by title, then user name. `Title` is the host. `URL` is built from the protocol, host, port and path, for example `https://example.com` or `http://example.com:8080/login`. `Notes` is the item comment, often empty. `OTPAuth` is always empty.
 - Items that are "this device only" (classes 9 to 12) are skipped and counted. Their class keys also need the device key, which is never in a backup.
 - Not exported: app passwords and tokens (`genp`), Wi-Fi passwords, certificates, keys and verification codes.
+- Only the passwords that you saved in Safari or the Passwords app are exported (access group `com.apple.password-manager`). Other apps keep their own logins and tokens in website items too. ibt skips and counts them as `from other apps`.
 - Some website items hold a token, not a password: their secret is binary data, such as a binary plist. A password manager cannot import them, so ibt skips and counts them as `not text`.
 - ibt reads keychain items of version 3, the version that current iOS writes to a backup. An item of another version, or one that does not decrypt, is counted as `could not be read`.
 
 JSON: `{"version": 1, "passwords": [{title, url, username, password, notes}]}`.
 
-The summary line is `<n> passwords (<d> this-device-only skipped)`. Skipped tokens add `, <k> not text skipped`. When some items could not be read, it ends with `, <f> could not be read`. It never shows a host, a user name or a password.
+The summary line is `<n> passwords (<d> this-device-only skipped)`. Items from other apps add `, <a> from other apps skipped`. Skipped tokens add `, <k> not text skipped`. When some items could not be read, it ends with `, <f> could not be read`. It never shows a host, a user name or a password.
 
 ### photos
 

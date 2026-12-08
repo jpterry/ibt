@@ -168,13 +168,19 @@ fn version(v: u32, mut item: Value) -> Value {
     item
 }
 
-/// A website password (`inet`) with fake values only.
+/// A website password (`inet`) saved in the Passwords app, with fake values only.
 fn inet(class: u32, host: &str, user: &str, pass: &str, ptcl: &[u8; 4], port: u32, path: &str) -> Value {
+    inet_in("com.apple.password-manager", class, host, user, pass, ptcl, port, path)
+}
+
+/// An `inet` item in the access group `agrp`.
+#[allow(clippy::too_many_arguments)]
+fn inet_in(agrp: &str, class: u32, host: &str, user: &str, pass: &str, ptcl: &[u8; 4], port: u32, path: &str) -> Value {
     let s = |v: &str| der(0x0c, v.as_bytes());
     keychain_item(
         class,
         &[
-            ("agrp", s("com.apple.cfnetwork")),
+            ("agrp", s(agrp)),
             ("cdat", der(0x18, b"20240301100000.000Z")),
             ("srvr", s(host)),
             ("acct", s(user)),
@@ -916,6 +922,27 @@ fn contents() -> Vec<(String, Item)> {
                         version(4, inet(6, "new.example.test", "fake-user-4", "fake-pass-four", b"htps", 0, "")),
                         // A token, not a password: its secret is binary (here a plist header and control bytes).
                         inet(7, "token.example.test", "fake-user-5", "bplist00\u{0}\u{1}fake-token", b"htps", 0, ""),
+                        // Another app's login: not a password the user saved in the Passwords app.
+                        inet_in(
+                            "ABCDE12345.com.example.app",
+                            6,
+                            "app.example.test",
+                            "fake-user-6",
+                            "fake-pass-six",
+                            b"htps",
+                            0,
+                            "",
+                        ),
+                        inet_in(
+                            "com.apple.cfnetwork",
+                            6,
+                            "auth.example.test",
+                            "fake-user-7",
+                            "fake-pass-seven",
+                            b"htps",
+                            0,
+                            "",
+                        ),
                     ]),
                 ),
             ])),
@@ -1467,7 +1494,7 @@ fn audit_backup_and_export() {
     ok(&b, &["extract", out.to_str().unwrap()]);
     for dir in [&b, &out] {
         let a = ok(dir, &["audit", "--all"]);
-        assert!(a.contains("6 items. 2 are \"this device only\""), "{a}");
+        assert!(a.contains("8 items. 2 are \"this device only\""), "{a}");
         assert!(a.contains(MANAGED), "{a}");
         assert!(a.contains("com.gone.app"), "orphan app data: {a}");
         assert!(a.contains("IsSupervised"), "{a}");
@@ -2577,7 +2604,7 @@ fn export_passwords() {
         );
         assert!(
             text.contains(
-                "passwords: 2 passwords (1 this-device-only skipped), 1 not text skipped, 1 could not be read\n"
+                "passwords: 2 passwords (1 this-device-only skipped), 2 from other apps skipped, 1 not text skipped, 1 could not be read\n"
             ),
             "{text}"
         );
