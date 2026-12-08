@@ -7,7 +7,7 @@ use chrono::{DateTime, Local, Utc};
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, rfc3339, safe_name, write, write_json};
+use super::{Copies, Exporter, Names, cocoa, csv_row, csv_time, num, plain, rfc3339, safe_name, write, write_json};
 use crate::source::Source;
 
 const DIR: &str = "AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings";
@@ -88,12 +88,9 @@ impl Exporter for VoiceMemos {
             });
         }
         let mut csv = csv_row(&["date", "title", "duration_s", "file"]);
-        csv.push('\n');
         for ((date, ..), m) in list.iter().zip(&voice_memos) {
-            let when =
-                date.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+            let when = csv_time(*date);
             csv.push_str(&csv_row(&[&when, &m.title, &m.duration_s.to_string(), m.file.as_deref().unwrap_or("")]));
-            csv.push('\n');
         }
         write(&out.join("voice-memos.csv"), &csv)?;
         write_json(&out.join("voice-memos.json"), &MemosFile { voice_memos })?;

@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, csv_row, num, rfc3339, safe_name, write, write_json};
+use super::{Copies, Exporter, Names, csv_row, csv_time, num, rfc3339, safe_name, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/Voicemail/voicemail.db";
@@ -87,18 +87,16 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
         });
     }
     let mut csv = csv_row(&["date", "number", "name", "duration_s", "trashed", "file"]);
-    csv.push('\n');
     for ((date, ..), m) in list.iter().zip(&voicemails) {
-        let when = date.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+        let when = csv_time(*date);
         csv.push_str(&csv_row(&[
             &when,
             &m.number,
             &m.name,
             &m.duration_s.to_string(),
-            if m.trashed { "yes" } else { "no" },
+            yes_no(m.trashed),
             m.file.as_deref().unwrap_or(""),
         ]));
-        csv.push('\n');
     }
     write(&out.join("voicemail.csv"), &csv)?;
     write_json(&out.join("voicemail.json"), &VoicemailFile { voicemails })?;

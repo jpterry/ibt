@@ -3,11 +3,11 @@
 use std::path::Path;
 
 use anyhow::Result;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use rusqlite::types::Value;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, csv_row, num, rfc3339, write, write_json};
+use super::{Exporter, Names, cocoa, csv_row, csv_time, num, rfc3339, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/CallHistoryDB/CallHistory.storedata";
@@ -87,12 +87,10 @@ fn export(src: &Source, out: &Path, names: &Names) -> Result<String> {
     calls.sort_by_key(|(d, pk, _)| (d.is_none(), *d, *pk));
     let undated = calls.iter().filter(|c| c.0.is_none()).count();
     let mut csv = csv_row(&["date", "direction", "answered", "duration_s", "type", "number", "name"]);
-    csv.push('\n');
     for (d, _, c) in &calls {
-        let when = d.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
-        let answered = if c.answered { "yes" } else { "no" };
+        let when = csv_time(*d);
+        let answered = yes_no(c.answered);
         csv.push_str(&csv_row(&[&when, c.direction, answered, &c.duration_s.to_string(), &c.kind, &c.number, &c.name]));
-        csv.push('\n');
     }
     write(&out.join("calls.csv"), &csv)?;
     write_json(&out.join("calls.json"), &CallsFile { calls: calls.iter().map(|c| &c.2).collect() })?;

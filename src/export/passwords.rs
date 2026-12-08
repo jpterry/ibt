@@ -102,7 +102,6 @@ impl Exporter for Passwords<'_> {
         let mut csv = String::from("Title,URL,Username,Password,Notes,OTPAuth\n");
         for p in &rows {
             csv += &csv_row(&[&p.title, &p.url, &p.username, &p.password, &p.notes, ""]);
-            csv.push('\n');
         }
         write(&out.join("passwords.csv"), &csv)?;
         write_json(&out.join("passwords.json"), &PasswordsFile { passwords: &rows })?;

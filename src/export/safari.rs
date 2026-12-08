@@ -4,11 +4,10 @@
 use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
-use chrono::Local;
 use serde::Serialize;
 
 use super::notes::safe_url;
-use super::{Exporter, Names, cocoa, csv_row, rfc3339, write, write_json};
+use super::{Exporter, Names, cocoa, csv_row, csv_time, rfc3339, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
@@ -57,7 +56,6 @@ fn history(src: &Source, out: &Path) -> Result<Option<usize>> {
          JOIN history_items i ON i.id = v.history_item ORDER BY v.visit_time, v.id",
     )?;
     let mut csv = csv_row(&["date", "title", "url", "loaded"]);
-    csv.push('\n');
     let mut visits = Vec::new();
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
@@ -65,9 +63,8 @@ fn history(src: &Source, out: &Path) -> Result<Option<usize>> {
         let title = r.get::<_, Option<String>>(1)?.unwrap_or_default();
         let url = r.get::<_, Option<String>>(2)?.unwrap_or_default();
         let loaded = r.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0;
-        let date = when.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
-        csv.push_str(&csv_row(&[&date, &title, &url, if loaded { "yes" } else { "no" }]));
-        csv.push('\n');
+        let date = csv_time(when);
+        csv.push_str(&csv_row(&[&date, &title, &url, yes_no(loaded)]));
         visits.push(Visit { date: rfc3339(when), title, url, loaded });
     }
     write(&out.join("history.csv"), &csv)?;

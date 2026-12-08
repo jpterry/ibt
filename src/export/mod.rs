@@ -314,13 +314,23 @@ pub fn cocoa(secs: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(978_307_200 + whole as i64, ((secs - whole) * 1e9) as u32)
 }
 
-/// One CSV line, no newline. A field with `,`, `"` or a line break is quoted, inner quotes doubled.
+/// One CSV line with its newline. A field with `,`, `"` or a line break is quoted, inner quotes doubled.
 pub fn csv_row(fields: &[&str]) -> String {
     let quote = |f: &str| match f.contains([',', '"', '\n', '\r']) {
         true => format!("\"{}\"", f.replace('"', "\"\"")),
         false => f.to_string(),
     };
-    fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(",")
+    fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(",") + "\n"
+}
+
+/// A CSV time cell: local time, to the second. None is an empty cell.
+pub fn csv_time(d: Option<DateTime<Utc>>) -> String {
+    d.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default()
+}
+
+/// A CSV boolean cell.
+pub fn yes_no(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
 }
 
 /// RFC 6350 and RFC 5545 TEXT escapes.
@@ -418,10 +428,10 @@ mod tests {
 
     #[test]
     fn csv_quoting() {
-        assert_eq!(csv_row(&["a", "b c", ""]), "a,b c,");
-        assert_eq!(csv_row(&["a,b"]), "\"a,b\"");
-        assert_eq!(csv_row(&["say \"hi\""]), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_row(&["x\ny", "z\rw"]), "\"x\ny\",\"z\rw\"");
+        assert_eq!(csv_row(&["a", "b c", ""]), "a,b c,\n");
+        assert_eq!(csv_row(&["a,b"]), "\"a,b\"\n");
+        assert_eq!(csv_row(&["say \"hi\""]), "\"say \"\"hi\"\"\"\n");
+        assert_eq!(csv_row(&["x\ny", "z\rw"]), "\"x\ny\",\"z\rw\"\n");
     }
 
     #[test]

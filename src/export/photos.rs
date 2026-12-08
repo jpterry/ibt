@@ -12,7 +12,7 @@ use chrono::{DateTime, FixedOffset, Local, SecondsFormat, Utc};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, safe_name, write, write_json};
+use super::{Copies, Exporter, Names, cocoa, csv_row, num, plain, safe_name, write, write_json, yes_no};
 use crate::source::Source;
 
 const MEDIA: &str = "CameraRollDomain/Media";
@@ -158,7 +158,6 @@ impl Exporter for Photos {
             "hidden",
             "deleted",
         ]));
-        csv.push('\n');
         for r in &list {
             // The photo's own wall clock when iOS kept its offset, else this computer's.
             let when = r.date.map(|d| match r.offset {
@@ -214,10 +213,9 @@ impl Exporter for Photos {
                 &n(p.latitude),
                 &n(p.longitude),
                 &p.albums.join("; "),
-                if p.hidden { "yes" } else { "no" },
-                if p.deleted { "yes" } else { "no" },
+                yes_no(p.hidden),
+                yes_no(p.deleted),
             ]));
-            csv.push('\n');
             photos.push(p);
         }
         write(&out.join("photos.csv"), &csv)?;

@@ -8,11 +8,11 @@ use std::{
 };
 
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveDate, SecondsFormat, Utc};
+use chrono::{Local, NaiveDate, SecondsFormat};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, csv_row, rfc3339, safari::esc, write, write_json};
+use super::{Exporter, Names, cocoa, csv_row, csv_time, rfc3339, safari::esc, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HealthDomain/Health/healthdb_secure.sqlite";
@@ -216,10 +216,6 @@ fn round(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
 }
 
-fn local(d: Option<DateTime<Utc>>, fmt: &str) -> String {
-    d.map(|d| d.with_timezone(&Local).format(fmt).to_string()).unwrap_or_default()
-}
-
 /// The sample file pair of one type, opened at its first row. The JSON is written as it streams,
 /// in the layout of `write_json`: a large type does not fit in memory as one string.
 struct Files {
@@ -292,8 +288,7 @@ fn samples(
                 n: 0,
             }),
         };
-        let fmt = "%Y-%m-%d %H:%M:%S";
-        writeln!(f.csv, "{}", csv_row(&[&local(start, fmt), &local(end, fmt), &text, unit, source]))?;
+        write!(f.csv, "{}", csv_row(&[&csv_time(start), &csv_time(end), &text, unit, source]))?;
         let s = Sample { start: rfc3339(start), end: rfc3339(end), value, source };
         let item = serde_json::to_string_pretty(&s)?.replace('\n', "\n    ");
         write!(f.json, "{}\n    {item}", if f.n == 0 { "" } else { "," })?;
@@ -316,7 +311,6 @@ fn daily(out: &Path, days: BTreeMap<NaiveDate, Day>) -> Result<()> {
         "exercise_min",
         "resting_heart_rate",
     ]);
-    csv.push('\n');
     let mut rows = Vec::new();
     for (date, d) in days {
         // ponytail: the source with the highest total that day, so a phone and a watch that both count
@@ -327,7 +321,6 @@ fn daily(out: &Path, days: BTreeMap<NaiveDate, Day>) -> Result<()> {
         let n = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
         let date = date.format("%Y-%m-%d").to_string();
         csv.push_str(&csv_row(&[&date, &n(s[0]), &n(s[1]), &n(s[2]), &n(s[3]), &n(s[4]), &n(hr)]));
-        csv.push('\n');
         rows.push(DayRow {
             date,
             steps: s[0],
@@ -408,7 +401,6 @@ fn workouts(db: &Connection, out: &Path, sources: &HashMap<i64, String>, with_ro
     ))?;
     let mut csv =
         csv_row(&["start", "end", "duration_s", "activity", "distance_m", "energy_kcal", "source", "indoor", "route"]);
-    csv.push('\n');
     let (mut list, mut used, mut n_routes) = (Vec::new(), HashSet::new(), 0);
     let mut rows = q.query([])?;
     while let Some(r) = rows.next()? {
@@ -419,7 +411,8 @@ fn workouts(db: &Connection, out: &Path, sources: &HashMap<i64, String>, with_ro
         let duration = r.get::<_, Option<f64>>(5)?.or_else(|| Some((end? - start?).num_seconds() as f64));
         let mut route = None;
         if let Some(&series) = routes.get(&id) {
-            let stamp = start.map_or("unknown-date".into(), |d| local(Some(d), "%Y-%m-%d_%H%M%S"));
+            let stamp =
+                start.map_or("unknown-date".into(), |d| d.with_timezone(&Local).format("%Y-%m-%d_%H%M%S").to_string());
             let mut file = format!("routes/{stamp}-{activity}.gpx");
             // Two workouts can start in the same second.
             if !used.insert(file.clone()) {
@@ -442,19 +435,17 @@ fn workouts(db: &Connection, out: &Path, sources: &HashMap<i64, String>, with_ro
             route,
         };
         let n = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
-        let fmt = "%Y-%m-%d %H:%M:%S";
         csv.push_str(&csv_row(&[
-            &local(start, fmt),
-            &local(end, fmt),
+            &csv_time(start),
+            &csv_time(end),
             &n(w.duration_s),
             &w.activity,
             &n(w.distance_m),
             &n(w.energy_kcal),
             &w.source,
-            if w.indoor { "yes" } else { "no" },
+            yes_no(w.indoor),
             w.route.as_deref().unwrap_or(""),
         ]));
-        csv.push('\n');
         list.push(w);
     }
     write(&out.join("workouts.csv"), &csv)?;
