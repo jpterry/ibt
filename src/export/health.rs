@@ -12,7 +12,7 @@ use chrono::{Local, NaiveDate, SecondsFormat};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, csv_row, csv_time, rfc3339, safari::esc, write, write_json, yes_no};
+use super::{Exporter, Names, cocoa, csv_row, csv_time, has_tables, rfc3339, safari::esc, write, write_json, yes_no};
 use crate::source::Source;
 
 const DB: &str = "HealthDomain/Health/healthdb_secure.sqlite";
@@ -489,18 +489,13 @@ impl Exporter for Health {
             types += (n > 0) as usize;
         }
         daily(out, days)?;
-        // Older iOS versions do not have every table.
-        let has = |tables: &[&str]| -> Result<bool> {
-            let q = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1";
-            for t in tables {
-                if db.query_row(q, [t], |r| r.get::<_, i64>(0))? == 0 {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        };
-        let w = match has(&["workouts", "workout_activities", "workout_statistics"])? {
-            true => Some(workouts(&db, out, &sources, has(&["associations", "data_series", "location_series_data"])?)?),
+        let w = match has_tables(&db, &["workouts", "workout_activities", "workout_statistics"])? {
+            true => Some(workouts(
+                &db,
+                out,
+                &sources,
+                has_tables(&db, &["associations", "data_series", "location_series_data"])?,
+            )?),
             false => None,
         };
         let known: Vec<String> = TYPES.iter().map(|t| t.0).chain([WORKOUT, ROUTE]).map(|i| i.to_string()).collect();

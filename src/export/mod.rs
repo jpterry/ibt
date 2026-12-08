@@ -296,6 +296,17 @@ pub fn href(name: &str) -> String {
     s
 }
 
+/// True when the database has every one of `tables`. Older iOS versions lack some.
+pub fn has_tables(db: &rusqlite::Connection, tables: &[&str]) -> Result<bool> {
+    let q = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1";
+    for t in tables {
+        if db.query_row(q, [t], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A SQLite number as f64. Core Data stores dates as REAL and flags as INTEGER.
 pub fn num(v: &rusqlite::types::Value) -> Option<f64> {
     match v {

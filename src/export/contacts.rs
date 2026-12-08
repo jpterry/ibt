@@ -8,7 +8,7 @@ use rusqlite::Connection;
 
 use serde::Serialize;
 
-use super::{Exporter, cocoa, escape_text, fold, write_json};
+use super::{Exporter, cocoa, escape_text, fold, has_tables, write_json};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/AddressBook/AddressBook.sqlitedb";
@@ -162,8 +162,7 @@ fn photos(src: &Source) -> Result<HashMap<i64, Vec<u8>>> {
     let Some(db) = src.sqlite(IMAGES)? else { return Ok(out) };
     // The thumbnail goes in first so the full-size image replaces it.
     for table in ["ABThumbnailImage", "ABFullSizeImage"] {
-        let found: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name = ?1", [table], |r| r.get(0))?;
-        if found == 0 {
+        if !has_tables(&db, &[table])? {
             continue;
         }
         let mut q = db.prepare(&format!("SELECT record_id, data FROM {table} WHERE length(data) > 0"))?;
