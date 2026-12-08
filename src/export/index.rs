@@ -108,7 +108,7 @@ fn entry(d: Data, dir: &Path) -> Export {
             let messages = c.iter().map(|c| c["messages"].as_u64().unwrap_or(0) as usize).sum();
             ("index.html", vec![("conversations", c.len()), ("messages", messages)])
         }
-        Data::Calendar => {
+        Data::Calendar | Data::Reminders => {
             // One `<stem>.json` beside each `<stem>.ics`. Sorted, so the page does not depend on the file system.
             let mut stems: Vec<_> = fs::read_dir(dir)
                 .into_iter()
@@ -117,9 +117,13 @@ fn entry(d: Data, dir: &Path) -> Export {
                 .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from))
                 .collect();
             stems.sort();
-            let events = stems.iter().map(|s| len(&json(&format!("{s}.json"))["events"])).sum();
+            let (lists, items) = match d {
+                Data::Calendar => ("calendars", "events"),
+                _ => ("lists", "reminders"),
+            };
+            let events = stems.iter().map(|s| len(&json(&format!("{s}.json"))[items])).sum();
             files = stems.iter().map(|s| format!("{s}.ics")).filter(|f| dir.join(f).is_file()).collect();
-            ("", vec![("calendars", stems.len()), ("events", events)])
+            ("", vec![(lists, stems.len()), (items, events)])
         }
         Data::Calls => ("calls.csv", vec![("calls", len(&json("calls.json")["calls"]))]),
         Data::Voicemail => ("voicemail.csv", vec![("voicemails", len(&json("voicemail.json")["voicemails"]))]),
@@ -141,11 +145,42 @@ fn entry(d: Data, dir: &Path) -> Export {
                     None => marks += 1,
                 }
             }
-            (
-                "bookmarks.html",
-                vec![("bookmarks", marks), ("folders", folders), ("reading_list", len(&b["reading_list"]))],
-            )
+            let mut counts =
+                vec![("bookmarks", marks), ("folders", folders), ("reading_list", len(&b["reading_list"]))];
+            if dir.join("history.json").is_file() {
+                counts.push(("history_visits", len(&json("history.json")["visits"])));
+            }
+            ("bookmarks.html", counts)
         }
+        Data::Health => {
+            // A type file can be hundreds of MB: count its samples without keeping them.
+            #[derive(serde::Deserialize)]
+            struct Samples {
+                samples: Vec<serde::de::IgnoredAny>,
+            }
+            let count = |p: &Path| -> Option<usize> {
+                let f = std::io::BufReader::new(fs::File::open(p).ok()?);
+                serde_json::from_reader::<_, Samples>(f).ok().map(|s| s.samples.len())
+            };
+            let per_type: Vec<_> = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "json")
+                        && !matches!(p.file_stem().and_then(|s| s.to_str()), Some("daily" | "workouts"))
+                })
+                .collect();
+            let samples = per_type.iter().filter_map(|p| count(p)).sum();
+            let counts = vec![
+                ("samples", samples),
+                ("types", per_type.len()),
+                ("workouts", len(&json("workouts.json")["workouts"])),
+            ];
+            ("daily.csv", counts)
+        }
+        Data::Passwords => ("passwords.csv", vec![("passwords", len(&json("passwords.json")["passwords"]))]),
         Data::Photos => {
             let p = items(&json("photos.json")["photos"]);
             let videos = p.iter().filter(|p| p["kind"] == "video").count();

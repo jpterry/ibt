@@ -119,12 +119,76 @@ fn mbfile(mode: u64, size: u64, class: u32, key: Option<Vec<u8>>) -> Vec<u8> {
     ]))
 }
 
-/// A keychain item header: version, then protection class, both little-endian u32.
-fn keychain_item(class: u32) -> Value {
-    let mut data = 7u32.to_le_bytes().to_vec();
+/// DER: tag, length (short or long form), body.
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    match body.len() {
+        n if n < 128 => out.push(n as u8),
+        n => {
+            let len: Vec<u8> = (n as u32).to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
+            out.push(0x80 | len.len() as u8);
+            out.extend(len);
+        }
+    }
+    out.extend(body);
+    out
+}
+
+/// A DER INTEGER, shortest two's complement form.
+fn der_int(n: u32) -> Vec<u8> {
+    let b = [0].into_iter().chain(n.to_be_bytes()).collect::<Vec<_>>();
+    let i = (0..4).find(|&i| !(b[i] == 0 && b[i + 1] < 0x80)).unwrap_or(4);
+    der(0x02, &b[i..])
+}
+
+/// A keychain item as iOS writes it to keychain-backup.plist (version 3): version, class and
+/// wrapped key length (u32 LE), the item key wrapped with the class key, then the attributes
+/// (a DER SET of SEQUENCE {UTF8String key, value}) in AES-256-GCM with no IV and the tag at the end.
+fn keychain_item(class: u32, attrs: &[(&str, Vec<u8>)]) -> Value {
+    use aes_gcm::aead::{Aead, consts::U0};
+    let plain = der(
+        0x31,
+        &attrs.iter().flat_map(|(k, v)| der(0x30, &[der(0x0c, k.as_bytes()), v.clone()].concat())).collect::<Vec<_>>(),
+    );
+    let key = bytes(&format!("item{class}{}", attrs.len()), 32);
+    let gcm = <aes_gcm::AesGcm<aes_gcm::aes::Aes256, U0> as aes_gcm::KeyInit>::new(key.as_slice().try_into().unwrap());
+    let wrapped = wrap(&class_key(class), &key);
+    let mut data = 3u32.to_le_bytes().to_vec();
     data.extend(class.to_le_bytes());
-    data.extend(bytes("item", 48));
-    dict(vec![("v_Data", Value::Data(data))])
+    data.extend((wrapped.len() as u32).to_le_bytes());
+    data.extend(wrapped);
+    data.extend(gcm.encrypt(&Default::default(), plain.as_slice()).unwrap());
+    dict(vec![("v_Data", Value::Data(data)), ("v_PersistentRef", Value::Data(bytes("ref", 12)))])
+}
+
+/// The keychain item with another version number in its header.
+fn version(v: u32, mut item: Value) -> Value {
+    let Some(Value::Data(d)) = item.as_dictionary_mut().and_then(|d| d.get_mut("v_Data")) else { unreachable!() };
+    d[..4].copy_from_slice(&v.to_le_bytes());
+    item
+}
+
+/// A website password (`inet`) with fake values only.
+fn inet(class: u32, host: &str, user: &str, pass: &str, ptcl: &[u8; 4], port: u32, path: &str) -> Value {
+    let s = |v: &str| der(0x0c, v.as_bytes());
+    keychain_item(
+        class,
+        &[
+            ("agrp", s("com.apple.cfnetwork")),
+            ("cdat", der(0x18, b"20240301100000.000Z")),
+            ("srvr", s(host)),
+            ("acct", s(user)),
+            ("ptcl", der_int(u32::from_be_bytes(*ptcl))),
+            ("port", der_int(port)),
+            ("path", s(path)),
+            ("v_Data", der(0x04, pass.as_bytes())),
+        ],
+    )
+}
+
+/// Each class key, the same in the keybag and in the items it protects.
+fn class_key(c: u32) -> Vec<u8> {
+    bytes(&format!("class{c}"), 32)
 }
 
 /// A SQLite database built from `sql`, as bytes.
@@ -518,6 +582,112 @@ fn safari_db() -> Vec<u8> {
     )
 }
 
+const SAFARI_HISTORY_DB: &str = "HomeDomain/Library/Safari/History.db";
+
+/// History fixture: three visits of two pages, listed out of date order. One did not load and one
+/// title needs CSV quoting.
+fn safari_history_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE history_items (id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);
+         CREATE TABLE history_visits (id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT,
+            load_successful INTEGER, redirect_source INTEGER, redirect_destination INTEGER, origin INTEGER);
+         INSERT INTO history_items VALUES (1, 'https://h1.example/a', 2), (2, 'https://h2.example/b', 1);
+         INSERT INTO history_visits VALUES
+            (1, 1, 730944060, 'Alpha, \"one\"', 1, NULL, NULL, 0),
+            (2, 2, 730944000, 'Beta', 1, NULL, NULL, 0),
+            (3, 1, 730947600, NULL, 0, NULL, NULL, 0);",
+    )
+}
+
+const HEALTH_DB: &str = "HealthDomain/Health/healthdb_secure.sqlite";
+const HEALTH_SOURCES_DB: &str = "HealthDomain/Health/healthdb.sqlite";
+
+/// Health fixture, from 2024-03-01 00:00 UTC. Steps from two sources on day 1 (phone 100, watch
+/// 120 + 30) and the phone on day 2. Heart rate 1.2 count/s, body mass, two sleep stages, two
+/// resting heart rates, a type the table does not know (9999). A running workout (data 20) with
+/// energy and distance statistics and a route of three points, stored out of time order. An
+/// indoor walk (data 22) with no route, whose distance is only in `total_distance` (km). One route
+/// point has no longitude.
+fn health_db() -> Vec<u8> {
+    health_db_with("")
+}
+
+/// The health fixture, then `extra` SQL: a variant such as an older schema.
+fn health_db_with(extra: &str) -> Vec<u8> {
+    sqlite_bytes(&format!(
+        "CREATE TABLE samples (data_id INTEGER PRIMARY KEY, data_type INTEGER, start_date REAL, end_date REAL);
+         CREATE TABLE quantity_samples (data_id INTEGER PRIMARY KEY, quantity REAL, original_quantity REAL, original_unit INTEGER);
+         CREATE TABLE category_samples (data_id INTEGER PRIMARY KEY, value INTEGER);
+         CREATE TABLE objects (data_id INTEGER PRIMARY KEY, provenance INTEGER);
+         CREATE TABLE data_provenances (ROWID INTEGER PRIMARY KEY, source_id INTEGER);
+         CREATE TABLE workouts (data_id INTEGER PRIMARY KEY, total_distance REAL);
+         CREATE TABLE workout_activities (ROWID INTEGER PRIMARY KEY, owner_id INTEGER, is_primary_activity INTEGER,
+            activity_type INTEGER, location_type INTEGER, duration REAL);
+         CREATE TABLE workout_statistics (ROWID INTEGER PRIMARY KEY, workout_activity_id INTEGER, data_type INTEGER, quantity REAL);
+         CREATE TABLE associations (ROWID INTEGER PRIMARY KEY, destination_object_id INTEGER, source_object_id INTEGER);
+         CREATE TABLE data_series (data_id INTEGER PRIMARY KEY, hfd_key INTEGER);
+         CREATE TABLE location_series_data (series_identifier INTEGER, timestamp REAL, longitude REAL, latitude REAL, altitude REAL);
+         INSERT INTO data_provenances VALUES (1, 1), (2, 2);
+         INSERT INTO samples VALUES
+            (1, 7, 730947600, 730947660), (2, 7, 730947600, 730947660), (3, 7, 730951200, 730951260),
+            (4, 7, 731034000, 731034060), (5, 5, 730947600, 730947600), (6, 3, 730947600, 730947600),
+            (7, 63, 730947600, 730949400), (8, 63, 730949400, 730951200), (9, 9999, 730947600, 730947600),
+            (10, 118, 730947600, 730947600), (11, 118, 730951200, 730951200),
+            (20, 79, 730980000, 730981800), (21, 102, 730980000, 730981800), (22, 79, 731070000, 731071800);
+         INSERT INTO quantity_samples VALUES
+            (1, 100, NULL, NULL), (2, 120, NULL, NULL), (3, 30, NULL, NULL), (4, 50, NULL, NULL), (5, 1.2, 72, 1),
+            (6, 70.5, NULL, NULL), (9, 1, NULL, NULL), (10, 60, NULL, NULL), (11, 62, NULL, NULL);
+         INSERT INTO category_samples VALUES (7, 4), (8, 5);
+         INSERT INTO objects VALUES (1, 1), (2, 2), (3, 2), (4, 1), (5, 2), (6, 1), (7, 2), (8, 2), (9, 1), (10, 2),
+            (11, 2), (20, 2), (21, 2), (22, 1);
+         INSERT INTO workouts VALUES (20, NULL), (22, 1.2);
+         INSERT INTO workout_activities VALUES (1, 20, 1, 37, 3, 1700), (2, 22, 1, 52, 2, 1800);
+         INSERT INTO workout_statistics VALUES (1, 1, 10, 250.5), (2, 1, 8, 5000), (3, 2, 10, 100);
+         INSERT INTO associations VALUES (1, 20, 21);
+         INSERT INTO data_series VALUES (21, 777);
+         INSERT INTO location_series_data VALUES
+            (777, 730980060, -0.1, 51.51, 12.5), (777, 730980000, -0.12, 51.5, 10), (777, 730980120, -0.08, 51.52, 15),
+            (777, 730980090, NULL, 51.515, 13);
+         {extra}"
+    ))
+}
+
+/// The source names. The watch name needs CSV quoting.
+fn health_sources_db() -> Vec<u8> {
+    sqlite_bytes(
+        "CREATE TABLE sources (ROWID INTEGER PRIMARY KEY, name TEXT);
+         INSERT INTO sources VALUES (1, 'Phone'), (2, 'Watch, \"A\"');",
+    )
+}
+
+const REM_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-AAAA.sqlite";
+const REM_EMPTY_DB: &str = "AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-BBBB.sqlite";
+
+const REM_SCHEMA: &str = "CREATE TABLE Z_PRIMARYKEY (Z_ENT INTEGER PRIMARY KEY, Z_NAME VARCHAR);
+    INSERT INTO Z_PRIMARYKEY VALUES (5, 'REMCDList'), (6, 'REMCDSmartList'), (40, 'REMCDReminder');
+    CREATE TABLE ZREMCDBASELIST (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZMARKEDFORDELETION INTEGER, ZNAME VARCHAR);
+    CREATE TABLE ZREMCDREMINDER (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZLIST INTEGER, ZMARKEDFORDELETION INTEGER,
+        ZTITLE VARCHAR, ZNOTES VARCHAR, ZDUEDATE REAL, ZALLDAY INTEGER, ZSTARTDATE REAL, ZCOMPLETED INTEGER,
+        ZCOMPLETIONDATE REAL, ZCREATIONDATE REAL, ZPRIORITY INTEGER, ZFLAGGED INTEGER, ZPARENTREMINDER INTEGER,
+        ZTIMEZONE VARCHAR, ZCKIDENTIFIER VARCHAR);";
+
+/// Reminders fixture: lists Groceries and Work, a deleted list, a smart list. Reminders: an open one
+/// with an all-day due date, a completed one (priority 1) with a subtask that has a completion date but is open, a title with `,;\` and a
+/// newline, a deleted reminder, and one in the deleted list. Entity numbers differ from a real store.
+fn reminders_db() -> Vec<u8> {
+    sqlite_bytes(&format!(
+        "{REM_SCHEMA}
+         INSERT INTO ZREMCDBASELIST VALUES (1, 5, 0, 'Groceries'), (2, 5, 0, 'Work'), (3, 5, 1, 'Old list'), (4, 6, 0, 'Smart');
+         INSERT INTO ZREMCDREMINDER VALUES
+            (1, 40, 1, 0, 'Buy milk', '2 litres', 730944000, 1, 730980000, 0, NULL, 730976400, 0, 1, NULL, NULL, 'uid-milk'),
+            (2, 40, 2, 0, 'Pay bill', NULL, NULL, 0, NULL, 1, 731062800, 730976400, 1, 0, NULL, NULL, 'uid-pay'),
+            (3, 40, 2, 0, 'Find invoice', NULL, 731149200, 0, NULL, 0, 731062800, 730976400, 5, 0, 2, NULL, NULL),
+            (4, 40, 2, 0, 'A, b; c\\ d' || char(10) || 'line two', NULL, NULL, 0, NULL, 0, NULL, 730976400, 9, 0, NULL, NULL, 'uid-odd'),
+            (5, 40, 1, 1, 'Deleted reminder', NULL, NULL, 0, NULL, 0, NULL, 730976400, 0, 0, NULL, NULL, 'uid-del'),
+            (6, 40, 3, 0, 'In deleted list', NULL, NULL, 0, NULL, 0, NULL, 730976400, 0, 0, NULL, NULL, 'uid-old');"
+    ))
+}
+
 const NOTES_DB: &str = "AppDomainGroup-group.com.apple.notes/NoteStore.sqlite";
 const NOTE_MTIME: u64 = 1_709_301_600;
 
@@ -728,8 +898,24 @@ fn contents() -> Vec<(String, Item)> {
         (
             p(KEYCHAIN),
             file(&dict(vec![
-                ("genp", Value::Array(vec![keychain_item(7), keychain_item(9)])),
-                ("inet", Value::Array(vec![keychain_item(10)])),
+                (
+                    "genp",
+                    Value::Array(vec![keychain_item(
+                        9,
+                        &[("svce", der(0x0c, b"fake-service")), ("v_Data", der(0x04, b"fake-genp-secret"))],
+                    )]),
+                ),
+                (
+                    "inet",
+                    Value::Array(vec![
+                        inet(7, "shop.example.invalid", "fake-user-2", "fake-pass-two", b"http", 8080, "/signin"),
+                        inet(6, "login.example.test", "fake-user-1", "fake-pass,one", b"htps", 443, ""),
+                        // This device only: its class key needs the device key, so it cannot be read.
+                        inet(10, "device.example.test", "fake-user-3", "fake-pass-three", b"htps", 0, ""),
+                        // Version 4: a layout ibt does not know, so it cannot be read.
+                        version(4, inet(6, "new.example.test", "fake-user-4", "fake-pass-four", b"htps", 0, "")),
+                    ]),
+                ),
             ])),
         ),
         (p("AppDomain-com.example.app/Documents"), Item::Dir),
@@ -768,6 +954,12 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{VM_DIR}/../a.m4a"), Item::File(b"outside".to_vec(), 3)),
         (p("HomeDomain/Library/Safari"), Item::Dir),
         (p(SAFARI_DB), Item::File(safari_db(), 3)),
+        (p(SAFARI_HISTORY_DB), Item::File(safari_history_db(), 3)),
+        (p(REM_DB), Item::File(reminders_db(), 3)),
+        (p(REM_EMPTY_DB), Item::File(sqlite_bytes(REM_SCHEMA), 3)),
+        (p("HealthDomain/Health"), Item::Dir),
+        (p(HEALTH_DB), Item::File(health_db(), 3)),
+        (p(HEALTH_SOURCES_DB), Item::File(health_sources_db(), 3)),
         (p("CameraRollDomain/Media/DCIM"), Item::Dir),
         (p(DCIM), Item::Dir),
         (p("CameraRollDomain/Media/PhotoData"), Item::Dir),
@@ -798,7 +990,6 @@ fn make_backup_with(dir: &Path, contents: Vec<(String, Item)>) {
     let mut master = [0u8; 32];
     pbkdf2::pbkdf2_hmac::<Sha1>(&pw, &salt, 1, &mut master);
 
-    let class_key = |c: u32| bytes(&format!("class{c}"), 32);
     let mut bag = vec![];
     tlv(&mut bag, b"VERS", &3u32.to_be_bytes());
     tlv(&mut bag, b"TYPE", &1u32.to_be_bytes());
@@ -808,13 +999,16 @@ fn make_backup_with(dir: &Path, contents: Vec<(String, Item)>) {
     tlv(&mut bag, b"ITER", &1u32.to_be_bytes());
     tlv(&mut bag, b"DPSL", &dpsl);
     tlv(&mut bag, b"DPIC", &1u32.to_be_bytes());
-    for c in 1..=4u32 {
+    // Classes 1-4 protect files, 6-11 keychain items. 9-11 are this device only.
+    for c in (1..=4u32).chain(6..=11) {
         tlv(&mut bag, b"UUID", &bytes(&format!("uuid{c}"), 16));
         tlv(&mut bag, b"CLAS", &c.to_be_bytes());
-        // 2: wrapped with the password key only (no device key).
-        tlv(&mut bag, b"WRAP", &2u32.to_be_bytes());
+        // 2: wrapped with the password key only. 3: the key is first encrypted with the device key,
+        // which no backup holds, then wrapped with the password key. Any bytes stand in for that.
+        let (w, key) = if c < 9 { (2u32, class_key(c)) } else { (3, bytes(&format!("device{c}"), 32)) };
+        tlv(&mut bag, b"WRAP", &w.to_be_bytes());
         tlv(&mut bag, b"KTYP", &0u32.to_be_bytes());
-        tlv(&mut bag, b"WPKY", &wrap(&master, &class_key(c)));
+        tlv(&mut bag, b"WPKY", &wrap(&master, &key));
     }
 
     let db_path = dir.join("plain-Manifest.db");
@@ -1068,8 +1262,8 @@ fn read_only_commands_take_extract_folder() {
     assert!(info.contains("Test Phone") && info.contains("encrypted: no (extract folder)"), "{info}");
     let line = |t: &str| t.lines().find(|l| l.starts_with("domain types:")).map(String::from);
     let want = line(&ok(&b, &["info"]));
-    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media, AppDomainGroup.
-    assert_eq!(want.as_deref(), Some("domain types: 8"));
+    // Counted by hand: Home, ManagedPreferences, SysSharedContainer, Keychain, App, CameraRoll, Media, AppDomainGroup, Health.
+    assert_eq!(want.as_deref(), Some("domain types: 9"));
     assert_eq!(line(&info), want, "{info}");
     // index.tsv does not record the protection class.
     let long = ok_nopw(&ex, &["ls", "-l", "--kind", "file"]);
@@ -1182,16 +1376,18 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, `exports/`, and the export index.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 13] = [
+    const DATA: [&str; 15] = [
         "contacts",
         "messages",
         "calendar",
+        "reminders",
         "calls",
         "voicemail",
         "notes",
         "whatsapp",
         "voice-memos",
         "safari",
+        "health",
         "photos",
         "exports",
         "index.html",
@@ -1226,7 +1422,18 @@ fn extract_then_export_share_out() {
     let (extract, exports) = split(&x);
     assert_eq!(
         subdirs(&x.join("exports")),
-        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+        [
+            "calendar",
+            "calls",
+            "contacts",
+            "messages",
+            "notes",
+            "reminders",
+            "safari",
+            "voice-memos",
+            "voicemail",
+            "whatsapp"
+        ]
     );
     assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
     assert_eq!(extract, before, "export must not touch the extract");
@@ -1258,7 +1465,7 @@ fn audit_backup_and_export() {
     ok(&b, &["extract", out.to_str().unwrap()]);
     for dir in [&b, &out] {
         let a = ok(dir, &["audit", "--all"]);
-        assert!(a.contains("3 items. 2 are \"this device only\""), "{a}");
+        assert!(a.contains("5 items. 2 are \"this device only\""), "{a}");
         assert!(a.contains(MANAGED), "{a}");
         assert!(a.contains("com.gone.app"), "orphan app data: {a}");
         assert!(a.contains("IsSupervised"), "{a}");
@@ -1464,7 +1671,8 @@ fn tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// Export DATA from the backup and from an extract of it. Requires the same files and bytes
-/// (ignoring `.ibt-tmp`), and no password for the extract folder. Returns the backup's OUT.
+/// (ignoring `.ibt-tmp`), and no password for the extract folder, unless DATA has passwords.
+/// Returns the backup's OUT.
 fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
     let b = fixture(t);
     let (ex, from_backup, from_extract) = (t.0.join("ex"), t.0.join("out"), t.0.join("out-ex"));
@@ -1478,7 +1686,7 @@ fn export_both(t: &Tmp, data: &[&str]) -> PathBuf {
         }
     };
     run(&b, &from_backup, true);
-    run(&ex, &from_extract, false);
+    run(&ex, &from_extract, data.contains(&"passwords"));
     let want = tree(&from_backup);
     assert!(!want.is_empty(), "the export wrote nothing");
     assert_eq!(want, tree(&from_extract), "a backup and its extract folder must export the same bytes");
@@ -1528,6 +1736,8 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("WhatsApp")
             && !n.contains("VoiceMemos")
             && !n.contains("/Safari")
+            && !n.contains("group.com.apple.reminders")
+            && !n.contains("HealthDomain")
             && !n.contains("CameraRollDomain/Media/")
     });
     c
@@ -1907,7 +2117,22 @@ fn export_safari() {
     let t = Tmp::new("export-safari");
     let out = export_both(&t, &["safari"]);
     let dir = out.join("safari");
-    assert_eq!(list(&dir), ["bookmarks.html", "bookmarks.json"]);
+    assert_eq!(list(&dir), ["bookmarks.html", "bookmarks.json", "history.csv", "history.json"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("history.csv")).unwrap(),
+        "date,title,url,loaded\n2024-03-01 00:00:00,Beta,https://h2.example/b,yes\n\
+         2024-03-01 00:01:00,\"Alpha, \"\"one\"\"\",https://h1.example/a,yes\n\
+         2024-03-01 01:00:00,,https://h1.example/a,no\n"
+    );
+    let h: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("history.json")).unwrap()).unwrap();
+    assert_eq!(h["version"], 1);
+    assert_eq!(h["visits"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        h["visits"][1],
+        serde_json::json!({"date": "2024-03-01T00:01:00+00:00", "title": "Alpha, \"one\"", "url": "https://h1.example/a", "loaded": true})
+    );
+    assert_eq!(h["visits"][2]["title"], "");
+    assert_eq!(h["visits"][2]["loaded"], false);
     let html = fs::read_to_string(dir.join("bookmarks.html")).unwrap();
     assert!(html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"), "{html}");
     let at = |s: &str| html.find(s).unwrap_or_else(|| panic!("{s} missing in {html}"));
@@ -1945,7 +2170,78 @@ fn export_safari() {
         ])
     );
     let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "safari"]);
-    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List, 3 history visits\n"), "{text}");
+}
+
+#[test]
+fn export_reminders() {
+    let t = Tmp::new("export-reminders");
+    let out = export_both(&t, &["reminders"]);
+    let dir = out.join("reminders");
+    // The empty store adds nothing. The deleted and smart lists are not exported.
+    assert_eq!(list(&dir), ["Groceries.ics", "Groceries.json", "Work.ics", "Work.json"]);
+    let g = fs::read_to_string(dir.join("Groceries.ics")).unwrap();
+    assert!(g.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"), "{g}");
+    assert!(g.ends_with("END:VTODO\r\nEND:VCALENDAR\r\n"), "{g}");
+    assert!(g.contains("X-WR-CALNAME:Groceries\r\n"));
+    assert_eq!(g.matches("BEGIN:VTODO\r\n").count(), 1);
+    assert!(g.contains("UID:uid-milk\r\nDTSTAMP:20240301T090000Z\r\n"), "{g}");
+    assert!(g.contains("SUMMARY:Buy milk\r\nDESCRIPTION:2 litres\r\n"), "{g}");
+    assert!(g.contains("DUE;VALUE=DATE:20240301\r\n"), "{g}");
+    assert!(g.contains("DTSTART;VALUE=DATE:20240301\r\n"), "{g}");
+    assert!(g.contains("STATUS:NEEDS-ACTION\r\n") && g.contains("CREATED:20240301T090000Z\r\n"), "{g}");
+    assert!(!g.contains("PRIORITY") && !g.contains("COMPLETED:"), "{g}");
+    assert!(!g.contains("Deleted reminder") && !g.contains("In deleted list"), "{g}");
+    let w = fs::read_to_string(dir.join("Work.ics")).unwrap();
+    assert_eq!(w.matches("BEGIN:VTODO\r\n").count(), 3);
+    assert!(w.contains("SUMMARY:Pay bill\r\n"), "{w}");
+    assert!(w.contains("STATUS:COMPLETED\r\nCOMPLETED:20240302T090000Z\r\n"), "{w}");
+    assert!(w.contains("PRIORITY:1\r\n") && w.contains("PRIORITY:5\r\n") && w.contains("PRIORITY:9\r\n"), "{w}");
+    // The subtask has no stored id, so it gets one. It points at its parent.
+    assert!(w.contains("UID:reminder-3\r\n") && w.contains("RELATED-TO:uid-pay\r\n"), "{w}");
+    assert!(w.contains("DUE:20240303T090000Z\r\n"), "{w}");
+    assert!(w.contains("SUMMARY:A\\, b\\; c\\\\ d\\nline two\r\n"), "{w}");
+    assert!(!w.contains("Old list") && !w.contains("Smart"));
+    let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("Groceries.json")).unwrap()).unwrap();
+    assert_eq!(
+        j,
+        serde_json::json!({"version": 1, "list": "Groceries", "reminders": [{
+            "title": "Buy milk", "notes": "2 litres", "due": "2024-03-01", "all_day": true,
+            "start": "2024-03-01", "completed": false, "completed_date": null,
+            "created": "2024-03-01T09:00:00+00:00", "priority": 0, "flagged": true, "parent": null
+        }]})
+    );
+    let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("Work.json")).unwrap()).unwrap();
+    let l = j["reminders"].as_array().unwrap();
+    assert_eq!(l.len(), 3);
+    assert_eq!(l[0]["completed"], true);
+    assert_eq!(l[0]["completed_date"], "2024-03-02T09:00:00+00:00");
+    assert_eq!(l[0]["priority"], 1);
+    assert_eq!(l[0]["notes"], "");
+    // A completion date on an open reminder is not written, as in the .ics.
+    assert!(l[1]["completed_date"].is_null(), "{}", l[1]);
+    assert_eq!(l[1]["parent"], "uid-pay");
+    assert_eq!(l[1]["due"], "2024-03-03T09:00:00+00:00");
+    assert_eq!(l[1]["all_day"], false);
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "reminders"]);
+    assert!(text.contains("reminders: 4 reminders in 2 lists (1 completed)\n"), "{text}");
+}
+
+#[test]
+fn export_reminders_name_clash() {
+    let t = Tmp::new("export-reminders-clash");
+    let other = sqlite_bytes(&format!(
+        "{REM_SCHEMA}
+         INSERT INTO ZREMCDBASELIST VALUES (1, 5, 0, 'work');
+         INSERT INTO ZREMCDREMINDER (Z_PK, Z_ENT, ZLIST, ZMARKEDFORDELETION, ZTITLE, ZCOMPLETED, ZALLDAY, ZPRIORITY)
+            VALUES (1, 40, 1, 0, 'Other store', 0, 0, 0);"
+    ));
+    let b = with_file(&t, REM_EMPTY_DB, other);
+    ok(&b, &["export", t.0.join("out").to_str().unwrap(), "reminders"]);
+    assert_eq!(
+        list(&t.0.join("out/reminders")),
+        ["Groceries.ics", "Groceries.json", "Work.ics", "Work.json", "work-2.ics", "work-2.json"]
+    );
 }
 
 #[test]
@@ -2071,6 +2367,235 @@ fn export_all_leaves_photos_out() {
 }
 
 #[test]
+fn export_health() {
+    let t = Tmp::new("export-health");
+    let out = export_both(&t, &["health"]);
+    let dir = out.join("health");
+    let read = |f: &str| fs::read_to_string(dir.join(f)).unwrap();
+    let json = |f: &str| -> serde_json::Value { serde_json::from_str(&read(f)).unwrap() };
+    // The unknown type 9999 is counted, not written. Workouts and routes are not sample files.
+    assert_eq!(
+        list(&dir),
+        [
+            "body_mass.csv",
+            "body_mass.json",
+            "daily.csv",
+            "daily.json",
+            "heart_rate.csv",
+            "heart_rate.json",
+            "resting_heart_rate.csv",
+            "resting_heart_rate.json",
+            "sleep.csv",
+            "sleep.json",
+            "steps.csv",
+            "steps.json",
+            "workouts.csv",
+            "workouts.json"
+        ]
+    );
+    assert_eq!(
+        read("steps.csv"),
+        "start,end,value,unit,source\n\
+         2024-03-01 01:00:00,2024-03-01 01:01:00,100,count,Phone\n\
+         2024-03-01 01:00:00,2024-03-01 01:01:00,120,count,\"Watch, \"\"A\"\"\"\n\
+         2024-03-01 02:00:00,2024-03-01 02:01:00,30,count,\"Watch, \"\"A\"\"\"\n\
+         2024-03-02 01:00:00,2024-03-02 01:01:00,50,count,Phone\n"
+    );
+    let steps = json("steps.json");
+    assert_eq!(steps["version"], 1);
+    assert_eq!((steps["type"].as_str(), steps["unit"].as_str()), (Some("steps"), Some("count")));
+    assert_eq!(steps["samples"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        steps["samples"][0],
+        serde_json::json!({"start": "2024-03-01T01:00:00+00:00", "end": "2024-03-01T01:01:00+00:00", "value": 100.0, "source": "Phone"})
+    );
+    // Stored as count/s, written as count/min.
+    assert_eq!(
+        read("heart_rate.csv"),
+        "start,end,value,unit,source\n2024-03-01 01:00:00,2024-03-01 01:00:00,72,count/min,\"Watch, \"\"A\"\"\"\n"
+    );
+    assert_eq!(json("heart_rate.json")["samples"][0]["value"], 72.0);
+    assert_eq!(
+        read("body_mass.csv"),
+        "start,end,value,unit,source\n2024-03-01 01:00:00,2024-03-01 01:00:00,70.5,kg,Phone\n"
+    );
+    // A category writes the name of its value.
+    assert_eq!(
+        read("sleep.csv"),
+        "start,end,value,unit,source\n\
+         2024-03-01 01:00:00,2024-03-01 01:30:00,deep,,\"Watch, \"\"A\"\"\"\n\
+         2024-03-01 01:30:00,2024-03-01 02:00:00,REM,,\"Watch, \"\"A\"\"\"\n"
+    );
+    let sleep = json("sleep.json");
+    assert_eq!((sleep["type"].as_str(), sleep["unit"].as_str()), (Some("sleep"), Some("")));
+    assert_eq!(sleep["samples"][1]["value"], "REM");
+    // Steps per day come from the source with the highest total, so a phone and a watch do not count twice.
+    assert_eq!(
+        read("daily.csv"),
+        "date,steps,distance_m,active_energy_kcal,flights,exercise_min,resting_heart_rate\n\
+         2024-03-01,150,,,,,61\n\
+         2024-03-02,50,,,,,\n"
+    );
+    assert_eq!(
+        json("daily.json")["days"],
+        serde_json::json!([
+            {"date": "2024-03-01", "steps": 150.0, "distance_m": null, "active_energy_kcal": null, "flights": null,
+             "exercise_min": null, "resting_heart_rate": 61.0},
+            {"date": "2024-03-02", "steps": 50.0, "distance_m": null, "active_energy_kcal": null, "flights": null,
+             "exercise_min": null, "resting_heart_rate": null}
+        ])
+    );
+    let gpx = "routes/2024-03-01_100000-running.gpx";
+    assert_eq!(
+        read("workouts.csv"),
+        format!(
+            "start,end,duration_s,activity,distance_m,energy_kcal,source,indoor,route\n\
+             2024-03-01 10:00:00,2024-03-01 10:30:00,1700,running,5000,250.5,\"Watch, \"\"A\"\"\",no,{gpx}\n\
+             2024-03-02 11:00:00,2024-03-02 11:30:00,1800,walking,1200,100,Phone,yes,\n"
+        )
+    );
+    let w = json("workouts.json");
+    assert_eq!(
+        w["workouts"][0],
+        serde_json::json!({"start": "2024-03-01T10:00:00+00:00", "end": "2024-03-01T10:30:00+00:00",
+            "duration_s": 1700.0, "activity": "running", "distance_m": 5000.0, "energy_kcal": 250.5,
+            "source": "Watch, \"A\"", "indoor": false, "route": gpx})
+    );
+    assert!(w["workouts"][1]["route"].is_null());
+    assert_eq!(list(&dir.join("routes")), ["2024-03-01_100000-running.gpx"]);
+    let route = read(gpx);
+    assert!(
+        route.starts_with(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"ibt\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n"
+        ),
+        "{route}"
+    );
+    let points: Vec<_> = route.lines().filter(|l| l.contains("<trkpt")).map(str::trim).collect();
+    assert_eq!(
+        points,
+        [
+            "<trkpt lat=\"51.5\" lon=\"-0.12\"><ele>10</ele><time>2024-03-01T10:00:00Z</time></trkpt>",
+            "<trkpt lat=\"51.51\" lon=\"-0.1\"><ele>12.5</ele><time>2024-03-01T10:01:00Z</time></trkpt>",
+            "<trkpt lat=\"51.52\" lon=\"-0.08\"><ele>15</ele><time>2024-03-01T10:02:00Z</time></trkpt>"
+        ]
+    );
+    assert!(route.trim_end().ends_with("</gpx>"), "{route}");
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "health"]);
+    assert!(text.contains("health: 10 samples in 5 types, 2 workouts (1 routes), 1 unknown types skipped\n"), "{text}");
+    assert!(!text.contains("Phone") && !text.contains("Watch"), "{text}");
+}
+
+/// An older Health database without the workout tables: samples and days, no workouts files.
+/// A category value that is not in the table is its number.
+#[test]
+fn export_health_without_workout_tables() {
+    let t = Tmp::new("export-health-old");
+    let b = with_file(
+        &t,
+        HEALTH_DB,
+        health_db_with(
+            "DROP TABLE workout_activities; DROP TABLE workout_statistics;
+             INSERT INTO samples VALUES (12, 63, 730951200, 730953000);
+             INSERT INTO category_samples VALUES (12, 9);",
+        ),
+    );
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "health"]);
+    assert!(
+        text.contains("health: 11 samples in 5 types, 1 unknown types skipped, workouts not in this backup\n"),
+        "{text}"
+    );
+    let dir = out.join("health");
+    let files = list(&dir);
+    assert!(files.contains(&"daily.csv".to_string()) && files.contains(&"steps.csv".to_string()), "{files:?}");
+    assert!(!files.iter().any(|f| f.starts_with("workouts")) && !dir.join("routes").exists(), "{files:?}");
+    assert!(fs::read_to_string(dir.join("sleep.csv")).unwrap().contains(",9,,"));
+    let sleep: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("sleep.json")).unwrap()).unwrap();
+    assert_eq!(sleep["samples"][2]["value"], 9);
+}
+
+/// Without the route tables, workouts are written without routes.
+#[test]
+fn export_health_without_route_tables() {
+    let t = Tmp::new("export-health-noroute");
+    let b = with_file(&t, HEALTH_DB, health_db_with("DROP TABLE location_series_data;"));
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "health"]);
+    assert!(text.contains(", 2 workouts (0 routes), "), "{text}");
+    let dir = out.join("health");
+    let csv = fs::read_to_string(dir.join("workouts.csv")).unwrap();
+    assert!(csv.lines().skip(1).all(|l| l.ends_with(',')), "{csv}");
+    assert!(!dir.join("routes").exists());
+}
+
+#[test]
+fn export_all_leaves_health_out() {
+    let t = Tmp::new("export-all-health");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    assert!(!out.join("health").exists(), "--all must not export health");
+    let line = text.lines().find(|l| l.starts_with("  health     ")).expect("a health line in the estimate");
+    assert!(line.starts_with("  health     not in --all (") && line.ends_with("B)"), "{line}");
+    assert!(!text.lines().any(|l| l.starts_with("health: ")), "{text}");
+}
+
+#[test]
+fn export_passwords() {
+    let t = Tmp::new("export-passwords");
+    let out = export_both(&t, &["passwords"]);
+    let dir = out.join("passwords");
+    assert_eq!(list(&dir), ["passwords.csv", "passwords.json"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("passwords.csv")).unwrap(),
+        "Title,URL,Username,Password,Notes,OTPAuth\n\
+         login.example.test,https://login.example.test,fake-user-1,\"fake-pass,one\",,\n\
+         shop.example.invalid,http://shop.example.invalid:8080/signin,fake-user-2,fake-pass-two,,\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("passwords.json")).unwrap()).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"version": 1, "passwords": [
+            {"title": "login.example.test", "url": "https://login.example.test", "username": "fake-user-1",
+             "password": "fake-pass,one", "notes": ""},
+            {"title": "shop.example.invalid", "url": "http://shop.example.invalid:8080/signin", "username": "fake-user-2",
+             "password": "fake-pass-two", "notes": ""}
+        ]})
+    );
+    // From the backup and from its extract: a warning, counts only, no secret in any output.
+    let (b, ex) = (t.0.join("backup"), t.0.join("ex"));
+    for (src, o) in [(&b, "out2"), (&ex, "out3")] {
+        let text = ok(src, &["export", t.0.join(o).to_str().unwrap(), "passwords"]);
+        assert!(
+            text.contains(
+                "passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("passwords: 2 passwords (1 this-device-only skipped), 1 could not be read\n"), "{text}");
+        for secret in ["example.test", "example.invalid", "fake-user", "fake-pass", "fake-genp", "fake-service"] {
+            assert!(!text.contains(secret), "{secret} in the output: {text}");
+        }
+    }
+    // An extract folder needs the password for passwords. No stdin, no password: it fails.
+    let o = t.0.join("out4");
+    assert!(!ibt_nopw(&ex, &["export", o.to_str().unwrap(), "passwords"]).status.success());
+    assert!(!o.join("passwords").exists());
+}
+
+#[test]
+fn export_all_leaves_passwords_out() {
+    let t = Tmp::new("export-all-passwords");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
+    assert!(!out.join("passwords").exists(), "--all must not export passwords");
+    assert!(text.lines().any(|l| l.starts_with("  passwords  not in --all (")), "{text}");
+    assert!(!text.contains("passwords: "), "{text}");
+}
+
+#[test]
 fn export_voicemail() {
     let t = Tmp::new("export-voicemail");
     let out = export_both(&t, &["voicemail"]);
@@ -2178,7 +2703,7 @@ fn export_needs_data_or_all() {
     assert!(!r.status.success());
     assert!(
         err.contains(
-            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp, voice-memos, safari, photos"
+            "name the data to export, or use --all: contacts, messages, calendar, reminders, calls, voicemail, notes, whatsapp, voice-memos, safari, health, passwords, photos"
         ),
         "{err}"
     );
@@ -2188,7 +2713,18 @@ fn export_needs_data_or_all() {
     ok(&b, &["export", o, "--all"]);
     assert_eq!(
         subdirs(&out),
-        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+        [
+            "calendar",
+            "calls",
+            "contacts",
+            "messages",
+            "notes",
+            "reminders",
+            "safari",
+            "voice-memos",
+            "voicemail",
+            "whatsapp"
+        ]
     );
 }
 
@@ -2205,7 +2741,7 @@ fn export_nothing_fails_fast() {
     assert_fails(
         &b,
         &["export", o, "--all"],
-        "nothing to export: this backup has no contacts, messages, calendar, calls",
+        "nothing to export: this backup has no contacts, messages, calendar, reminders, calls",
     );
     assert!(!out.exists(), "OUT must not be created");
     // --estimate reports what is missing and does not fail.
@@ -2326,7 +2862,7 @@ fn export_index() {
     // Every type, with the counts of its summary line. A later run replaces the index.
     let all = t.0.join("all");
     ok(&b, &["export", all.to_str().unwrap(), "--all"]);
-    ok(&b, &["export", all.to_str().unwrap(), "photos"]);
+    ok(&b, &["export", all.to_str().unwrap(), "health", "photos"]);
     let counts: Vec<_> = index_json(&all)["exports"]
         .as_array()
         .unwrap()
@@ -2341,12 +2877,18 @@ fn export_index() {
             ("contacts", "contacts/contacts.vcf", serde_json::json!({"contacts": 2})),
             ("messages", "messages/index.html", serde_json::json!({"conversations": 3, "messages": 9})),
             ("calendar", "calendar/", serde_json::json!({"calendars": 2, "events": 5})),
+            ("reminders", "reminders/", serde_json::json!({"lists": 2, "reminders": 4})),
             ("calls", "calls/calls.csv", serde_json::json!({"calls": 6})),
             ("voicemail", "voicemail/voicemail.csv", serde_json::json!({"voicemails": 2})),
             ("notes", "notes/index.html", serde_json::json!({"notes": 2})),
             ("whatsapp", "whatsapp/index.html", serde_json::json!({"conversations": 3, "messages": 15})),
             ("voice-memos", "voice-memos/voice-memos.csv", serde_json::json!({"voice_memos": 3})),
-            ("safari", "safari/bookmarks.html", serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2})),
+            (
+                "safari",
+                "safari/bookmarks.html",
+                serde_json::json!({"bookmarks": 4, "folders": 3, "reading_list": 2, "history_visits": 3})
+            ),
+            ("health", "health/daily.csv", serde_json::json!({"samples": 10, "types": 5, "workouts": 2})),
             ("photos", "photos/photos.csv", serde_json::json!({"photos": 7, "videos": 1})),
         ]
         .map(|(a, b, c)| (a.to_string(), b.to_string(), c))
@@ -2373,7 +2915,18 @@ fn export_all_writes_every_type() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "voice-memos", "safari"] {
+    for d in [
+        "contacts",
+        "messages",
+        "calendar",
+        "reminders",
+        "calls",
+        "voicemail",
+        "notes",
+        "whatsapp",
+        "voice-memos",
+        "safari",
+    ] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
@@ -2381,16 +2934,28 @@ fn export_all_writes_every_type() {
     assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
     assert_eq!(
         subdirs(&out),
-        ["calendar", "calls", "contacts", "messages", "notes", "safari", "voice-memos", "voicemail", "whatsapp"]
+        [
+            "calendar",
+            "calls",
+            "contacts",
+            "messages",
+            "notes",
+            "reminders",
+            "safari",
+            "voice-memos",
+            "voicemail",
+            "whatsapp"
+        ]
     );
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
+    assert!(text.contains("reminders: 4 reminders in 2 lists (1 completed)"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("voice-memos: 3 voice memos (1 missing, 0 failed)"), "{text}");
-    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List"), "{text}");
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List, 3 history visits"), "{text}");
     assert!(text.contains("whatsapp: 3 chats, 15 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(
@@ -3032,4 +3597,27 @@ fn export_all_on_real_backup() {
     for d in ["contacts", "messages"] {
         assert!(stdout.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}");
     }
+}
+
+#[test]
+fn export_safari_without_history() {
+    let t = Tmp::new("export-safari-nohist");
+    let b = fixture(&t);
+    let ex = t.0.join("ex");
+    ok(&b, &["extract", ex.to_str().unwrap()]);
+    let gone = ex.join("files/HomeDomain/Library/Safari/History.db");
+    assert!(gone.is_file(), "{gone:?}");
+    fs::remove_file(&gone).unwrap();
+    let tsv = ex.join("index.tsv");
+    let kept: String = fs::read_to_string(&tsv)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.contains("History.db"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&tsv, kept).unwrap();
+    let out = t.0.join("out");
+    let text = ok_nopw(&ex, &["export", out.to_str().unwrap(), "safari"]);
+    assert_eq!(list(&out.join("safari")), ["bookmarks.html", "bookmarks.json"]);
+    assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
 }

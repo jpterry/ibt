@@ -7,18 +7,21 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::source::Source;
+use crate::{keybag::ClassKeys, source::Source};
 pub use contacts::Names;
 
 pub mod calendar;
 pub mod calls;
 mod chat;
 pub mod contacts;
+pub mod health;
 mod index;
 pub mod messages;
 pub mod notes;
 mod notes_table;
+pub mod passwords;
 pub mod photos;
+pub mod reminders;
 pub mod safari;
 pub mod voice_memos;
 pub mod voicemail;
@@ -31,6 +34,7 @@ pub enum Data {
     #[value(alias = "sms")]
     Messages,
     Calendar,
+    Reminders,
     Calls,
     Voicemail,
     Notes,
@@ -38,6 +42,8 @@ pub enum Data {
     #[value(name = "voice-memos")]
     VoiceMemos,
     Safari,
+    Health,
+    Passwords,
     Photos,
 }
 
@@ -45,7 +51,8 @@ pub enum Data {
 pub trait Exporter {
     /// The CLI value and the folder name under OUT.
     fn name(&self) -> &'static str;
-    /// DOMAIN/PATH of the database. No such file entry = not in this backup.
+    /// DOMAIN/PATH of the database, or a prefix of its name when the name is random.
+    /// No file entry that starts with it = not in this backup.
     fn db(&self) -> &'static str;
     /// DOMAIN/PATH prefixes of every file this exporter reads. The estimate adds up their sizes.
     fn reads(&self) -> &'static [&'static str];
@@ -58,19 +65,23 @@ impl Data {
             Data::Contacts => &contacts::Contacts,
             Data::Messages => &messages::Messages,
             Data::Calendar => &calendar::Calendar,
+            Data::Reminders => &reminders::Reminders,
             Data::Calls => &calls::Calls,
             Data::Voicemail => &voicemail::Voicemail,
             Data::Notes => &notes::Notes,
             Data::Whatsapp => &whatsapp::Whatsapp,
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
+            Data::Health => &health::Health,
+            Data::Passwords => &passwords::Passwords { keys: None },
             Data::Photos => &photos::Photos { deleted: false },
         }
     }
 
-    /// Photos can be hundreds of GB, so `--all` leaves them out: the user names them.
+    /// Photos can be hundreds of GB, health is millions of rows and passwords is every saved
+    /// password in plain text, so `--all` leaves them out: the user names them.
     pub fn in_all(&self) -> bool {
-        *self != Data::Photos
+        !matches!(self, Data::Health | Data::Passwords | Data::Photos)
     }
 }
 
@@ -79,17 +90,23 @@ impl Data {
 fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
     let files =
         || src.entries().iter().filter(|x| x.kind == "file").map(|x| (format!("{}/{}", x.domain, x.path), x.size));
-    if !files().any(|(n, _)| n == e.db()) {
+    if !files().any(|(n, _)| n.starts_with(e.db())) {
         return None;
     }
     Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
 }
 
+/// Choices for some types. `deleted`: photos also exports the photos in Recently Deleted.
+/// `keys`: the backup keybag's class keys, which passwords needs.
+pub struct Options<'a> {
+    pub deleted: bool,
+    pub keys: Option<&'a ClassKeys>,
+}
+
 /// Print the size estimate, then write each selected data type to OUT/<data>.
 /// One that fails does not stop the others. With `estimate_only`, stop after the estimate.
 /// With `all`, the estimate also shows the size of each type that `--all` leaves out.
-/// With `deleted`, photos also exports the photos in Recently Deleted.
-pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool, deleted: bool) -> Result<()> {
+pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool, opts: &Options) -> Result<()> {
     let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
@@ -117,8 +134,9 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
     });
     let mut failed = 0;
     for (d, size) in sel.iter().zip(&sizes) {
-        let e = match d {
-            Data::Photos if deleted => &photos::Photos { deleted: true },
+        let e: &dyn Exporter = match d {
+            Data::Photos if opts.deleted => &photos::Photos { deleted: true },
+            Data::Passwords => &passwords::Passwords { keys: opts.keys },
             _ => d.exporter(),
         };
         let (name, dir) = (e.name(), out.join(e.name()));

@@ -179,12 +179,16 @@ The bytes are the same either way. The modified time can differ. A clone keeps t
 | Read and keep your messages | `messages` | `messages/index.html` in a web browser |
 | Move contacts to another phone or app | `contacts` | Import `contacts/contacts.vcf` into Contacts, Google Contacts or Outlook |
 | Move calendars | `calendar` | Import each `.ics` file into Calendar or Google Calendar |
+| Move your to-do lists | `reminders` | Import each `.ics` file into Reminders, Tasks or another to-do app |
 | Sort or search your call history | `calls` | `calls/calls.csv` in Numbers, Excel or Google Sheets |
 | Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
 | Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
 | Keep your voice memos | `voice-memos` | The `.m4a` and `.qta` audio in a player. `voice-memos.csv` lists each memo. |
 | Import your Safari bookmarks into another browser | `safari` | Import `safari/bookmarks.html` in Chrome, Firefox or Edge. The Reading List is a folder in it. |
+| Look up a page you visited | `safari` | Open `safari/history.csv` in a spreadsheet. One row per visit. |
+| Chart your steps, heart rate, sleep and workouts | `health` | `health/daily.csv` and the other CSV files in a spreadsheet. Open a route `.gpx` in a map app. Not in `--all`. |
+| Move your saved website passwords to another password manager | `passwords` | Import `passwords/passwords.csv` into Apple Passwords, 1Password or Bitwarden, then delete it. Not in `--all`. |
 | Keep your photos and videos | `photos` | The files in `photos/<year>/` in any viewer. `photos.csv` lists dates, places and albums. Not in `--all`. |
 | Read the data from a script | any type | the `.json` files |
 
@@ -192,20 +196,23 @@ The input can be a recent backup or an old one from a phone that you no longer h
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size of each type, writes nothing
-ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except photos
+ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has, except health, passwords and photos
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
+ibt -b "$B" export /Volumes/vault/apps reminders
 ibt -b "$B" export /Volumes/vault/apps calls
 ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
 ibt -b "$B" export /Volumes/vault/apps whatsapp
 ibt -b "$B" export /Volumes/vault/apps voice-memos
 ibt -b "$B" export /Volumes/vault/apps safari
+ibt -b "$B" export /Volumes/vault/apps health       # not in --all
+ibt -b "$B" export /Volumes/vault/apps passwords    # not in --all, plain text
 ibt -b "$B" export /Volumes/vault/apps photos       # not in --all
 ```
 
-`-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
+`-b` takes a backup or an extract folder. An extract folder needs no password, except for `passwords`. Both give byte-identical output.
 
 OUT can be an extract folder or a folder in it. This is the usual way to keep exports beside an extract:
 
@@ -220,15 +227,18 @@ ibt -b "$O" export "$O/exports" --all
 | `contacts` | `HomeDomain/Library/AddressBook/AddressBook.sqlitedb` | `contacts/contacts.vcf` and `contacts.json` |
 | `messages` | `HomeDomain/Library/SMS/sms.db`, attachments in `MediaDomain/Library/SMS` | `messages/index.html` and `index.json`, one folder per conversation |
 | `calendar` | `HomeDomain/Library/Calendar/Calendar.sqlitedb` | `calendar/<title>-<id>.ics` and `.json`, one pair per calendar |
+| `reminders` | `AppDomainGroup-group.com.apple.reminders/Container_v1/Stores/Data-<id>.sqlite`, one per account | `reminders/<list>.ics` and `.json`, one pair per list |
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` and `calls.json` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv`, `voicemail.json` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
 | `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
 | `voice-memos` | `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings/CloudRecordings.db`, audio in `AppDomainGroup-group.com.apple.VoiceMemos.shared/Recordings` | `voice-memos/voice-memos.csv`, `voice-memos.json` and the audio files |
-| `safari` | `HomeDomain/Library/Safari/Bookmarks.db` | `safari/bookmarks.html` and `bookmarks.json` |
+| `safari` | `HomeDomain/Library/Safari/Bookmarks.db` and `History.db` | `safari/bookmarks.html`, `bookmarks.json`, `history.csv` and `history.json` |
+| `health` | `HealthDomain/Health/healthdb_secure.sqlite`, source names in `HealthDomain/Health/healthdb.sqlite` | `health/<type>.csv` and `.json` per type, `daily.csv`, `daily.json`, `workouts.csv`, `workouts.json` and `routes/<start>-<activity>.gpx` |
+| `passwords` | `KeychainDomain/keychain-backup.plist`, keys from the keybag in `Manifest.plist` | `passwords/passwords.csv` and `passwords.json` |
 | `photos` | `CameraRollDomain/Media/PhotoData/Photos.sqlite`, originals in `CameraRollDomain/Media` | `photos/<year>/` files, `photos.csv` and `photos.json` |
 
-Name the data to export, or pass `--all` for every type except `photos`. Photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
+Name the data to export, or pass `--all` for every type except `health`, `passwords` and `photos`. Health data can be millions of rows, passwords are every saved password in plain text, and photos are often tens of GB, so you must name them. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
 `export` first prints a size estimate for the selected types, from the backup's file list. It decrypts nothing but Manifest.db. `--estimate` prints it and stops: nothing is made in OUT, and a backup without the data does not fail.
 
@@ -238,10 +248,12 @@ estimate (from the backup list, can be a little high):
   messages   76.0 GB
   calls      not in this backup
   total      76.2 GB
+  health     not in --all (820 MB)
+  passwords  not in --all (1 MB)
   photos     not in --all (48.3 GB)
 ```
 
-With `--all`, the last line shows the size of the photos that `--all` leaves out. It is not in the total.
+With `--all`, the last lines show the size of each type that `--all` leaves out. It is not in the total.
 
 The estimate adds up every file the exporter can read. An export can skip files, for example attachments that no message links to, so the real size can be smaller. Sizes use decimal units (1 kB = 1000 B), like Finder. Sizes below 1 GB are rounded down.
 
@@ -258,11 +270,14 @@ After each run, `export` writes `OUT/index.html` and `OUT/index.json`. Open `ind
 | `contacts` | `contacts/contacts.vcf` | `contacts` |
 | `messages`, `whatsapp` | `<data>/index.html` | `conversations`, `messages` |
 | `calendar` | `calendar/`, and each `.ics` file | `calendars`, `events` |
+| `reminders` | `reminders/`, and each `.ics` file | `lists`, `reminders` |
 | `calls` | `calls/calls.csv` | `calls` |
 | `voicemail` | `voicemail/voicemail.csv` | `voicemails` |
 | `notes` | `notes/index.html` | `notes` |
 | `voice-memos` | `voice-memos/voice-memos.csv` | `voice_memos` |
-| `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list` |
+| `safari` | `safari/bookmarks.html` | `bookmarks`, `folders`, `reading_list`, `history_visits` |
+| `health` | `health/daily.csv` | `samples`, `types`, `workouts` |
+| `passwords` | `passwords/passwords.csv` | `passwords` |
 | `photos` | `photos/photos.csv` | `photos`, `videos` |
 
 The counts come from the JSON of each type. A JSON file that is missing or cannot be read gives counts of 0.
@@ -342,7 +357,19 @@ Known limits:
 - Recurrence rules keep the frequency, interval, and the count or the end date. If iOS stores both, the count is kept, because iCalendar allows only one. The day rules (every second Tuesday, the 15th of the month) are lost, so such an event repeats on the wrong days.
 - If an event has more than one recurrence rule, only the first is exported.
 - Deleted occurrences of a repeating event are not exported (no `EXDATE`). A cancelled occurrence comes back.
-- Alarms, attendees and Reminders are not exported.
+- Alarms and attendees are not exported. Reminders have their own export.
+
+### reminders
+
+Output: one iCalendar file per list, `reminders/<list>.ics`. Each reminder is a `VTODO`. Two lists with the same name (also when only the case differs) get `-2`, `-3` and so on. A list with no reminders still gets a file. Deleted lists, deleted reminders and smart lists are left out. The summary line is `<n> reminders in <l> lists (<c> completed)`.
+
+Fields: UID, summary, notes (`DESCRIPTION`), due date, start date, status, completion date, created, priority and the parent of a subtask (`RELATED-TO`). Times are UTC. An all-day reminder gets dates. `PRIORITY` is 1 (high), 5 (medium) or 9 (low), and is left out for none. A reminder with no stored id gets `reminder-<row>`. `DTSTAMP` is the created date, so the same backup always gives the same file.
+
+JSON: each `.ics` has a `.json` file with the same name. It is `{"version": 1, "list": "<name>", "reminders": [...]}`. Each reminder has `title`, `notes`, `due`, `all_day`, `start`, `completed`, `completed_date`, `created`, `priority`, `flagged` and `parent`. Timed values use RFC 3339. `due` and `start` of an all-day reminder use `YYYY-MM-DD`. A missing date is `null`. `completed_date` is `null` when the reminder is not completed. `priority` is the number iOS stores (0, 1, 5 or 9). `flagged` is only in the JSON. `parent` is the UID of the parent reminder, or `null`.
+
+The source is every `Data-<id>.sqlite` store in the Reminders group, one per account. Their lists are merged.
+
+Not exported: alarms, repeat rules, attachments, tags, sections and the members of shared lists.
 
 ### calls
 
@@ -515,11 +542,13 @@ Audio that is not in the backup is missing. Audio that cannot be read or decrypt
 
 ### safari
 
-Output: `safari/bookmarks.html` and `safari/bookmarks.json`.
+Output: `safari/bookmarks.html`, `safari/bookmarks.json`, `safari/history.csv` and `safari/history.json`.
 
 ```
 safari/bookmarks.html    Netscape bookmark file, any browser can import it
 safari/bookmarks.json    the same data as JSON
+safari/history.csv      one row per visit: date, title, url, loaded
+safari/history.json     the same data as JSON
 ```
 
 - The Favorites bar is the folder `Favorites`. The Bookmarks menu is the folder `Bookmarks Menu`. Other folders keep their names, in Safari's order.
@@ -529,7 +558,81 @@ safari/bookmarks.json    the same data as JSON
 
 JSON: `{"version": 1, "bookmarks": [...], "reading_list": [{title, url, read}]}`. A folder is `{title, children}` and a bookmark is `{title, url}`. `read` is `true` or `false`.
 
-The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. History, open tabs, iCloud tabs and passwords are not exported.
+The summary line is `<n> bookmarks in <f> folders, <r> in the Reading List`. Folders count the Favorites and Bookmarks Menu folders and every folder in them. Reading List items are not in `<n>`. When the backup has `History.db`, the line ends with `, <v> history visits`. Open tabs and iCloud tabs are not exported. Saved passwords are in `passwords`.
+
+History has one row per visit, oldest first. The date is local time. `loaded` is `yes` or `no`. A visit that is a redirect step stays in the list. A backup with no `History.db` writes no history files. A visit whose page row is missing is skipped. JSON: `{"version": 1, "visits": [{date, title, url, loaded}]}`, with `loaded` as `true` or `false`.
+
+### health
+
+Not in `--all`. Name it: `export OUT health`. A Health database with years of watch data holds millions of samples.
+
+```
+health/<type>.csv         start,end,value,unit,source     one file per type that has samples
+health/<type>.json        the same samples as JSON
+health/daily.csv          date,steps,distance_m,active_energy_kcal,flights,exercise_min,resting_heart_rate
+health/daily.json         the same days as JSON
+health/workouts.csv       start,end,duration_s,activity,distance_m,energy_kcal,source,indoor,route
+health/workouts.json      the same workouts as JSON
+health/routes/<start>-<activity>.gpx    the route of a workout, GPX 1.1
+```
+
+The types and their units:
+
+| Type | Unit |
+|---|---|
+| `steps` | count |
+| `distance` (walking and running) | m |
+| `active_energy` | kcal |
+| `resting_energy` | kcal |
+| `flights_climbed` | count |
+| `exercise_minutes` | min |
+| `stand_hours` | `stood` or `idle` |
+| `heart_rate` | count/min |
+| `resting_heart_rate` | count/min |
+| `walking_heart_rate_average` | count/min |
+| `heart_rate_variability` (SDNN) | ms |
+| `vo2_max` | mL/(kg*min) |
+| `blood_oxygen` | % |
+| `respiratory_rate` | count/min |
+| `body_mass` | kg |
+| `height` | m |
+| `sleep` | `in_bed`, `asleep`, `awake`, `core`, `deep` or `REM` |
+| `mindful_minutes` | `mindful` (the time is the session) |
+
+- iOS stores each type as a number that is not public. ibt knows only the numbers in the table, which were checked on a real backup. A sample of another type is not written. The summary counts those types. Body fat, blood pressure, blood glucose and menstrual flow are not in the table yet: the backup that was checked had no samples of them.
+- A category type writes the name of its value. A value that is not in the table is written as its number.
+- Values are rounded to 6 decimals. Times are local, like the other CSV files.
+- `source`: the app or device that wrote the sample. Empty when it is unknown.
+- `daily.csv`: one row per local day that has one of these values. The sums take the source with the highest total that day. A phone and a watch both count steps, and Health does not add them up. A day that is split between two devices can be a little low. `resting_heart_rate` is the mean of the day. An empty cell means no samples.
+- `workouts.csv`: `distance_m` is from the walking, running or cycling statistics of the workout, else from the total distance that iOS stored. `energy_kcal` is the active energy. `indoor` is `yes` for an indoor workout. `route` is relative to `health/`, empty when the workout has no route.
+- A route file has one `<trkpt>` per location with `lat`, `lon`, `<ele>` (m) and `<time>` (UTC). Two workouts that start in the same second get `-<id>` added to the name of the second route. A point with no latitude or longitude is skipped. A route that is not linked to a workout is not exported.
+
+JSON: `{"version": 1, "type": ..., "unit": ..., "samples": [{start, end, value, source}]}` per type. `value` is a number, or the value name for a category type. A category value that is not in the table is its number. `daily.json` is `{"version": 1, "days": [{date, steps, distance_m, active_energy_kcal, flights, exercise_min, resting_heart_rate}]}`. `workouts.json` is `{"version": 1, "workouts": [{start, end, duration_s, activity, distance_m, energy_kcal, source, indoor, route}]}`. A missing date, number or route is `null`.
+
+Not exported: the points inside a sample (for example the heart rate a watch records every few seconds during a workout), ECGs, clinical records, medications, state of mind and audiograms.
+
+The summary line is `<s> samples in <t> types, <w> workouts (<r> routes), <u> unknown types skipped`. An older Health database can have no workout tables. Then ibt writes no workout files, and the line is `<s> samples in <t> types, <u> unknown types skipped, workouts not in this backup`. When the route tables are missing, the workouts have no routes.
+
+### passwords
+
+Warning: this writes your saved passwords as plain text. Keep OUT in an encrypted disk image. Import the CSV file, then delete it. Before it writes, `export` prints to stderr: `passwords: writes your saved passwords as plain text. Keep OUT in an encrypted disk image.`
+
+Not in `--all`. Name it: `export OUT passwords`. It needs the backup password, also from an extract folder: the keychain items are encrypted again with the class keys in the backup keybag. The extract folder has the keybag in its copy of `Manifest.plist`.
+
+```
+passwords/passwords.csv    Title,URL,Username,Password,Notes,OTPAuth
+passwords/passwords.json   the same passwords as JSON
+```
+
+- The CSV file is the Apple Passwords import format. 1Password and Bitwarden also import it.
+- One row per website password (`inet` item), sorted by title, then user name. `Title` is the host. `URL` is built from the protocol, host, port and path, for example `https://example.com` or `http://example.com:8080/login`. `Notes` is the item comment, often empty. `OTPAuth` is always empty.
+- Items that are "this device only" (classes 9 to 12) are skipped and counted. Their class keys also need the device key, which is never in a backup.
+- Not exported: app passwords and tokens (`genp`), Wi-Fi passwords, certificates, keys and verification codes.
+- ibt reads keychain items of version 3, the version that current iOS writes to a backup. An item of another version, or one that does not decrypt, is counted as `could not be read`.
+
+JSON: `{"version": 1, "passwords": [{title, url, username, password, notes}]}`.
+
+The summary line is `<n> passwords (<d> this-device-only skipped)`. When some items could not be read, it ends with `, <f> could not be read`. It never shows a host, a user name or a password.
 
 ### photos
 

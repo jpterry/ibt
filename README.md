@@ -4,7 +4,7 @@ Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 
 - Clean a backup: remove files and settings that survive every restore, such as old jailbreak proxies. Then restore the clean copy.
 - Extract a backup: decrypt your messages, photos and app data into normal files.
-- Export app data: turn messages, contacts, calendars, calls, voicemail, notes, WhatsApp chats, voice memos, Safari bookmarks and photos into normal files. They open in a browser, a spreadsheet or another app. Every export also writes JSON, and `OUT/index.html` links them all.
+- Export app data: turn messages, contacts, calendars, reminders, calls, voicemail, notes, WhatsApp chats, voice memos, Safari bookmarks and history, Health data and workouts, saved website passwords, and photos into normal files. They open in a browser, a spreadsheet or another app. Every export also writes JSON, and `OUT/index.html` links them all.
 - Back up and restore over USB: write backups straight to an external drive, without Finder.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
@@ -55,20 +55,24 @@ ibt -b "$B" ls '*.plist' --domain HomeDomain     # list without extracting
 ibt -b "$B" extract /Volumes/vault/out           # everything, or add patterns to pick files
 ```
 
-Export app data into open formats. Some uses:
+`extract` copies the raw files out of the backup. `export` turns app data into formats that other apps open. Some uses of `export`:
 
 - Keep your messages and notes as web pages before you erase, sell or lose a phone.
 - Move contacts (vCard) and calendars (iCalendar) to another phone or app.
 - Open your call history in a spreadsheet.
 - Keep your voicemail audio.
 - Copy your photos and videos out with their real dates. `--all` leaves photos out: name `photos`.
+- Export your Health samples, daily totals and workout routes. `--all` leaves health out: name `health`.
+- Export your saved website passwords as a CSV file that Apple Passwords, 1Password and Bitwarden import. It is plain text. `--all` leaves passwords out: name `passwords`.
 - Read the data in an old backup of a phone that you no longer have.
 
 Exports can be very large, so check the size first. `export` needs DATA or `--all`: with neither, it stops with an error. [Details](docs/reference.md#export-app-data).
 
 ```sh
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes nothing
-ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has, except photos
+ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has, except health, passwords and photos
+ibt -b "$B" export /Volumes/vault/apps health    # Health samples, daily totals, workouts and routes
+ibt -b "$B" export /Volumes/vault/apps passwords # saved website passwords, plain text
 ibt -b "$B" export /Volumes/vault/apps photos    # photos and videos, often tens of GB
 ibt -b "$B" export /Volumes/vault/apps photos --deleted  # also Recently Deleted, in photos/deleted
 ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts

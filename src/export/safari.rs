@@ -1,16 +1,19 @@
-//! Safari bookmarks as a Netscape bookmark file plus JSON, with the Reading List as one folder.
+//! Safari bookmarks as a Netscape bookmark file plus JSON, with the Reading List as one folder,
+//! and the browsing history as CSV and JSON.
 
 use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
+use chrono::Local;
 use rusqlite::Connection;
 use serde::Serialize;
 
 use super::notes::safe_url;
-use super::{Exporter, Names, write, write_json};
+use super::{Exporter, Names, cocoa, csv_row, rfc3339, write, write_json};
 use crate::source::Source;
 
 const DB: &str = "HomeDomain/Library/Safari/Bookmarks.db";
+const HISTORY: &str = "HomeDomain/Library/Safari/History.db";
 
 #[derive(Serialize, Clone)]
 struct Node {
@@ -32,6 +35,47 @@ struct ReadingItem {
 struct BookmarksFile {
     bookmarks: Vec<Node>,
     reading_list: Vec<ReadingItem>,
+}
+
+#[derive(Serialize)]
+struct Visit {
+    date: Option<String>,
+    title: String,
+    url: String,
+    loaded: bool,
+}
+
+#[derive(Serialize)]
+struct HistoryFile {
+    visits: Vec<Visit>,
+}
+
+/// Writes `history.csv` and `history.json`. None when the backup has no `History.db`.
+fn history(src: &Source, out: &Path) -> Result<Option<usize>> {
+    let Some(path) = src.sqlite(HISTORY)? else { return Ok(None) };
+    let db = Connection::open(path)?;
+    let mut q = db.prepare(
+        "SELECT v.visit_time, v.title, i.url, v.load_successful FROM history_visits v
+         JOIN history_items i ON i.id = v.history_item ORDER BY v.visit_time, v.id",
+    )?;
+    let mut csv = csv_row(&["date", "title", "url", "loaded"]);
+    csv.push('\n');
+    let mut visits = Vec::new();
+    let mut rows = q.query([])?;
+    while let Some(r) = rows.next()? {
+        let when = r.get::<_, Option<f64>>(0)?.and_then(cocoa);
+        let title = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let url = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+        let loaded = r.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0;
+        let date = when.map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
+        csv.push_str(&csv_row(&[&date, &title, &url, if loaded { "yes" } else { "no" }]));
+        csv.push('\n');
+        visits.push(Visit { date: rfc3339(when), title, url, loaded });
+    }
+    write(&out.join("history.csv"), &csv)?;
+    let n = visits.len();
+    write_json(&out.join("history.json"), &HistoryFile { visits })?;
+    Ok(Some(n))
 }
 
 struct Row {
@@ -96,7 +140,7 @@ fn html(nodes: &[Node], depth: usize, s: &mut String) {
 }
 
 /// Not `notes::esc`: that one turns every `/` into an entity, which makes URLs unreadable.
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
@@ -112,7 +156,7 @@ impl Exporter for Safari {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &[DB]
+        &[DB, HISTORY]
     }
 
     fn export(&self, src: &Source, out: &Path, _: &Names) -> Result<String> {
@@ -182,7 +226,11 @@ impl Exporter for Safari {
         write(&out.join("bookmarks.html"), &page)?;
         let n = reading_list.len();
         write_json(&out.join("bookmarks.json"), &BookmarksFile { bookmarks, reading_list })?;
-        Ok(format!("{} bookmarks in {} folders, {n} in the Reading List", counts.0, counts.1))
+        let mut line = format!("{} bookmarks in {} folders, {n} in the Reading List", counts.0, counts.1);
+        if let Some(v) = history(src, out)? {
+            line.push_str(&format!(", {v} history visits"));
+        }
+        Ok(line)
     }
 }
 
