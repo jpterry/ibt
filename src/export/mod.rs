@@ -55,7 +55,7 @@ impl Data {
 
 /// Write each selected data type to OUT/<data>. One that fails does not stop the others.
 pub fn run(src: &Source, data: &[Data], out: &Path) -> Result<()> {
-    let mut sel = if data.is_empty() { Data::value_variants().to_vec() } else { data.to_vec() };
+    let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
     // Decide from the manifest alone, so a backup with nothing to export is refused before any decrypt or write.

@@ -171,7 +171,7 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 `export` turns app databases into files that open anywhere. `extract` copies every file as it is. `export` reads the databases and writes a vCard, HTML and so on. The output is plaintext: put it inside the vault.
 
 ```sh
-ibt -b "$B" export /Volumes/vault/apps              # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps --all        # every data type the backup has
 ibt -b "$B" export /Volumes/vault/apps contacts     # only these
 ibt -b "$B" export /Volumes/vault/apps messages     # alias: sms
 ibt -b "$B" export /Volumes/vault/apps calendar
@@ -185,7 +185,7 @@ ibt -b "$B" export /Volumes/vault/apps notes
 OUT can be an extract folder or a folder in it. This is the usual way to keep exports beside an extract:
 
 ```sh
-ibt -b "$O" export "$O/exports"
+ibt -b "$O" export "$O/exports" --all
 ```
 
 `export` never changes `index.tsv`, `Manifest.db`, the plists or `files/`. `ls`, `info` and `audit` on the extract folder give the same output after it. OUT must not be a backup folder, a folder in a backup, or a folder in the `files/` of any extract folder. `export` refuses it and writes nothing.
@@ -198,6 +198,8 @@ ibt -b "$O" export "$O/exports"
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html`, one folder per note |
+
+Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
 Each data type gets its own folder, `OUT/<data>`. `export` prints one line per type to stdout and then `done -> OUT`. The lines hold counts only, never names or text. A type that fails prints `<data>: FAIL <reason>` to stderr. If `OUT/<data>` exists, that type fails and the rest still run. If the backup has none of the selected data, `export` stops before it writes anything. If a type fails, the exit status is non-zero and its half-written folder is removed.
 

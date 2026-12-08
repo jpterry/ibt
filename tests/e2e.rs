@@ -936,7 +936,11 @@ fn out_inside_a_backup_is_refused() {
     // extract folder: OUT in any backup is refused.
     for out in [b.join("apps"), b.join("new/deep"), b.clone(), link.join("apps")] {
         for (src, cmd) in [(&b, "export"), (&b, "extract"), (&ex, "export")] {
-            let r = ibt(src, &[cmd, out.to_str().unwrap()]);
+            let mut args = vec![cmd, out.to_str().unwrap()];
+            if cmd == "export" {
+                args.push("--all");
+            }
+            let r = ibt(src, &args);
             let err = String::from_utf8_lossy(&r.stderr);
             assert!(!r.status.success(), "{cmd} into {out:?} must fail");
             assert!(err.contains("ibt never writes to a backup"), "{cmd} {out:?}: {err}");
@@ -947,7 +951,7 @@ fn out_inside_a_backup_is_refused() {
     assert!(!b.join(".ibt-tmp").exists(), "no temp base in the backup");
     // From an extract folder, OUT may be the folder itself, but not inside its files folder.
     for out in [ex.join("files"), ex.join("files/HomeDomain/new")] {
-        let r = ibt_nopw(&ex, &["export", out.to_str().unwrap()]);
+        let r = ibt_nopw(&ex, &["export", out.to_str().unwrap(), "--all"]);
         let err = String::from_utf8_lossy(&r.stderr);
         assert!(!r.status.success() && err.contains("files folder of the extract folder"), "{out:?}: {err}");
     }
@@ -966,14 +970,18 @@ fn no_write_into_any_files_folder_or_backup_temp() {
     // OUT in the files folder of an extract that is not the source.
     for out in [x2.join("files"), x2.join("files/new")] {
         for (src, cmd) in [(&b, "export"), (&b, "extract"), (&x1, "export")] {
-            let r = ibt(src, &[cmd, out.to_str().unwrap()]);
+            let mut args = vec![cmd, out.to_str().unwrap()];
+            if cmd == "export" {
+                args.push("--all");
+            }
+            let r = ibt(src, &args);
             let err = String::from_utf8_lossy(&r.stderr);
             assert!(!r.status.success() && err.contains("files folder of the extract folder"), "{cmd} {out:?}: {err}");
         }
     }
     // A temp folder in a backup or in an extract's files folder, for any command.
     for tmp in [b.join("t"), x2.join("files/t")] {
-        for args in [vec!["ls"], vec!["export", t.0.join("o").to_str().unwrap()]] {
+        for args in [vec!["ls"], vec!["export", t.0.join("o").to_str().unwrap(), "--all"]] {
             let mut a = vec!["--tmp", tmp.to_str().unwrap()];
             a.extend(args.iter().copied());
             let r = ibt(&b, &a);
@@ -1011,7 +1019,7 @@ fn extract_then_export_share_out() {
     }
     assert!(before.keys().any(|k| k.starts_with("files")));
     // The usual way: exports in X/exports. X itself works too, and a backup can export into X.
-    ok_nopw(&x, &["export", x.join("exports").to_str().unwrap()]);
+    ok_nopw(&x, &["export", x.join("exports").to_str().unwrap(), "--all"]);
     ok_nopw(&x, &["export", xs, "calls"]);
     ok(&b, &["export", xs, "contacts"]);
     // A failed run cleans up only what it made.
@@ -1031,7 +1039,7 @@ fn export_then_extract_share_out() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let o = out.to_str().unwrap();
-    ok(&b, &["export", o]);
+    ok(&b, &["export", o, "--all"]);
     let (none, exports) = split(&out);
     assert!(none.is_empty() && !exports.is_empty());
     ok(&b, &["extract", o]);
@@ -1607,6 +1615,27 @@ fn export_voicemail_empty_table_writes_header() {
 }
 
 #[test]
+fn export_needs_data_or_all() {
+    let t = Tmp::new("export-needs-data");
+    let b = fixture(&t);
+    let out = t.0.join("out");
+    let o = out.to_str().unwrap();
+    // No password: the check runs before the prompt.
+    let r = ibt_nopw(&b, &["export", o]);
+    let err = String::from_utf8_lossy(&r.stderr);
+    assert!(!r.status.success());
+    assert!(
+        err.contains("name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes"),
+        "{err}"
+    );
+    assert!(!out.exists(), "OUT must not be created");
+    assert_fails(&b, &["export", o, "--all", "calls"], "cannot be used with");
+    assert!(!out.exists(), "OUT must not be created");
+    ok(&b, &["export", o, "--all"]);
+    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+}
+
+#[test]
 fn export_nothing_fails_fast() {
     let t = Tmp::new("export-nothing");
     let b = t.0.join("backup");
@@ -1615,8 +1644,12 @@ fn export_nothing_fails_fast() {
     let o = out.to_str().unwrap();
     assert_fails(&b, &["export", o, "contacts"], "nothing to export: this backup has no contacts\n");
     assert!(!out.exists(), "OUT must not be created");
-    // No DATA means every data type, so the message names them all.
-    assert_fails(&b, &["export", o], "nothing to export: this backup has no contacts, messages, calendar, calls");
+    // --all means every data type, so the message names them all.
+    assert_fails(
+        &b,
+        &["export", o, "--all"],
+        "nothing to export: this backup has no contacts, messages, calendar, calls",
+    );
     assert!(!out.exists(), "OUT must not be created");
 }
 
@@ -1640,7 +1673,7 @@ fn export_without_data_means_everything() {
     let t = Tmp::new("export-all");
     let b = fixture(&t);
     let out = t.0.join("out");
-    let text = ok(&b, &["export", out.to_str().unwrap()]);
+    let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
     for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
@@ -2093,7 +2126,7 @@ fn export_all_on_real_backup() {
     let r = Command::new(env!("CARGO_BIN_EXE_ibt"))
         .arg("-b")
         .arg(&real)
-        .args(["export", out.to_str().unwrap()])
+        .args(["export", out.to_str().unwrap(), "--all"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&r.stdout).into_owned();

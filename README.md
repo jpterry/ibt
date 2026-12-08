@@ -57,9 +57,9 @@ ibt -b "$B" extract /Volumes/vault/out           # everything, or add patterns t
 Export app data as vCard and other open formats. [Details](docs/reference.md#export-app-data):
 
 ```sh
-ibt -b "$B" export /Volumes/vault/apps           # every data type the backup has
-ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
-ibt -b /Volumes/vault/out export /Volumes/vault/out/exports   # from an extract folder, beside it
+ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has
+ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts. No DATA is an error.
+ibt -b /Volumes/vault/out export /Volumes/vault/out/exports --all   # from an extract folder, beside it
 ```
 
 Back up and restore over USB:
