@@ -46,7 +46,7 @@
 ## Open threads
 
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. A real-device test suite is planned.
-- Export roadmap (user wants these, not started):
+- Export roadmap. The user wants all of these, in this order: `--all` and the size estimate (branch `export-2`), JSON, `whatsapp`, then `voice-memos`, `safari`, `OUT/index.html` and `photos`.
   - `--all`: `export OUT` with no DATA is an error. `--all` selects every type except `photos`. Exports can be very large.
   - Size estimate: before it writes, `export` prints the expected size of each type. Take it from Manifest.db `Size` (backup) or `index.tsv` `size` (extract). Never decrypt files only to measure them.
   - Modular exporters: each exporter has one small interface (inputs: `Source`, OUT dir, shared context; output: summary). Goal: move the exporters later into a separate crate or crates, apart from `ibt`.
