@@ -18,6 +18,7 @@ pub mod messages;
 pub mod notes;
 mod notes_table;
 pub mod voicemail;
+pub mod whatsapp;
 
 /// What `export` can write. Variant order is run order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
@@ -29,6 +30,7 @@ pub enum Data {
     Calls,
     Voicemail,
     Notes,
+    Whatsapp,
 }
 
 /// One data type's exporter. The trait is the whole interface `run` and the size estimate use.
@@ -51,6 +53,7 @@ impl Data {
             Data::Calls => &calls::Calls,
             Data::Voicemail => &voicemail::Voicemail,
             Data::Notes => &notes::Notes,
+            Data::Whatsapp => &whatsapp::Whatsapp,
         }
     }
 }
@@ -215,6 +218,15 @@ pub fn href(name: &str) -> String {
         }
     }
     s
+}
+
+/// A SQLite number as f64. Core Data stores dates as REAL and flags as INTEGER.
+pub fn num(v: &rusqlite::types::Value) -> Option<f64> {
+    match v {
+        rusqlite::types::Value::Integer(i) => Some(*i as f64),
+        rusqlite::types::Value::Real(f) => Some(*f),
+        _ => None,
+    }
 }
 
 /// Cocoa time: seconds since 2001-01-01 UTC. None when the value is not a date (NaN, or past chrono's range).

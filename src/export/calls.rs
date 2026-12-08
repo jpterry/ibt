@@ -7,16 +7,8 @@ use chrono::{DateTime, Local, Utc};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
-use super::{Exporter, Names, cocoa, csv_row, rfc3339, write, write_json};
+use super::{Exporter, Names, cocoa, csv_row, num, rfc3339, write, write_json};
 use crate::source::Source;
-
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Integer(i) => Some(*i as f64),
-        Value::Real(f) => Some(*f),
-        _ => None,
-    }
-}
 
 const DB: &str = "HomeDomain/Library/CallHistoryDB/CallHistory.storedata";
 

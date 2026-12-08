@@ -278,6 +278,68 @@ fn sms_db() -> (Vec<u8>, Vec<u8>) {
     sqlite_with_wal(&sql, &wal)
 }
 
+const WA_DB: &str = "AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite";
+const WA_IMAGE: &str =
+    "AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message/Media/15550101234@s.whatsapp.net/a/b/photo.jpg";
+
+/// WhatsApp fixture. Chat 1 is Alice (a contact) 1:1. Chat 2 is the group "Hiking": Alice, Carol
+/// (named only in the group member row) and a member known only by a push name. Chat 3 has no
+/// messages. Chat 4 is removed. Message 9 has no text and no media: skipped.
+fn whatsapp_db() -> Vec<u8> {
+    let alice = "'15550101234@s.whatsapp.net'";
+    let msg = |id: u32, chat: u32, me: u32, secs: i64, text: &str, kind: u32, member: &str, media: &str| {
+        // 730994700 is 2024-03-01 14:05 UTC in Cocoa seconds. Real data stores the date as REAL.
+        format!(
+            "INSERT INTO ZWAMESSAGE VALUES ({id}, {chat}, {me}, {}.5, {text}, {kind}, {}, {member}, NULL, {media});",
+            730_994_700 + secs,
+            if chat == 1 { alice } else { "'1203630001@g.us'" }
+        )
+    };
+    let mut sql = format!(
+        "CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZPARTNERNAME TEXT, ZCONTACTJID TEXT,
+             ZSESSIONTYPE INTEGER, ZREMOVED INTEGER, ZHIDDEN INTEGER);
+         CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZISFROMME INTEGER,
+             ZMESSAGEDATE TIMESTAMP, ZTEXT VARCHAR, ZMESSAGETYPE INTEGER, ZFROMJID VARCHAR, ZGROUPMEMBER INTEGER,
+             ZPUSHNAME VARCHAR, ZMEDIAITEM INTEGER);
+         CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMEMBERJID TEXT,
+             ZCONTACTNAME TEXT, ZFIRSTNAME TEXT);
+         CREATE TABLE ZWAPROFILEPUSHNAME (Z_PK INTEGER PRIMARY KEY, ZJID TEXT, ZPUSHNAME TEXT);
+         CREATE TABLE ZWAMEDIAITEM (Z_PK INTEGER PRIMARY KEY, ZMEDIALOCALPATH TEXT, ZTITLE TEXT, ZLATITUDE REAL,
+             ZLONGITUDE REAL, ZVCARDNAME TEXT);
+         INSERT INTO ZWACHATSESSION VALUES (1, 'Ally on WA', {alice}, 0, 0, 0),
+             (2, 'Hiking', '1203630001@g.us', 1, 0, 0), (3, 'Nobody', '15550109999@s.whatsapp.net', 0, 0, 0),
+             (4, 'Gone', '15550108888@s.whatsapp.net', 0, 1, 0);
+         INSERT INTO ZWAGROUPMEMBER VALUES (1, 2, {alice}, NULL, NULL),
+             (2, 2, '15550107777@s.whatsapp.net', NULL, NULL), (3, 2, '15550106666@s.whatsapp.net', 'Carol C', 'Carol');
+         INSERT INTO ZWAPROFILEPUSHNAME VALUES (1, '15550107777@s.whatsapp.net', 'Pushy');
+         INSERT INTO ZWAMEDIAITEM VALUES
+             (1, '/Media/15550101234@s.whatsapp.net/a/b/photo.jpg', NULL, 48.858370, 2.294481, 'internal-1'),
+             (2, NULL, NULL, NULL, NULL, NULL),
+             (3, NULL, NULL, NULL, NULL, 'internal-3'),
+             (4, NULL, NULL, 37.5, -122.419416, NULL),
+             (5, NULL, NULL, NULL, NULL, 'Dan D');
+         INSERT INTO ZWAMESSAGE VALUES (20, 4, 0, 730994700, 'removed chat', 0, '15550108888@s.whatsapp.net', NULL, NULL, NULL);
+        "
+    );
+    sql += &msg(1, 1, 0, 0, "'hi <b>'", 0, "NULL", "NULL");
+    // A link preview: a media item row with no file.
+    sql += &msg(2, 1, 1, 60, "'hello'", 0, "NULL", "3");
+    sql += &msg(3, 1, 0, 120, "NULL", 1, "NULL", "1");
+    // An image whose file is not on the phone.
+    sql += &msg(4, 1, 0, 180, "NULL", 1, "NULL", "2");
+    sql += &msg(5, 1, 0, 240, "NULL", 5, "NULL", "4");
+    sql += &msg(6, 1, 1, 300, "NULL", 4, "NULL", "5");
+    sql += &msg(7, 1, 0, 360, "NULL", 14, "NULL", "NULL");
+    sql += &msg(9, 1, 0, 400, "NULL", 7, "NULL", "NULL");
+    // The group is the newest chat.
+    sql += &msg(10, 2, 0, 600, "'morning'", 0, "1", "NULL");
+    sql += &msg(11, 2, 0, 660, "'hey all'", 0, "2", "NULL");
+    sql += &msg(12, 2, 0, 720, "NULL", 6, "NULL", "NULL");
+    sql += &msg(13, 2, 0, 780, "'carol here'", 0, "3", "NULL");
+    sql += &msg(14, 2, 1, 840, "'me too'", 0, "NULL", "NULL");
+    sqlite_bytes(&sql)
+}
+
 /// Cocoa seconds for a Unix time.
 fn cocoa_secs(unix: i64) -> i64 {
     unix - 978_307_200
@@ -603,6 +665,8 @@ fn contents() -> Vec<(String, Item)> {
         (format!("{NOTES_MEDIA_DIR}/M-AUD/memo.m4a"), Item::File(b"audio".to_vec(), 3)),
         (format!("{NOTES_MEDIA_DIR}/M-VID/clip.mov"), Item::File(b"video".to_vec(), 3)),
         (format!("{NOTES_MEDIA_DIR}/M-DOC/list.docx"), Item::File(b"doc".to_vec(), 3)),
+        (p(WA_DB), Item::File(whatsapp_db(), 3)),
+        (p(WA_IMAGE), Item::File(IMAGE_BYTES.to_vec(), 3)),
     ]
 }
 
@@ -997,7 +1061,7 @@ fn no_write_into_any_files_folder_or_backup_temp() {
 /// type, and `exports/`.
 type Files = std::collections::BTreeMap<PathBuf, Vec<u8>>;
 fn split(out: &Path) -> (Files, Files) {
-    const DATA: [&str; 7] = ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "exports"];
+    const DATA: [&str; 8] = ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp", "exports"];
     tree(out).into_iter().partition(|(p, _)| !DATA.iter().any(|d| p.starts_with(d)))
 }
 
@@ -1025,7 +1089,10 @@ fn extract_then_export_share_out() {
     // A failed run cleans up only what it made.
     assert_fails(&b, &["extract", xs, "nomatch-xyz"], "no entries match");
     let (extract, exports) = split(&x);
-    assert_eq!(subdirs(&x.join("exports")), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+    assert_eq!(
+        subdirs(&x.join("exports")),
+        ["calendar", "calls", "contacts", "messages", "notes", "voicemail", "whatsapp"]
+    );
     assert!(exports.keys().any(|k| k.starts_with("calls")) && exports.keys().any(|k| k.starts_with("contacts")));
     assert_eq!(extract, before, "export must not touch the extract");
     assert_eq!(ok_nopw(&x, &["ls", "-l"]), ls);
@@ -1323,6 +1390,7 @@ fn without_app_data() -> Vec<(String, Item)> {
             && !n.contains("/CallHistoryDB")
             && !n.contains("/Voicemail")
             && !n.contains("group.com.apple.notes")
+            && !n.contains("WhatsApp")
     });
     c
 }
@@ -1773,14 +1841,16 @@ fn export_needs_data_or_all() {
     let err = String::from_utf8_lossy(&r.stderr);
     assert!(!r.status.success());
     assert!(
-        err.contains("name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes"),
+        err.contains(
+            "name the data to export, or use --all: contacts, messages, calendar, calls, voicemail, notes, whatsapp"
+        ),
         "{err}"
     );
     assert!(!out.exists(), "OUT must not be created");
     assert_fails(&b, &["export", o, "--all", "calls"], "cannot be used with");
     assert!(!out.exists(), "OUT must not be created");
     ok(&b, &["export", o, "--all"]);
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail", "whatsapp"]);
 }
 
 #[test]
@@ -1852,19 +1922,20 @@ fn export_all_writes_every_type() {
     let b = fixture(&t);
     let out = t.0.join("out");
     let text = ok(&b, &["export", out.to_str().unwrap(), "--all"]);
-    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes"] {
+    for d in ["contacts", "messages", "calendar", "calls", "voicemail", "notes", "whatsapp"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{d}: "))), "no line for {d}: {text}");
     }
     // stdout ends with `done`. Then comes stderr: only the table that cannot be read.
     let done = text.lines().position(|l| l.starts_with("done -> ")).expect("a done line");
     assert_eq!(text.lines().skip(done + 1).collect::<Vec<_>>(), ["notes: note 4 attachment 12: table cannot be read"]);
-    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail"]);
+    assert_eq!(subdirs(&out), ["calendar", "calls", "contacts", "messages", "notes", "voicemail", "whatsapp"]);
     // Counts only: no name, number, address, message text or file name from the data reaches the output.
     assert!(text.contains("contacts: 2 contacts"), "{text}");
     assert!(text.contains("messages: 3 conversations, 9 messages, 3 attachments (1 missing, 0 failed)"), "{text}");
     assert!(text.contains("calendar: 2 calendars, 5 events, 1 skipped"), "{text}");
     assert!(text.contains("calls: 6 calls (1 without a date)"), "{text}");
     assert!(text.contains("voicemail: 2 voicemails (1 missing, 0 failed)"), "{text}");
+    assert!(text.contains("whatsapp: 2 chats, 12 messages, 2 attachments (1 missing, 0 failed), 1 skipped"), "{text}");
     assert!(
         text.contains(
             "notes: 2 notes, 9 attachments (2 missing, 1 failed), 1 locked (skipped), 0 unreadable (skipped)"
@@ -1889,6 +1960,9 @@ fn export_all_writes_every_type() {
         "Plan",
         "Work",
         "step",
+        "Hiking",
+        "Pushy",
+        "photo",
     ] {
         assert!(!text.contains(secret), "{secret} leaked into the output");
     }
@@ -2068,6 +2142,67 @@ fn export_missing_kind_is_not_an_error() {
     assert!(out.join("messages/index.html").exists());
     // No address book: the title is the handle.
     assert!(out.join("messages/+15550101234-1/index.html").exists(), "{:?}", subdirs(&out.join("messages")));
+}
+
+#[test]
+fn export_whatsapp() {
+    let t = Tmp::new("export-whatsapp");
+    let out = export_both(&t, &["whatsapp"]);
+    let dir = out.join("whatsapp");
+    // Chat 3 has no messages and chat 4 is removed: no folders.
+    assert_eq!(subdirs(&dir), ["Alice Smith-1", "Hiking-2"]);
+    let read = |p: &Path| -> serde_json::Value { serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap() };
+    let idx = read(&dir.join("index.json"));
+    let titles: Vec<_> = idx["conversations"].as_array().unwrap().iter().map(|c| c["title"].clone()).collect();
+    assert_eq!(titles, ["Hiking", "Alice Smith"], "newest first");
+
+    let alice = read(&dir.join("Alice Smith-1/conversation.json"));
+    assert_eq!(alice["participants"], serde_json::json!(["Alice Smith"]));
+    let msgs = alice["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 7, "message 9 has no text and no media: skipped");
+    let hi = &msgs[0];
+    assert_eq!(
+        (hi["text"].as_str(), hi["sender"].as_str(), hi["from_me"].as_bool()),
+        (Some("hi <b>"), Some("Alice Smith"), Some(false))
+    );
+    assert_eq!(hi["date"], "2024-03-01T14:05:00+00:00");
+    assert_eq!(msgs[1]["sender"], "Me");
+    assert_eq!(msgs[1]["attachments"], serde_json::json!([]), "a link preview row with no file is no attachment");
+    assert_eq!(
+        msgs[2]["attachments"],
+        serde_json::json!([{"path": "attachments/1-photo.jpg", "name": "photo.jpg", "kind": "image", "missing": false}])
+    );
+    assert_eq!(fs::read(dir.join("Alice Smith-1/attachments/1-photo.jpg")).unwrap(), IMAGE_BYTES);
+    assert_eq!(msgs[2]["text"], "", "a photo's coordinates and internal card name do not show");
+    assert_eq!(
+        msgs[3]["attachments"],
+        serde_json::json!([{"path": null, "name": "attachment", "kind": "other", "missing": true}])
+    );
+    assert_eq!(msgs[4]["text"], "Location: 37.500000, -122.419416");
+    assert_eq!(msgs[5]["text"], "Contact: Dan D");
+    assert_eq!(msgs[6]["unsent"], true);
+    assert!(msgs.iter().all(|m| m["system"] == false));
+
+    let group = read(&dir.join("Hiking-2/conversation.json"));
+    assert_eq!(group["participants"], serde_json::json!(["Alice Smith", "Carol C", "Pushy"]));
+    let senders: Vec<_> = group["messages"].as_array().unwrap().iter().map(|m| m["sender"].clone()).collect();
+    assert_eq!(senders, ["Alice Smith", "Pushy", "", "Carol C", "Me"]);
+    let event = &group["messages"][2];
+    assert_eq!((event["system"].as_bool(), event["text"].as_str()), (Some(true), Some("group event")));
+
+    let page = fs::read_to_string(dir.join("Alice Smith-1/index.html")).unwrap();
+    assert!(page.contains("hi &lt;b&gt;") && !page.contains("hi <b>"), "text is escaped");
+    assert!(page.contains("#d9fdd3") && page.contains("[missing: attachment]"));
+    assert!(page.contains("src=\"attachments/1-photo.jpg\""));
+    let idx = fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(idx.contains("href=\"Hiking-2/index.html\"") && idx.contains("#008069"));
+
+    // export_both made this backup.
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "whatsapp"]);
+    assert!(
+        text.contains("whatsapp: 2 chats, 12 messages, 2 attachments (1 missing, 0 failed), 1 skipped\n"),
+        "{text}"
+    );
 }
 
 #[test]

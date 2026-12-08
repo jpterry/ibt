@@ -178,6 +178,7 @@ Without `IBT_TMPDIR`, `extract` puts its temp folder in `OUT/.ibt-tmp/`, inside 
 | Sort or search your call history | `calls` | `calls/calls.csv` in Numbers, Excel or Google Sheets |
 | Keep your voicemail | `voicemail` | The `.amr` audio in a player that can play AMR, such as VLC. `voicemail.csv` lists each message. |
 | Read and keep your notes | `notes` | `notes/index.html` in a web browser |
+| Read and keep your WhatsApp chats | `whatsapp` | `whatsapp/index.html` in a web browser |
 | Read the data from a script | any type | the `.json` files |
 
 The input can be a recent backup or an old one from a phone that you no longer have.
@@ -191,6 +192,7 @@ ibt -b "$B" export /Volumes/vault/apps calendar
 ibt -b "$B" export /Volumes/vault/apps calls
 ibt -b "$B" export /Volumes/vault/apps voicemail
 ibt -b "$B" export /Volumes/vault/apps notes
+ibt -b "$B" export /Volumes/vault/apps whatsapp
 ```
 
 `-b` takes a backup or an extract folder. An extract folder needs no password. Both give byte-identical output.
@@ -211,6 +213,7 @@ ibt -b "$O" export "$O/exports" --all
 | `calls` | `HomeDomain/Library/CallHistoryDB/CallHistory.storedata` | `calls/calls.csv` and `calls.json` |
 | `voicemail` | `HomeDomain/Library/Voicemail/voicemail.db`, audio in `HomeDomain/Library/Voicemail/<id>.amr` | `voicemail/voicemail.csv`, `voicemail.json` and the audio files |
 | `notes` | `AppDomainGroup-group.com.apple.notes/NoteStore.sqlite`, attachments in `AppDomainGroup-group.com.apple.notes/Accounts` | `notes/index.html` and `index.json`, one folder per note |
+| `whatsapp` | `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite`, media in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared/Message` | `whatsapp/index.html` and `index.json`, one folder per chat |
 
 Name the data to export, or pass `--all` for every type. `--all` and a DATA name cannot be used together. With neither, `export` stops with `name the data to export, or use --all` before it asks for a password or creates a folder. Exports can be very large, so nothing runs by default.
 
@@ -274,7 +277,7 @@ A conversation page shows the participants and then each message: the sender, th
 
 The title is the group name, else the participant names. Chats with the same people on iMessage and SMS become one conversation. A message in both chats shows once. Times use the local time zone of the Mac. Set `TZ` to change it.
 
-JSON: `index.json` is `{"version": 1, "conversations": [...]}`, in the `index.html` order. Each conversation has `title`, `path`, `messages` and `last`. `path` is `<folder>/conversation.json`. `messages` is the message count. `last` is the date of the last message. `conversation.json` is `{"version": 1, "title", "participants", "messages": [...]}`, in the page order. Each message has `date`, `from_me`, `sender`, `text`, `unsent`, `reactions` and `attachments`. A reaction is `{emoji, sender}`. An attachment is `{path, name, kind, missing}`. `path` is `attachments/<id>-<name>`, or `null` when the file was not copied. `kind` is `image`, `video`, `audio` or `other`. `missing` is `true` when the file was not copied. Dates are RFC 3339 in the local time zone, or `null` when missing. Paths are not URL-encoded.
+JSON: `index.json` is `{"version": 1, "conversations": [...]}`, in the `index.html` order. Each conversation has `title`, `path`, `messages` and `last`. `path` is `<folder>/conversation.json`. `messages` is the message count. `last` is the date of the last message. `conversation.json` is `{"version": 1, "title", "participants", "messages": [...]}`, in the page order. Each message has `date`, `from_me`, `sender`, `text`, `unsent`, `system`, `reactions` and `attachments`. `system` is `true` for a group or system event. It is always `false` here. A reaction is `{emoji, sender}`. An attachment is `{path, name, kind, missing}`. `path` is `attachments/<id>-<name>`, or `null` when the file was not copied. `kind` is `image`, `video`, `audio` or `other`. `missing` is `true` when the file was not copied. Dates are RFC 3339 in the local time zone, or `null` when missing. Paths are not URL-encoded.
 
 Known limits:
 
@@ -400,6 +403,48 @@ Known limits:
 - Locked notes are skipped. The backup holds them encrypted.
 - Unreadable notes are skipped.
 - iOS 8 and older (`notes.sqlite`) are not supported. The command reports `not in this backup`.
+
+### whatsapp
+
+Output: one HTML page per chat, with its media beside it. The layout and the JSON are the same as `messages`.
+
+```
+whatsapp/index.html                                  all chats, newest first
+whatsapp/index.json                                  the same list as JSON
+whatsapp/<title>-<chat id>/index.html                one chat, oldest message first
+whatsapp/<title>-<chat id>/conversation.json         the same chat as JSON
+whatsapp/<title>-<chat id>/attachments/<id>-<name>   the media files, copied as they are
+```
+
+The source is `ChatStorage.sqlite` in `AppDomainGroup-group.net.whatsapp.WhatsApp.shared`. Media files come from the `Message` folder of the same domain.
+
+A chat page shows each message: the sender, the time, the text and the media. The pages use WhatsApp-like colors. They follow the light or dark mode of the browser.
+
+- Text shows as text. An image, video or audio file plays in the page. Other files are links.
+- A location shows `Location: <latitude>, <longitude>`, with 6 decimals.
+- A contact card shows `Contact: <name>`.
+- A deleted message shows `This message was deleted`. In JSON, `unsent` is `true`.
+- A group or system event shows as a centered line. In JSON, `system` is `true` and `sender` is `""`. With no text, it shows `group event` or `system message`.
+- A photo, video, audio, document, GIF or sticker whose file is not on the phone shows `[missing: <name>]`.
+- A link preview has no file. It shows only its text.
+- A message with no text and no media is skipped. The summary line counts it.
+
+Names:
+
+- The sender is `Me` for your messages.
+- For others, the name is the contact name for the phone number. Else it is the name in the group member list. Else it is the WhatsApp profile name. Else it is `+<number>`.
+- The title of a one-to-one chat is the contact name, else the chat name in WhatsApp. The title of a group is the group name.
+- The participants of a group are its members.
+
+A chat with no messages writes no folder. A removed chat is not exported. The summary line is `<n> chats, <m> messages, <a> attachments (<x> missing, <y> failed), <s> skipped`. An attachment that cannot be read or decrypted counts as failed, and stderr gets `whatsapp: attachment <id>: <error kind>`.
+
+JSON: the same as `messages`. `reactions` is always empty.
+
+Known limits:
+
+- Calls, reactions, edit history, polls and status updates are not exported.
+- Files are copied as they are. Opus voice notes do not play in some browsers.
+- The page layout is built in. There is no flag to use your own templates.
 
 ## Back up and restore over USB
 

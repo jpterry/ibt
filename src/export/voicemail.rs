@@ -7,16 +7,8 @@ use chrono::{DateTime, Local};
 use rusqlite::{Connection, types::Value};
 use serde::Serialize;
 
-use super::{Copies, Exporter, Names, csv_row, rfc3339, safe_name, write, write_json};
+use super::{Copies, Exporter, Names, csv_row, num, rfc3339, safe_name, write, write_json};
 use crate::source::Source;
-
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Integer(i) => Some(*i as f64),
-        Value::Real(f) => Some(*f),
-        _ => None,
-    }
-}
 
 const DB: &str = "HomeDomain/Library/Voicemail/voicemail.db";
 
