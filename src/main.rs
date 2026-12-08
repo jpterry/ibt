@@ -74,6 +74,9 @@ enum Cmd {
         /// Print the size estimate and stop. Writes nothing to OUT.
         #[arg(long)]
         estimate: bool,
+        /// Also export the photos in Recently Deleted, into photos/deleted. Needs photos.
+        #[arg(long)]
+        deleted: bool,
     },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.
@@ -151,12 +154,15 @@ fn main() -> Result<()> {
     let mut cli = Cli::parse();
     // Before the password prompt and before any folder exists. Exports can be tens of GB, so
     // no DATA is an error, not "everything".
-    if let Cmd::Export { data, all, .. } = &mut cli.cmd {
+    if let Cmd::Export { data, all, deleted, .. } = &mut cli.cmd {
         if *all {
             *data = export::Data::value_variants().iter().filter(|d| d.in_all()).copied().collect();
         } else if data.is_empty() {
             let names: Vec<_> = export::Data::value_variants().iter().map(|d| d.exporter().name()).collect();
             bail!("name the data to export, or use --all: {}", names.join(", "));
+        }
+        if *deleted && !data.contains(&export::Data::Photos) {
+            bail!("--deleted needs photos: name photos to export them");
         }
     }
     // RUST_LOG=idevice::services=debug shows the device protocol messages.
@@ -278,8 +284,8 @@ fn main() -> Result<()> {
                     }
                 }
             }
-            Cmd::Export { out, data, all, estimate } => {
-                let res = export::run(&src, &data, all, &out, estimate);
+            Cmd::Export { out, data, all, estimate, deleted } => {
+                let res = export::run(&src, &data, all, &out, estimate, deleted);
                 if res.is_err() {
                     undo_made(&made, &cleanup.0);
                 }

@@ -70,6 +70,7 @@ Exports can be very large, so check the size first. `export` with no DATA and no
 ibt -b "$B" export /Volumes/vault/apps --all --estimate   # size first, writes nothing
 ibt -b "$B" export /Volumes/vault/apps --all     # every data type the backup has, except photos
 ibt -b "$B" export /Volumes/vault/apps photos    # photos and videos, often tens of GB
+ibt -b "$B" export /Volumes/vault/apps photos --deleted  # also Recently Deleted, in photos/deleted
 ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
 ibt -b /Volumes/vault/out export /Volumes/vault/out/exports --all   # from an extract folder, beside it
 ```

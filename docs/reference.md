@@ -537,7 +537,7 @@ Not in `--all`. Name it: `export OUT photos`. It is often tens of GB. From an `e
 
 ```
 photos/<year>/<date>-<name>     the original file, copied as it is (HEIC, JPG, MOV and so on)
-photos/photos.csv               date,file,original_name,kind,latitude,longitude,albums,hidden
+photos/photos.csv               date,file,original_name,kind,latitude,longitude,albums,hidden,deleted
 photos/photos.json              the same list as JSON
 ```
 
@@ -549,12 +549,19 @@ photos/photos.json              the same list as JSON
 - `latitude`, `longitude`: empty when the photo has no place.
 - `albums`: the names of your own albums that hold it, separated by `; `. Smart albums and folders are not listed.
 - `hidden`: `yes` for a photo in the Hidden album. Hidden photos are exported.
+- `deleted`: `yes` for a photo in Recently Deleted. Only `--deleted` exports these.
 
-JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden}]}`. `date` is RFC 3339 with the photo's own offset when the library has one, else the local offset of the Mac. A missing `date`, `file`, `latitude` or `longitude` is `null`. A missing `original_name` is `""`. `albums` is a list. `hidden` is `true` or `false`. Rows are in date order. Photos without a date come last.
+JSON: `{"version": 1, "photos": [{date, file, original_name, kind, latitude, longitude, albums, hidden, deleted}]}`. `date` is RFC 3339 with the photo's own offset when the library has one, else the local offset of the Mac. A missing `date`, `file`, `latitude` or `longitude` is `null`. A missing `original_name` is `""`. `albums` is a list. `hidden` and `deleted` are `true` or `false`. Rows are in date order. Photos without a date come last.
 
-Photos in Recently Deleted are skipped. Edited versions, the video half of a Live Photo, shared albums, faces and memories are not exported. The estimate counts `CameraRollDomain/Media/DCIM` and `Photos.sqlite` only. Originals in other folders under `Media`, such as `PhotoData`, are copied too, so the real size can be larger. The estimate can also be too high. It counts all of `DCIM`, also files that are not exported, such as the video half of a Live Photo.
+Photos in Recently Deleted are skipped. To export them too, add `--deleted`:
 
-The summary line is `<n> photos, <v> videos (<x> missing, <y> failed), <t> trashed skipped`.
+```sh
+ibt -b "$B" export /Volumes/vault/apps photos --deleted
+```
+
+They go to `photos/deleted/<year>/<date>-<name>`, apart from your library. iOS keeps a deleted photo for 30 days, so a backup holds only the photos deleted in the 30 days before it. `--deleted` needs `photos`. Edited versions, the video half of a Live Photo, shared albums, faces and memories are not exported. The estimate counts `CameraRollDomain/Media/DCIM` and `Photos.sqlite` only. Originals in other folders under `Media`, such as `PhotoData`, are copied too, so the real size can be larger. The estimate can also be too high. It counts all of `DCIM`, also files that are not exported, such as the video half of a Live Photo.
+
+The summary line is `<n> photos, <v> videos (<x> missing, <y> failed), <t> deleted skipped`. With `--deleted`, it ends in `<t> deleted`, and `<n>` and `<v>` include them.
 
 A file that is not in the backup is missing. A file that cannot be read or decrypted is failed: stderr gets `photos: asset <id>: <error kind>`, and the export goes on. Both leave `file` empty. If ibt cannot set the modified time of a copied file, stderr gets `photos: asset <id>: set time: <error kind>`. The file is still exported and is not counted as failed.
 

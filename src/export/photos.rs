@@ -27,6 +27,7 @@ struct Photo {
     longitude: Option<f64>,
     albums: Vec<String>,
     hidden: bool,
+    deleted: bool,
 }
 
 #[derive(Serialize)]
@@ -34,7 +35,10 @@ struct PhotosFile {
     photos: Vec<Photo>,
 }
 
-pub struct Photos;
+/// `deleted`: also export the photos in Recently Deleted, into their own folder.
+pub struct Photos {
+    pub deleted: bool,
+}
 
 /// The album to asset join table. Its number changes between iOS versions, and other
 /// `Z_<n>ASSETS` tables (memories, suggestions) link assets to other things: only the one with a
@@ -105,6 +109,7 @@ impl Exporter for Photos {
             lat: Option<f64>,
             lon: Option<f64>,
             hidden: bool,
+            deleted: bool,
             original: Option<String>,
             offset: Option<FixedOffset>,
         }
@@ -115,9 +120,12 @@ impl Exporter for Photos {
                 Value::Text(t) => Some(t),
                 _ => None,
             };
-            if num(&v(7)).unwrap_or(0.0) != 0.0 {
+            let deleted = num(&v(7)).unwrap_or(0.0) != 0.0;
+            if deleted {
                 trashed += 1;
-                continue;
+                if !self.deleted {
+                    continue;
+                }
             }
             let zfile = text(v(3));
             // -180 is Photos' "no location".
@@ -131,6 +139,7 @@ impl Exporter for Photos {
                 lat: place(5),
                 lon: place(6),
                 hidden: num(&v(8)).unwrap_or(0.0) != 0.0,
+                deleted,
                 original: text(v(9)),
                 offset: num(&v(10)).and_then(|s| FixedOffset::east_opt(s as i32)),
             });
@@ -139,7 +148,17 @@ impl Exporter for Photos {
 
         let mut copies = Copies::default();
         let (mut used, mut photos, mut csv) = (HashSet::new(), Vec::new(), String::new());
-        csv.push_str(&csv_row(&["date", "file", "original_name", "kind", "latitude", "longitude", "albums", "hidden"]));
+        csv.push_str(&csv_row(&[
+            "date",
+            "file",
+            "original_name",
+            "kind",
+            "latitude",
+            "longitude",
+            "albums",
+            "hidden",
+            "deleted",
+        ]));
         csv.push('\n');
         for r in &list {
             // The photo's own wall clock when iOS kept its offset, else this computer's.
@@ -148,9 +167,13 @@ impl Exporter for Photos {
                 None => d.with_timezone(&Local).fixed_offset(),
             });
             let base = safe_name(r.original.as_deref().or(r.zfile.as_deref()).unwrap_or("photo"));
-            let (year, stamp) = when.map_or(("unknown-date".into(), "unknown-date".into()), |d| {
+            let (mut year, stamp) = when.map_or(("unknown-date".into(), "unknown-date".into()), |d| {
                 (d.format("%Y").to_string(), d.format("%Y-%m-%d_%H%M%S").to_string())
             });
+            // Deleted photos stay out of the year folders, so they never mix with the library.
+            if r.deleted {
+                year = format!("deleted/{year}");
+            }
             // `copy_to` replaces an existing file, so a name must never be used twice. APFS is
             // usually case-insensitive: compare lowercased. Each clash adds `-<id>` once more, so
             // the name grows until it is free.
@@ -181,6 +204,7 @@ impl Exporter for Photos {
                 longitude: r.lon,
                 albums: albums.remove(&r.id).unwrap_or_default(),
                 hidden: r.hidden,
+                deleted: r.deleted,
             };
             let n = |x: Option<f64>| x.map(|x| x.to_string()).unwrap_or_default();
             csv.push_str(&csv_row(&[
@@ -192,6 +216,7 @@ impl Exporter for Photos {
                 &n(p.longitude),
                 &p.albums.join("; "),
                 if p.hidden { "yes" } else { "no" },
+                if p.deleted { "yes" } else { "no" },
             ]));
             csv.push('\n');
             photos.push(p);
@@ -200,10 +225,11 @@ impl Exporter for Photos {
         write_json(&out.join("photos.json"), &PhotosFile { photos })?;
         let videos = list.iter().filter(|r| r.video).count();
         Ok(format!(
-            "{} photos, {videos} videos ({} missing, {} failed), {trashed} trashed skipped",
+            "{} photos, {videos} videos ({} missing, {} failed), {trashed} deleted{}",
             list.len() - videos,
             copies.missing,
-            copies.failed
+            copies.failed,
+            if self.deleted { "" } else { " skipped" }
         ))
     }
 }

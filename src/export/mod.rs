@@ -64,7 +64,7 @@ impl Data {
             Data::Whatsapp => &whatsapp::Whatsapp,
             Data::VoiceMemos => &voice_memos::VoiceMemos,
             Data::Safari => &safari::Safari,
-            Data::Photos => &photos::Photos,
+            Data::Photos => &photos::Photos { deleted: false },
         }
     }
 
@@ -88,7 +88,8 @@ fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
 /// Print the size estimate, then write each selected data type to OUT/<data>.
 /// One that fails does not stop the others. With `estimate_only`, stop after the estimate.
 /// With `all`, the estimate also shows the size of each type that `--all` leaves out.
-pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool) -> Result<()> {
+/// With `deleted`, photos also exports the photos in Recently Deleted.
+pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bool, deleted: bool) -> Result<()> {
     let mut sel = data.to_vec();
     sel.sort();
     sel.dedup();
@@ -116,7 +117,10 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
     });
     let mut failed = 0;
     for (d, size) in sel.iter().zip(&sizes) {
-        let e = d.exporter();
+        let e = match d {
+            Data::Photos if deleted => &photos::Photos { deleted: true },
+            _ => d.exporter(),
+        };
         let (name, dir) = (e.name(), out.join(e.name()));
         if size.is_none() {
             println!("{name}: not in this backup");

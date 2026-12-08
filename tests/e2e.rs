@@ -1993,15 +1993,15 @@ fn export_photos() {
     assert_eq!(
         csv.lines().collect::<Vec<_>>(),
         [
-            "date,file,original_name,kind,latitude,longitude,albums,hidden",
-            &format!("2023-12-31 23:30:00,{video},IMG_0002.MOV,video,,,,no"),
-            &format!("2024-03-01 15:00:00,{one},Beach/day.HEIC,photo,51.5,-0.12,Trip; Zoo,no"),
-            &format!("2024-03-01 15:00:00,{six},Beach/day.HEIC,photo,,,Trip,no"),
-            &format!("2024-03-01 15:00:00,{seven},beach/DAY.heic,photo,,,,no"),
-            &format!("2024-03-01 15:00:00,{ten},Beach_day-11.HEIC,photo,,,,no"),
-            &format!("2024-03-01 15:00:00,{eleven},Beach/day.HEIC,photo,,,,no"),
-            "2024-04-01 00:00:00,,,photo,,,,no",
-            "2024-05-01 00:00:00,,,photo,,,,yes",
+            "date,file,original_name,kind,latitude,longitude,albums,hidden,deleted",
+            &format!("2023-12-31 23:30:00,{video},IMG_0002.MOV,video,,,,no,no"),
+            &format!("2024-03-01 15:00:00,{one},Beach/day.HEIC,photo,51.5,-0.12,Trip; Zoo,no,no"),
+            &format!("2024-03-01 15:00:00,{six},Beach/day.HEIC,photo,,,Trip,no,no"),
+            &format!("2024-03-01 15:00:00,{seven},beach/DAY.heic,photo,,,,no,no"),
+            &format!("2024-03-01 15:00:00,{ten},Beach_day-11.HEIC,photo,,,,no,no"),
+            &format!("2024-03-01 15:00:00,{eleven},Beach/day.HEIC,photo,,,,no,no"),
+            "2024-04-01 00:00:00,,,photo,,,,no,no",
+            "2024-05-01 00:00:00,,,photo,,,,yes,no",
         ]
     );
     let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("photos.json")).unwrap()).unwrap();
@@ -2011,19 +2011,51 @@ fn export_photos() {
     assert_eq!(
         l[1],
         serde_json::json!({"date": "2024-03-01T15:00:00+01:00", "file": one, "original_name": "Beach/day.HEIC",
-            "kind": "photo", "latitude": 51.5, "longitude": -0.12, "albums": ["Trip", "Zoo"], "hidden": false})
+            "kind": "photo", "latitude": 51.5, "longitude": -0.12, "albums": ["Trip", "Zoo"], "hidden": false, "deleted": false})
     );
     assert_eq!(
         l[0],
         serde_json::json!({"date": "2023-12-31T23:30:00+00:00", "file": video, "original_name": "IMG_0002.MOV",
-            "kind": "video", "latitude": null, "longitude": null, "albums": [], "hidden": false})
+            "kind": "video", "latitude": null, "longitude": null, "albums": [], "hidden": false, "deleted": false})
     );
     assert!(l[6]["file"].is_null());
     assert_eq!(l[6]["original_name"], "");
     assert_eq!(l[7]["hidden"], true);
     assert!(l[7]["file"].is_null());
     let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "photos"]);
-    assert!(text.contains("photos: 7 photos, 1 videos (2 missing, 0 failed), 1 trashed skipped\n"), "{text}");
+    assert!(text.contains("photos: 7 photos, 1 videos (2 missing, 0 failed), 1 deleted skipped\n"), "{text}");
+}
+
+#[test]
+fn export_photos_deleted() {
+    let t = Tmp::new("export-photos-deleted");
+    let out = export_both(&t, &["photos", "--deleted"]);
+    let dir = out.join("photos");
+    // A photo in Recently Deleted goes to its own folder, never into the library's year folders.
+    assert_eq!(subdirs(&dir), ["2023", "2024", "deleted"]);
+    let del = "deleted/2024/2024-03-01_140140-IMG_0003.HEIC";
+    assert_eq!(list(&dir.join("deleted/2024")), ["2024-03-01_140140-IMG_0003.HEIC"]);
+    assert_eq!(fs::read(dir.join(del)).unwrap(), b"heic trashed");
+    let csv = fs::read_to_string(dir.join("photos.csv")).unwrap();
+    assert!(csv.lines().any(|l| l == format!("2024-03-01 14:01:40,{del},IMG_0003.HEIC,photo,,,,no,yes")), "{csv}");
+    let json: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("photos.json")).unwrap()).unwrap();
+    let d: Vec<_> = json["photos"].as_array().unwrap().iter().filter(|p| p["deleted"] == true).collect();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0]["file"], del);
+    let text = ok(&t.0.join("backup"), &["export", t.0.join("out2").to_str().unwrap(), "photos", "--deleted"]);
+    assert!(text.contains("photos: 8 photos, 1 videos (2 missing, 0 failed), 1 deleted\n"), "{text}");
+    // --deleted only changes photos, so it needs them.
+    assert_fails(
+        &t.0.join("backup"),
+        &["export", t.0.join("out3").to_str().unwrap(), "calls", "--deleted"],
+        "--deleted needs photos",
+    );
+    assert_fails(
+        &t.0.join("backup"),
+        &["export", t.0.join("out3").to_str().unwrap(), "--all", "--deleted"],
+        "--deleted needs photos",
+    );
+    assert!(!t.0.join("out3").exists());
 }
 
 #[test]
