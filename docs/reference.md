@@ -630,7 +630,7 @@ passwords/passwords.json   the same passwords as JSON
 - Not exported: app passwords and tokens (`genp`), Wi-Fi passwords, certificates, keys and verification codes.
 - ibt exports the passwords that you saved in Safari or the Passwords app (access groups `com.apple.password-manager` and, on older iOS, `com.apple.cfnetwork`).
 - iCloud Keychain passwords are not in a backup. If iCloud Keychain is on, this export can be empty. To export those passwords, use the Passwords app on a Mac: File > Export All Passwords.
-- Other apps keep their own logins in website items too. ibt skips and counts them as `app logins`. To export them, add `--app-logins`. `Notes` then says `App: <access group>`, and JSON `app` is the access group. Some app logins are tokens, not passwords that you can type.
+- Other apps keep their own logins in website items too. ibt skips and counts them as `app logins`. To export them, add `--app-logins`. `Notes` then says `App: <access group>`, and JSON `app` is the access group. Some app logins are tokens, not passwords that you can type. `--app-logins` needs `passwords`.
 - Apple's other groups, such as Health and system services, are not passwords. ibt always skips and counts them as `Apple system items`.
 - Some website items hold a token, not a password: their secret is binary data, such as a binary plist. A password manager cannot import them, so ibt skips and counts them as `not text`.
 - ibt reads keychain items of version 3, the version that current iOS writes to a backup. An item of another version, or one that does not decrypt, is counted as `could not be read`.

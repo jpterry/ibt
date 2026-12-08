@@ -63,7 +63,7 @@ ibt -b "$B" extract /Volumes/vault/out           # everything, or add patterns t
 - Keep your voicemail audio.
 - Copy your photos and videos out with their real dates. `--all` leaves photos out: name `photos`.
 - Export your Health samples, daily totals and workout routes. `--all` leaves health out: name `health`.
-- Export your saved website passwords as a CSV file that Apple Passwords, 1Password and Bitwarden import. It is plain text. `--all` leaves passwords out: name `passwords`.
+- Export your saved website passwords as a CSV file that Apple Passwords, 1Password and Bitwarden import. It is plain text. `--all` leaves passwords out: name `passwords`. iCloud Keychain passwords are not in a backup.
 - Read the data in an old backup of a phone that you no longer have.
 
 Exports can be very large, so check the size first. `export` needs DATA or `--all`: with neither, it stops with an error. [Details](docs/reference.md#export-app-data).
