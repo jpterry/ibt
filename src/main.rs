@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum, parser::ValueSource};
 use crabapple::{
     Authentication, Backup,
     backup::{crypto::aes_encrypt_cbc_with_padding, models::file::BackupFileEntry},
@@ -32,9 +32,10 @@ const FLAG_DIR: u32 = 2;
 #[command(version)]
 struct Cli {
     /// Backup folder (the one named by the device UDID). info, ls, scan, audit and export also take an extract folder.
+    /// doctor, devices, backup and restore do not take it.
     #[arg(short, long, env = "IBT_BACKUP", default_value = ".", global = true)]
     backup: PathBuf,
-    /// Where crabapple puts the decrypted Manifest.db. Keep it inside the vault.
+    /// Where crabapple puts the decrypted Manifest.db. Keep it inside the vault. doctor and devices do not take it.
     #[arg(long, env = "IBT_TMPDIR", global = true)]
     tmp: Option<PathBuf>,
     #[command(subcommand)]
@@ -56,6 +57,7 @@ enum Cmd {
     /// Decrypt entries into OUT/files/<domain>/<path>, plus OUT/index.tsv. No filter = everything.
     /// Point OUT inside an encrypted disk image: output is plaintext.
     Extract {
+        /// Output folder. Not a backup folder or a folder in one.
         out: PathBuf,
         #[command(flatten)]
         filter: Filter,
@@ -67,6 +69,7 @@ enum Cmd {
     /// OUT can be an extract folder or a folder in it, such as X/exports, but not its files
     /// folder or a backup folder. Output is plaintext: point OUT inside an encrypted disk image.
     Export {
+        /// Output folder. Each data type gets OUT/<data>.
         out: PathBuf,
         data: Vec<export::Data>,
         /// Export every type but health, passwords and photos (millions of rows, every saved
@@ -86,7 +89,7 @@ enum Cmd {
     },
     /// Check that ibt can rewrite this backup: re-encrypt Manifest.db and compare it with
     /// the original. Run it before `repack`. It also confirms the password.
-    #[command(alias = "roundtrip")]
+    #[command(visible_alias = "roundtrip")]
     CheckRepack,
     /// Check that the backup is complete: every file in the manifest is on disk, and nothing
     /// else is. Then run the check-repack test.
@@ -105,16 +108,22 @@ enum Cmd {
     },
     /// Check devices and a backup folder before you start: Find My, encryption, link speed,
     /// APFS, clone support, free space.
-    Doctor { path: Option<PathBuf> },
-    /// List connected devices. --query reads name, iOS, encryption and Find My state.
+    Doctor {
+        /// Backup folder, or the folder that holds backups. Without it, doctor checks only the devices.
+        path: Option<PathBuf>,
+    },
+    /// List connected devices with UDID, name and USB link speed.
     Devices {
+        /// Also read the iOS version, encryption, Find My, passcode and setup state.
         #[arg(long)]
         query: bool,
     },
     /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed). Stops if backup
     /// encryption is off on the device.
     Backup {
+        /// Folder that holds the backup folders. The backup goes into ROOT/<UDID>.
         root: PathBuf,
+        /// Device to back up. Necessary when more than one device is connected.
         #[arg(long)]
         udid: Option<String>,
         /// Back up anyway when encryption is off. The backup leaves out passwords,
@@ -124,7 +133,9 @@ enum Cmd {
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
+        /// Backup folder to restore (the one named by the device UDID).
         dir: PathBuf,
+        /// Device to restore. Necessary when more than one device is connected.
         #[arg(long)]
         udid: Option<String>,
     },
@@ -142,6 +153,7 @@ enum Cmd {
     },
     /// Write a cleaned copy of the backup to OUT and verify it.
     Repack {
+        /// Folder for the cleaned copy. Same APFS volume as the backup.
         out: PathBuf,
         /// What to delete. Repeatable. DOMAIN/FILE deletes one file. DOMAIN/DIR deletes
         /// the folder and everything in it. DOMAIN alone deletes the whole domain.
@@ -156,8 +168,37 @@ enum Cmd {
     },
 }
 
+/// Global options that a command does not use. clap copies a global option into every
+/// subcommand, except one that has an option with the same id. So these commands get a
+/// hidden copy, and ibt refuses it when given.
+const UNUSED: [(&str, &[&str]); 4] = [
+    ("devices", &["backup", "tmp"]),
+    ("doctor", &["backup", "tmp"]),
+    ("backup", &["backup"]),
+    ("restore", &["backup"]),
+];
+
 fn main() -> Result<()> {
-    let mut cli = Cli::parse();
+    let mut command = Cli::command();
+    for (name, ids) in UNUSED {
+        let hidden: Vec<_> = command
+            .get_arguments()
+            .filter(|a| ids.contains(&a.get_id().as_str()))
+            .map(|a| a.clone().global(false).hide(true))
+            .collect();
+        command = command.mut_subcommand(name, |s| s.args(hidden));
+    }
+    let matches = command.get_matches();
+    let (cmd_name, sub) = matches.subcommand().expect("a command is required");
+    for (_, ids) in UNUSED.iter().filter(|(n, _)| *n == cmd_name) {
+        // Only the command line: IBT_BACKUP or IBT_TMPDIR set for other commands is fine.
+        if let Some(id) =
+            ids.iter().find(|id| [&matches, sub].iter().any(|m| m.value_source(id) == Some(ValueSource::CommandLine)))
+        {
+            bail!("{cmd_name} does not take {}", if *id == "backup" { "-b" } else { "--tmp" });
+        }
+    }
+    let mut cli = Cli::from_arg_matches(&matches)?;
     // Before the password prompt and before any folder exists. Exports can be tens of GB, so
     // no DATA is an error, not "everything".
     if let Cmd::Export { data, all, deleted, app_logins, .. } = &mut cli.cmd {

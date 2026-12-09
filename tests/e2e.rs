@@ -1211,6 +1211,63 @@ fn open_and_list() {
     assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("open backup"));
 }
 
+/// Run ibt with no -b and no password.
+fn bare(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ibt"))
+        .args(args)
+        .env_remove("IBT_PASSWORD")
+        .env_remove("IBT_PASSWORD_FILE")
+        .env_remove("IBT_TMPDIR")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn device_commands_refuse_options_they_do_not_use() {
+    let t = Tmp::new("unused-opts");
+    let b = fixture(&t);
+    let bs = b.to_str().unwrap();
+    // Both positions of -b, and --tmp where nothing is decrypted. All fail before any device or password.
+    for (args, opt) in [
+        (vec!["-b", bs, "devices"], "-b"),
+        (vec!["doctor", "-b", bs], "-b"),
+        (vec!["backup", bs, "-b", bs], "-b"),
+        (vec!["-b", bs, "restore", bs], "-b"),
+        (vec!["devices", "--tmp", bs], "--tmp"),
+        (vec!["doctor", "--tmp", bs], "--tmp"),
+    ] {
+        let out = bare(&args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(&format!("does not take {opt}")), "{args:?}: {err}");
+    }
+    // The environment is not a request: IBT_BACKUP set for other commands must not break doctor.
+    let env = Command::new(env!("CARGO_BIN_EXE_ibt")).arg("doctor").env("IBT_BACKUP", &b).output().unwrap();
+    assert!(!String::from_utf8_lossy(&env.stderr).contains("does not take"), "{env:?}");
+
+    // Help shows only what a command takes, every argument has a description, and aliases show.
+    let help = |c: &str| String::from_utf8_lossy(&bare(&[c, "--help"]).stdout).into_owned();
+    for c in ["devices", "doctor"] {
+        let h = help(c);
+        assert!(!h.contains("--backup") && !h.contains("--tmp"), "{c}: {h}");
+    }
+    for c in ["backup", "restore"] {
+        let h = help(c);
+        assert!(!h.contains("--backup") && h.contains("--tmp"), "{c}: {h}");
+    }
+    for (c, arg) in [("backup", "<ROOT>  "), ("restore", "<DIR>  "), ("doctor", "[PATH]  "), ("extract", "<OUT>  ")] {
+        let h = help(c);
+        let line = h.lines().find(|l| l.trim_start().starts_with(arg.trim())).unwrap_or_default();
+        assert!(line.trim().len() > arg.trim().len(), "{c}: {arg} has no description: {h}");
+    }
+    for (c, opt) in [("backup", "--udid"), ("restore", "--udid"), ("devices", "--query")] {
+        let h = help(c);
+        let line = h.lines().find(|l| l.contains(opt)).unwrap_or_default();
+        assert!(line.trim().len() > opt.len() + 10, "{c}: {opt} has no description: {h}");
+    }
+    assert!(String::from_utf8_lossy(&bare(&["--help"]).stdout).contains("roundtrip"));
+}
+
 #[test]
 fn scan_needs_a_pattern() {
     let t = Tmp::new("scan");

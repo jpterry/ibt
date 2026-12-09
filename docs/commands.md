@@ -31,6 +31,13 @@ ibt --version
 
 Global options can go before or after the command name. `ibt -b "$B" verify` and `ibt verify -b "$B"` do the same thing.
 
+A command that does not use an option refuses it, for example `devices does not take -b`. Its `--help` does not show the option. The environment variables do not cause this error.
+
+| Option | Commands that take it |
+|---|---|
+| `-b` | `info`, `ls`, `extract`, `export`, `check-repack`, `verify`, `scan`, `audit`, `detect`, `repack` |
+| `--tmp` | The same commands, and `backup` and `restore` |
+
 `-b`, `--backup DIR`
 : The backup folder. This is the folder named by the device UDID, the one that holds `Manifest.plist`. `info`, `ls`, `scan`, `audit` and `export` also take an extract folder. Default: the current folder. Environment variable: `IBT_BACKUP`.
 
@@ -91,9 +98,32 @@ Lists entries as `DOMAIN/PATH`, one per line. With no filter, it lists every ent
 : A file of exact `DOMAIN/PATH` names, one per line. `-` reads stdin.
 
 `-l`, `--long`
-: Also shows the kind, the size and the protection class. From an extract folder, the class shows as `p-`, because `index.tsv` does not record it.
+: Also shows the kind, the protection class and the size. See [Protection class](#protection-class).
 
-Patterns and `--list` combine with "or". `--domain` and `--kind` must also match. If the filter selects nothing, `ls` fails and prints the pattern that matched nothing.
+Patterns and `--list` combine with "or". `--domain` and `--kind` must also match. If the filter selects nothing, `ls` fails with `no entries match`.
+
+With `-l`, each line has this form:
+
+```
+file p3         4096 HomeDomain/Library/Preferences/com.apple.example.plist
+```
+
+#### Protection class
+
+iOS gives each file a data protection class. The class tells when the device can read the file. `ls -l` shows it as `p` and a number.
+
+| Class | iOS name | The device can read the file |
+|---|---|---|
+| `p1` | Complete | only while the device is unlocked |
+| `p2` | Complete unless open | while it is unlocked, or while the file stays open |
+| `p3` | Complete until first user authentication | after the first unlock since the device started |
+| `p4` | None | always |
+| other | | ibt shows the number that the backup records. |
+| `p-` | | The class is not known. An extract folder does not record it in `index.tsv`. |
+
+The class does not change what ibt can read. In an encrypted backup, the backup password unlocks the keys of classes 1 to 4.
+
+The class matters for a restore. A device with a passcode refuses to write class 1 files, and the restore stops with error 208. This is why `restore` erases the device first.
 
 ```sh
 ibt -b "$B" ls '*.plist' --domain HomeDomain
@@ -116,6 +146,8 @@ Decrypts each file in memory and searches its contents. It writes nothing to dis
 
 `--max-size BYTES`
 : Skips files that are bigger than this. Default: `16777216` (16 MiB).
+
+`scan` fails if `--domain` or `--max-size` leaves no files to search. A pattern that finds nothing is not an error.
 
 A match in a plist prints `DOMAIN/PATH:KEY/PATH = value [fileID]`. You can give the part before ` = ` to `repack --edit`. This does not work if the key path contains `<data>`, which is a plist inside a data value. A match in another file prints `(binary match)`.
 
@@ -153,6 +185,8 @@ Warning: the output is plaintext. Put OUT inside an encrypted disk image.
 
 `OUT`
 : The output folder. It must not be a backup folder or a folder in one.
+
+If the filter selects nothing, `extract` fails with `no entries match` and writes nothing.
 
 Each line of `index.tsv` has a status: `ok`, `size-diff`, `not-local` or `fail`. A later `extract` into the same OUT does not touch the export folders. Without `IBT_TMPDIR`, the temp folder is `OUT/.ibt-tmp/`.
 
@@ -312,10 +346,15 @@ Lists the connected devices with their UDID, name and USB link speed.
 ibt backup ROOT [--udid UDID] [--allow-unencrypted]
 ```
 
-Makes a full encrypted backup into `ROOT/<UDID>/`. The device keeps the password, so the backup itself does not need it. At the end, `backup` asks for the password and runs `verify`.
+Makes a full encrypted backup into `ROOT/<UDID>/`. The device keeps the password, so the backup itself does not need it.
+
+At the end, `backup` opens the new backup with the password and runs `verify`. It takes the password from `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else from a prompt. If neither variable is set and there is no terminal, for example in a script, `backup` skips this check and prints a note.
 
 `ROOT`
 : The folder that holds the backup folders.
+
+`--tmp DIR`
+: The temp folder for the check at the end. See [Global options](#global-options).
 
 `--udid UDID`
 : The device to back up. It is necessary if more than one device is connected. The error message lists the UDIDs.
@@ -337,6 +376,9 @@ Restores a backup folder onto the device. It asks for the backup password and ru
 
 `DIR`
 : The backup folder to restore.
+
+`--tmp DIR`
+: The temp folder for the check before the restore. See [Global options](#global-options).
 
 `--udid UDID`
 : The device to restore. It is necessary if more than one device is connected.

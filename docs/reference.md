@@ -37,7 +37,9 @@ DIR is the folder named by the device UDID, the one that holds `Manifest.plist`.
 
 `info`, `ls`, `scan`, `audit` and `export` also take an extract folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
 
-`ls`, `extract` and `scan` fail when nothing is selected. They print what matched nothing and write nothing.
+`ls` and `extract` fail with `no entries match` when the filter selects nothing. `extract` then writes nothing. `scan` fails when `--domain` or `--max-size` leaves no files to search.
+
+`doctor`, `devices`, `backup` and `restore` do not take `-b`. `doctor` and `devices` do not take `--tmp`. They fail if you give them. `IBT_BACKUP` and `IBT_TMPDIR` do not cause this error.
 
 ### Backup password
 
@@ -130,7 +132,7 @@ ibt -b "$B" extract /Volumes/ibt-vault/<UDID>-<date>       # everything
 ```sh
 ibt -b "$B" ls '*.plist' --domain HomeDomain          # glob over DOMAIN/PATH; * crosses /
 ibt -b "$B" ls --domain 'AppDomain-*' --kind file     # domain exact or glob; kind file|dir|link
-ibt -b "$B" ls -l 'HomeDomain/Library/SMS/sms.db*'    # -l adds kind and size
+ibt -b "$B" ls -l 'HomeDomain/Library/SMS/sms.db*'    # -l adds kind, protection class and size
 ibt -b "$B" extract OUT 'HomeDomain/Library/SMS/*'    # extract only what matches
 
 # Save a list, edit it, then extract exactly those files:
@@ -141,6 +143,7 @@ ibt -b "$B" extract OUT --list list.txt               # or pipe: ... ls ... | ib
 - A pattern with `*` or `?` is a glob over the whole `DOMAIN/PATH`. A pattern without them matches any part of the name.
 - Several patterns and `--list` combine with "or".
 - `--domain` and `--kind` must also match.
+- `ls -l` shows the data protection class of each file as `p1` to `p4`. Class 1 files are why a restore needs a device without a passcode. The [command reference](commands.md#protection-class) explains each class.
 
 ### What extract writes
 
