@@ -1268,6 +1268,46 @@ fn device_commands_refuse_options_they_do_not_use() {
 }
 
 #[test]
+fn du_rolls_up_sizes() {
+    let t = Tmp::new("du");
+    let b = t.0.join("backup");
+    let file = |n: usize| Item::File(vec![b'x'; n], 3);
+    make_backup_with(
+        &b,
+        vec![
+            ("HomeDomain/Library".into(), Item::Dir),
+            ("HomeDomain/Library/SMS/sms.db".into(), file(300)),
+            ("HomeDomain/Library/SMS2/x".into(), file(7)),
+            ("HomeDomain/Library/Preferences/a.plist".into(), file(20)),
+            ("CameraRollDomain/Media/DCIM/1.JPG".into(), file(1000)),
+        ],
+    );
+    let rows = |args: &[&str]| -> Vec<String> {
+        ok(&b, args)
+            .lines()
+            .filter(|l| !l.starts_with('$'))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(rows(&["du", "-d1", "--bytes"]), ["1000 CameraRollDomain", "327 HomeDomain", "1327 total"]);
+    // A trailing / is the same folder, and SMS must not take in its sibling SMS2.
+    assert_eq!(
+        rows(&["du", "HomeDomain/Library/SMS/", "--bytes"]),
+        ["300 HomeDomain/Library/SMS", "300 HomeDomain/Library/SMS/sms.db", "300 total"]
+    );
+    assert_eq!(
+        rows(&["du", "HomeDomain/Library/SMS/sms.db", "-d0", "--bytes"]),
+        ["300 HomeDomain/Library/SMS/sms.db", "300 total"]
+    );
+    assert!(ok(&b, &["du", "-d1"]).contains("1 kB  CameraRollDomain"));
+    assert_fails(&b, &["du", "NoSuchDomain"], "no entries match: NoSuchDomain");
+
+    let x = t.0.join("extract");
+    ok(&b, &["extract", x.to_str().unwrap()]);
+    assert_eq!(ok_nopw(&x, &["du", "-d2", "--bytes"]), ok(&b, &["du", "-d2", "--bytes"]));
+}
+
+#[test]
 fn scan_needs_a_pattern() {
     let t = Tmp::new("scan");
     let b = fixture(&t);

@@ -18,6 +18,7 @@ mod apfs;
 mod audit;
 mod detect;
 mod device;
+mod du;
 mod export;
 mod keybag;
 mod repack;
@@ -31,7 +32,7 @@ const FLAG_DIR: u32 = 2;
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
-    /// Backup folder (the one named by the device UDID). info, ls, scan, audit and export also take an extract folder.
+    /// Backup folder (the one named by the device UDID). info, ls, du, scan, audit and export also take an extract folder.
     /// doctor, devices, backup and restore do not take it.
     #[arg(short, long, env = "IBT_BACKUP", default_value = ".", global = true)]
     backup: PathBuf,
@@ -94,6 +95,17 @@ enum Cmd {
     /// Check that the backup is complete: every file in the manifest is on disk, and nothing
     /// else is. Then run the check-repack test.
     Verify,
+    /// Show the size of each domain and folder, biggest first. Reads only the file list.
+    Du {
+        /// Domain or DOMAIN/folder to start from. Several are allowed. None: the whole backup.
+        paths: Vec<String>,
+        /// Levels to show below each PATH. 0: only the total of each PATH. None: every level.
+        #[arg(short = 'd', long = "max-depth")]
+        depth: Option<usize>,
+        /// Print whole bytes, for scripts.
+        #[arg(long)]
+        bytes: bool,
+    },
     /// Search decrypted file contents (case-insensitive). Plists print exact key paths.
     Scan {
         /// Text to find. Any pattern can match. An empty pattern would match every file.
@@ -352,6 +364,7 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            Cmd::Du { paths, depth, bytes } => du::du(&src, &paths, depth, bytes)?,
             Cmd::Export { out, data, all, estimate, deleted, app_logins } => {
                 let opts = export::Options { deleted, app_logins, keys: keys.as_ref() };
                 let res = export::run(&src, &data, all, &out, estimate, &opts);
@@ -509,6 +522,7 @@ impl Cmd {
         match self {
             Cmd::Info => "info",
             Cmd::Ls { .. } => "ls",
+            Cmd::Du { .. } => "du",
             Cmd::Extract { .. } => "extract",
             Cmd::CheckRepack => "check-repack",
             Cmd::Verify => "verify",
@@ -852,8 +866,29 @@ fn glob(pat: &str, s: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
+/// Decimal units, like Finder. Below GB the units are small enough that decimals are noise.
+pub fn human(bytes: u64) -> String {
+    let units = ["B", "kB", "MB", "GB", "TB"];
+    let i = (0..units.len()).rev().find(|&i| bytes >= 1000u64.pow(i as u32)).unwrap_or(0);
+    match i < 3 {
+        true => format!("{} {}", bytes / 1000u64.pow(i as u32), units[i]),
+        false => format!("{:.1} {}", bytes as f64 / 1000f64.powi(i as i32), units[i]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn human_sizes() {
+        assert_eq!(super::human(0), "0 B");
+        assert_eq!(super::human(999), "999 B");
+        assert_eq!(super::human(1_000), "1 kB");
+        assert_eq!(super::human(140_000_000), "140 MB");
+        assert_eq!(super::human(1_234_567_890), "1.2 GB");
+        assert_eq!(super::human(76_000_000_000), "76.0 GB");
+        assert_eq!(super::human(2_000_000_000_000), "2.0 TB");
+    }
+
     #[test]
     fn tsv_round_trip() {
         let name = "a\tb\nc\\d\re";

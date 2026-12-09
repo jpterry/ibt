@@ -96,6 +96,11 @@ impl<'a> Source<'a> {
         }
     }
 
+    /// Each file entry as DOMAIN/PATH and its manifest size.
+    pub fn files(&self) -> impl Iterator<Item = (String, u64)> + '_ {
+        self.entries().iter().filter(|e| e.kind == "file").map(|e| (format!("{}/{}", e.domain, e.path), e.size))
+    }
+
     /// The decrypted bytes of DOMAIN/PATH.
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
         match self {
