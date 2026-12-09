@@ -95,6 +95,7 @@ ibt restore /Volumes/External/backups/<UDID>.clean
 - [Clean a device and restore it](docs/clean-restore.md): the full walkthrough, with Finder or with `ibt`.
 - [Extract into an encrypted vault](docs/export.md): set up the disk image, extract, check and browse.
 - [Export app data](docs/reference.md#export-app-data): what each data type writes, and how to open it.
+- [Command reference](docs/commands.md): every command, argument and option, in one place.
 - [Reference](docs/reference.md): every command and option, the vault, passwords, detection rules and how `repack` works.
 
 ## Credits

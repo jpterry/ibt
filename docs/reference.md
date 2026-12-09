@@ -1,6 +1,6 @@
 # ibt reference
 
-Details for each job. For the short version, see the [README](../README.md). For the full clean-and-restore walkthrough, see [clean-restore.md](clean-restore.md).
+Details for each job. For the short version, see the [README](../README.md). For the full clean-and-restore walkthrough, see [clean-restore.md](clean-restore.md). For a list of every command and option, see [commands.md](commands.md).
 
 ## Install details
 
