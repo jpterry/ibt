@@ -7,7 +7,7 @@ use chrono::{DateTime, Local, SecondsFormat, Utc};
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::{keybag::ClassKeys, source::Source};
+use crate::{human, keybag::ClassKeys, source::Source};
 pub use contacts::Names;
 
 pub mod calendar;
@@ -97,12 +97,10 @@ impl Data {
 /// Bytes of the files `e` reads, from the entry list alone. None when its database is not in the backup.
 /// ponytail: counts every file under the prefixes, so it is high when an export skips files.
 fn estimate(src: &Source, e: &dyn Exporter) -> Option<u64> {
-    let files =
-        || src.entries().iter().filter(|x| x.kind == "file").map(|x| (format!("{}/{}", x.domain, x.path), x.size));
-    if !files().any(|(n, _)| n.starts_with(e.db())) {
+    if !src.files().any(|(n, _)| n.starts_with(e.db())) {
         return None;
     }
-    Some(files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
+    Some(src.files().filter(|(n, _)| e.reads().iter().any(|p| n.starts_with(p))).map(|(_, s)| s).sum())
 }
 
 /// Choices for some types. `deleted`: photos also exports the photos in Recently Deleted.
@@ -182,16 +180,6 @@ pub fn run(src: &Source, data: &[Data], all: bool, out: &Path, estimate_only: bo
         bail!("{failed} data type(s) failed");
     }
     Ok(())
-}
-
-/// Decimal units, like Finder. Below GB the units are small enough that decimals are noise.
-fn human(bytes: u64) -> String {
-    let units = ["B", "kB", "MB", "GB", "TB"];
-    let i = (0..units.len()).rev().find(|&i| bytes >= 1000u64.pow(i as u32)).unwrap_or(0);
-    match i < 3 {
-        true => format!("{} {}", bytes / 1000u64.pow(i as u32), units[i]),
-        false => format!("{:.1} {}", bytes as f64 / 1000f64.powi(i as i32), units[i]),
-    }
 }
 
 /// One path component from untrusted text: no separators, no control characters, never `.` or `..`.
@@ -410,17 +398,6 @@ mod tests {
         write_json(&p, &B { calls: vec![1] }).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\n  \"version\": 1,\n  \"calls\": [\n    1\n  ]\n}\n");
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn human_sizes() {
-        assert_eq!(human(0), "0 B");
-        assert_eq!(human(999), "999 B");
-        assert_eq!(human(1_000), "1 kB");
-        assert_eq!(human(140_000_000), "140 MB");
-        assert_eq!(human(1_234_567_890), "1.2 GB");
-        assert_eq!(human(76_000_000_000), "76.0 GB");
-        assert_eq!(human(2_000_000_000_000), "2.0 TB");
     }
 
     #[test]

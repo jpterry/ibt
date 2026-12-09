@@ -852,8 +852,29 @@ fn glob(pat: &str, s: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
+/// Decimal units, like Finder. Below GB the units are small enough that decimals are noise.
+pub fn human(bytes: u64) -> String {
+    let units = ["B", "kB", "MB", "GB", "TB"];
+    let i = (0..units.len()).rev().find(|&i| bytes >= 1000u64.pow(i as u32)).unwrap_or(0);
+    match i < 3 {
+        true => format!("{} {}", bytes / 1000u64.pow(i as u32), units[i]),
+        false => format!("{:.1} {}", bytes as f64 / 1000f64.powi(i as i32), units[i]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn human_sizes() {
+        assert_eq!(super::human(0), "0 B");
+        assert_eq!(super::human(999), "999 B");
+        assert_eq!(super::human(1_000), "1 kB");
+        assert_eq!(super::human(140_000_000), "140 MB");
+        assert_eq!(super::human(1_234_567_890), "1.2 GB");
+        assert_eq!(super::human(76_000_000_000), "76.0 GB");
+        assert_eq!(super::human(2_000_000_000_000), "2.0 TB");
+    }
+
     #[test]
     fn tsv_round_trip() {
         let name = "a\tb\nc\\d\re";
