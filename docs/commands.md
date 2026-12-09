@@ -14,6 +14,7 @@ ibt --version
 |---|---|---|---|
 | [`info`](#info) | Prints device info and entry counts | no | yes, from a backup |
 | [`ls`](#ls) | Lists entries | no | yes, from a backup |
+| [`du`](#du) | Shows the size of each domain and folder | no | yes, from a backup |
 | [`extract`](#extract) | Decrypts entries into a folder | no | yes |
 | [`export`](#export) | Writes app data as plain files | no | yes, from a backup. `passwords` always needs it. |
 | [`check-repack`](#check-repack) | Tests that ibt can rewrite the backup | no | yes |
@@ -35,11 +36,11 @@ A command that does not use an option refuses it, for example `devices does not 
 
 | Option | Commands that take it |
 |---|---|
-| `-b` | `info`, `ls`, `extract`, `export`, `check-repack`, `verify`, `scan`, `audit`, `detect`, `repack` |
+| `-b` | `info`, `ls`, `du`, `extract`, `export`, `check-repack`, `verify`, `scan`, `audit`, `detect`, `repack` |
 | `--tmp` | The same commands, and `backup` and `restore` |
 
 `-b`, `--backup DIR`
-: The backup folder. This is the folder named by the device UDID, the one that holds `Manifest.plist`. `info`, `ls`, `scan`, `audit` and `export` also take an extract folder. Default: the current folder. Environment variable: `IBT_BACKUP`.
+: The backup folder. This is the folder named by the device UDID, the one that holds `Manifest.plist`. `info`, `ls`, `du`, `scan`, `audit` and `export` also take an extract folder. Default: the current folder. Environment variable: `IBT_BACKUP`.
 
 `--tmp DIR`
 : The folder for the decrypted copy of `Manifest.db`. Keep it inside the encrypted vault. Environment variable: `IBT_TMPDIR`. ibt refuses a folder in a backup or in the `files/` of an extract folder.
@@ -128,6 +129,32 @@ The class matters for a restore. A device with a passcode refuses to write class
 ```sh
 ibt -b "$B" ls '*.plist' --domain HomeDomain
 ibt -b "$B" ls -l 'HomeDomain/Library/SMS/sms.db*'
+```
+
+### du
+
+```
+ibt du [PATH]... [-d N] [--bytes]
+```
+
+Shows how much space each domain, folder and file uses. It sorts the list from biggest to smallest. The last line is the total. `du` reads only the file list. It decrypts no file contents, so it takes a few seconds.
+
+`PATH`
+: A domain or a `DOMAIN/folder` to start from. It must match whole names: `HomeDomain/Library/SMS` does not count `HomeDomain/Library/SMS2`. You can give several. Without PATH, `du` starts at the top of the backup.
+
+`-d`, `--max-depth N`
+: How many levels to show below each PATH. `-d0` shows only the total of each PATH. Without `-d`, `du` shows every level.
+
+`--bytes`
+: Prints whole bytes. Without it, `du` uses Finder units, as `export --estimate` does.
+
+The sizes come from the manifest. A database that changed after iOS recorded its size can be a little off. If a PATH matches nothing, `du` fails with `no entries match: PATH`. If two PATHs overlap, the total counts the overlap twice, as Unix `du` does.
+
+```sh
+ibt -b "$B" du -d1                                  # one line per domain
+ibt -b "$B" du HomeDomain -d1                       # the top folders in HomeDomain
+ibt -b "$B" du HomeDomain/Library/SMS -d2           # two levels under that folder
+ibt -b "$B" du CameraRollDomain AppDomain-net.whatsapp.WhatsApp -d0
 ```
 
 ### scan

@@ -27,7 +27,7 @@ ibt doctor "$HOME/Library/Application Support/MobileSync/Backup"
 
 ### Pick the backup
 
-Commands that read a backup (`info`, `ls`, `extract`, `export`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
+Commands that read a backup (`info`, `ls`, `du`, `extract`, `export`, `verify`, `check-repack`, `scan`, `audit`, `detect`, `repack`) use the first of these:
 
 1. `-b DIR`. It can go before or after the command name: `ibt -b "$B" verify` and `ibt verify -b "$B"` do the same thing.
 2. `IBT_BACKUP`, an environment variable.
@@ -35,7 +35,7 @@ Commands that read a backup (`info`, `ls`, `extract`, `export`, `verify`, `check
 
 DIR is the folder named by the device UDID, the one that holds `Manifest.plist`. Finder keeps these folders in `~/Library/Application Support/MobileSync/Backup/`. `ibt` checks for `Manifest.plist` before it asks for the password.
 
-`info`, `ls`, `scan`, `audit` and `export` also take an extract folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
+`info`, `ls`, `du`, `scan`, `audit` and `export` also take an extract folder as DIR. They need no password. `ls -l` shows `p-` for the protection class there, because `index.tsv` does not record it.
 
 `ls` and `extract` fail with `no entries match` when the filter selects nothing. `extract` then writes nothing. `scan` fails when `--domain` or `--max-size` leaves no files to search.
 
@@ -770,6 +770,7 @@ A match in a plist prints `DOMAIN/PATH:KEY/PATH = value [fileID]`. You can paste
 ```sh
 ibt -b "$B" info                                 # device, iOS version, entry count, domain types
 ibt -b "$B" check-repack                         # the repack test only (alias: roundtrip)
+ibt -b "$B" du -d1                               # size of each domain, biggest first; see commands.md
 ```
 
 `--tmp DIR` sets the temp folder for one command. It has the same effect as `IBT_TMPDIR`. Every command refuses a temp folder in a backup or in the `files/` of an extract folder.
