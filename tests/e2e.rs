@@ -1211,7 +1211,7 @@ fn open_and_list() {
     assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("open backup"));
 }
 
-/// Run ibt with no -b and no password.
+/// A developer's IBT_* environment must not leak into these runs.
 fn bare(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ibt"))
         .args(args)
@@ -1228,7 +1228,7 @@ fn device_commands_refuse_options_they_do_not_use() {
     let t = Tmp::new("unused-opts");
     let b = fixture(&t);
     let bs = b.to_str().unwrap();
-    // Both positions of -b, and --tmp where nothing is decrypted. All fail before any device or password.
+    // The refusal must come before any device or password access, so these run without either.
     for (args, opt) in [
         (vec!["-b", bs, "devices"], "-b"),
         (vec!["doctor", "-b", bs], "-b"),
@@ -1245,7 +1245,6 @@ fn device_commands_refuse_options_they_do_not_use() {
     let env = Command::new(env!("CARGO_BIN_EXE_ibt")).arg("doctor").env("IBT_BACKUP", &b).output().unwrap();
     assert!(!String::from_utf8_lossy(&env.stderr).contains("does not take"), "{env:?}");
 
-    // Help shows only what a command takes, every argument has a description, and aliases show.
     let help = |c: &str| String::from_utf8_lossy(&bare(&[c, "--help"]).stdout).into_owned();
     for c in ["devices", "doctor"] {
         let h = help(c);
