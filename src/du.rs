@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use crate::{human, source::Source};
 
 /// Print each folder and file down to `depth` levels below each PATH, biggest first, then the total.
-/// ponytail: PATHs that overlap are counted twice in the total, as Unix `du` does.
+/// ponytail: PATHs that overlap are counted twice in the total, as macOS `du` does (GNU `du` counts them once).
 pub fn du(src: &Source, paths: &[String], depth: Option<usize>, bytes: bool) -> Result<()> {
     let roots: Vec<&str> = match paths.is_empty() {
         true => vec![""],
@@ -28,7 +28,11 @@ pub fn du(src: &Source, paths: &[String], depth: Option<usize>, bytes: bool) -> 
         if !root.is_empty() && !names.into_iter().any(|n| below(&n).is_some()) {
             bail!("no entries match: {root}");
         }
+        // Seeded so a PATH with no files under it still gets its line.
         let mut sums: HashMap<String, u64> = HashMap::new();
+        if !root.is_empty() {
+            sums.insert(root.to_string(), 0);
+        }
         for (name, size) in src.files() {
             let Some(rel) = below(&name) else { continue };
             let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();

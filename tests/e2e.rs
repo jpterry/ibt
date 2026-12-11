@@ -1276,6 +1276,7 @@ fn du_rolls_up_sizes() {
         &b,
         vec![
             ("HomeDomain/Library".into(), Item::Dir),
+            ("HomeDomain/Library/Empty".into(), Item::Dir),
             ("HomeDomain/Library/SMS/sms.db".into(), file(300)),
             ("HomeDomain/Library/SMS2/x".into(), file(7)),
             ("HomeDomain/Library/Preferences/a.plist".into(), file(20)),
@@ -1300,6 +1301,8 @@ fn du_rolls_up_sizes() {
         ["300 HomeDomain/Library/SMS/sms.db", "300 total"]
     );
     assert!(ok(&b, &["du", "-d1"]).contains("1 kB  CameraRollDomain"));
+    // A folder with no files still gets its own line, as in Unix du.
+    assert_eq!(rows(&["du", "HomeDomain/Library/Empty", "--bytes"]), ["0 HomeDomain/Library/Empty", "0 total"]);
     assert_fails(&b, &["du", "NoSuchDomain"], "no entries match: NoSuchDomain");
 
     let x = t.0.join("extract");
