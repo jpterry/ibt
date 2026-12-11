@@ -148,7 +148,7 @@ Shows how much space each domain, folder and file uses. It sorts the list from b
 `--bytes`
 : Prints whole bytes. Without it, `du` uses Finder units, as `export --estimate` does.
 
-The sizes come from the manifest. A database that changed after iOS recorded its size can be a little off. If a PATH matches nothing, `du` fails with `no entries match: PATH`. If two PATHs overlap, the total counts the overlap twice, as Unix `du` does.
+The sizes come from the manifest. A database that changed after iOS recorded its size can be a little off. If a PATH matches nothing, `du` fails with `no entries match: PATH`. If two PATHs overlap, the total counts the overlap twice, as macOS `du` does. A folder with no files shows `0`.
 
 ```sh
 ibt -b "$B" du -d1                                  # one line per domain
