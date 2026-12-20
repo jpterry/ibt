@@ -287,7 +287,6 @@ async fn wait_erased(udid: &str) -> Result<UsbmuxdProvider> {
     bail!("device did not come back in Setup Assistant within 30 minutes (last: {last})")
 }
 
-/// Why pairing failed, in words the user can act on. None: not a user-fixable case.
 /// A fresh pairing host ID: uppercase UUID text from 16 random bytes, version 4.
 fn new_host_id() -> String {
     let mut b = [0u8; 16];
@@ -310,10 +309,11 @@ fn pair_error(e: &IdeviceError) -> Option<&'static str> {
     }
 }
 
+/// Every pairing-step error says what to do next; unmapped ones keep their detail.
 fn pair_failed(e: IdeviceError) -> anyhow::Error {
     match pair_error(&e) {
         Some(m) => anyhow::anyhow!(m),
-        None => e.into(),
+        None => anyhow::anyhow!("{e}. Unplug and plug in the device, then run ibt backup again."),
     }
 }
 
@@ -328,19 +328,19 @@ async fn save_record(p: &UsbmuxdProvider, rec: idevice::pairing_file::PairingFil
 async fn ensure_paired(p: &UsbmuxdProvider) -> Result<()> {
     let old = p.get_pairing_file().await.ok();
     if let Some(rec) = &old {
-        let mut ld = LockdownClient::connect(p).await?;
+        let mut ld = LockdownClient::connect(p).await.map_err(pair_failed)?;
         match ld.start_session(rec).await {
             Ok(_) => return Ok(()),
             Err(IdeviceError::InvalidHostID) => {} // device forgot us: pair again below
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(pair_failed(e)),
         }
     }
-    let mut mux = UsbmuxdConnection::default().await?;
-    let buid = mux.get_buid().await?;
+    let mut mux = UsbmuxdConnection::default().await.map_err(pair_failed)?;
+    let buid = mux.get_buid().await.map_err(pair_failed)?;
     // Reuse the old host ID so Finder's record stays valid too.
     let host_id = old.map_or_else(new_host_id, |r| r.host_id);
     println!("Unlock the device and tap Trust. Enter the passcode if it asks.");
-    let mut ld = LockdownClient::connect(p).await?;
+    let mut ld = LockdownClient::connect(p).await.map_err(pair_failed)?;
     let rec = ld.pair(host_id, buid, Some("ibt")).await.map_err(pair_failed)?;
     save_record(p, rec).await
 }
@@ -592,6 +592,13 @@ mod tests {
         assert!(pair_error(&IdeviceError::UserDeniedPairing).unwrap().contains("Don't Trust"));
         assert_eq!(pair_error(&IdeviceError::PasswordProtected), Some("unlock the device first"));
         assert_eq!(pair_error(&IdeviceError::InvalidHostID), None);
+    }
+
+    #[test]
+    fn pair_failed_names_a_next_step() {
+        assert_eq!(pair_failed(IdeviceError::PasswordProtected).to_string(), "unlock the device first");
+        let m = pair_failed(IdeviceError::InvalidHostID).to_string();
+        assert!(m.contains("Unplug") && m.len() > 60, "{m}");
     }
 
     #[test]
