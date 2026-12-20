@@ -2,7 +2,7 @@
 //! Backup/restore use the same mobilebackup2 protocol Finder uses.
 
 use std::{
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
     sync::Mutex,
@@ -88,7 +88,7 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
         }
         match s.will_encrypt {
             Some(true) => println!("ok    {n}: backup encryption is on"),
-            _ => println!("warn  {n}: backup encryption is off; backup will stop (see --allow-unencrypted)"),
+            _ => println!("warn  {n}: backup encryption is off; ibt backup sets a password"),
         }
         match (usb, speeds.get(&d.device_id)) {
             (false, _) => println!("warn  {n}: connected over Wi-Fi only; plug in a cable"),
@@ -145,25 +145,75 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
     Ok(ok)
 }
 
-/// Full backup into `root/<UDID>/`. Returns that folder and whether it is encrypted.
-pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool, wifi: bool) -> Result<(PathBuf, bool)> {
+#[derive(Debug, PartialEq)]
+enum Encrypt {
+    Ready,
+    SetUp,
+    Stop,
+    Unencrypted,
+}
+
+/// What to do about backup encryption. Setting a password needs someone to type it.
+fn encrypt_step(will_encrypt: Option<bool>, allow_unencrypted: bool, terminal: bool) -> Encrypt {
+    match (will_encrypt, allow_unencrypted, terminal) {
+        (Some(true), ..) => Encrypt::Ready,
+        (_, true, _) => Encrypt::Unencrypted,
+        (_, false, true) => Encrypt::SetUp,
+        (_, false, false) => Encrypt::Stop,
+    }
+}
+
+/// Full backup into `root/<UDID>/`. Returns that folder, whether it is encrypted, and the
+/// backup password if this run set one (so the caller need not ask again).
+pub async fn backup(
+    udid: Option<&str>,
+    root: &Path,
+    allow_unencrypted: bool,
+    wifi: bool,
+    new_password: &dyn Fn() -> Result<String>,
+) -> Result<(PathBuf, bool, Option<String>)> {
     let (provider, _usb) = provider(udid, wifi).await?;
     ensure_paired(&provider).await?;
-    let s = State::read(&provider).await?;
-    // ponytail: we don't turn encryption on ourselves; that changes a device setting and
-    // picks a password the user must keep. Finder does it with one checkbox.
-    let encrypted = s.will_encrypt == Some(true);
-    if !encrypted {
-        let why = format!(
-            "backup encryption is off on {}. An unencrypted backup leaves out saved passwords \
-             (Keychain), Wi-Fi networks, Health, call history and website data, so a restore \
-             from it loses them. repack also needs an encrypted backup. To turn it on in Finder, \
-             select the device, tick \"Encrypt local backup\" and set a password.",
+    let mut s = State::read(&provider).await?;
+    let mut set_here = None;
+    let step = encrypt_step(s.will_encrypt, allow_unencrypted, std::io::stdin().is_terminal());
+    match step {
+        Encrypt::Ready => {}
+        Encrypt::Stop => {
+            bail!("backup encryption is off on {}. Run ibt backup on a terminal to set a backup password.", s.name)
+        }
+        Encrypt::Unencrypted => eprintln!(
+            "warning: backup encryption is off on {}. The backup leaves out saved passwords (Keychain), \
+             Wi-Fi networks, Health, call history and website data. repack needs an encrypted backup.",
             s.name
-        );
-        ensure!(allow_unencrypted, "{why} Or pass --allow-unencrypted.");
-        eprintln!("warning: {why}");
+        ),
+        Encrypt::SetUp => {
+            println!(
+                "Backup encryption is off on {}. Without it, a backup leaves out saved passwords, \
+                 Health and Wi-Fi networks, and repack cannot use it.",
+                s.name
+            );
+            println!(
+                "If you lose the backup password, you cannot open these backups. Only \"Reset All Settings\" \
+                 on the device clears it."
+            );
+            let pw = new_password()?;
+            // Needs the root to exist: the protocol reads and writes there.
+            std::fs::create_dir_all(root)?;
+            let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+            mb.change_password_from_path(root, None, Some(&pw), &Progress::new())
+                .await
+                .context("set the backup password")?;
+            println!("Confirm with your passcode on the device.");
+            s = State::read(&provider).await?;
+            ensure!(
+                s.will_encrypt == Some(true),
+                "encryption is still off. Enter the passcode on the device, then run ibt backup again."
+            );
+            set_here = Some(pw);
+        }
     }
+    let encrypted = s.will_encrypt == Some(true);
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
     std::fs::create_dir_all(root)?;
     let dir = root.join(&provider.udid);
@@ -204,7 +254,7 @@ pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool, wi
     }
     res?;
     println!("\ndone: {}", dir.display());
-    Ok((dir, encrypted))
+    Ok((dir, encrypted, set_here))
 }
 
 /// Restore `backup_dir` onto the device, like Finder's "Restore Backup": erase first, then
@@ -563,6 +613,18 @@ impl BackupDelegate for Progress {
 mod tests {
     use super::*;
     use idevice::usbmuxd::Connection;
+
+    #[test]
+    fn encrypt_step_decides() {
+        use Encrypt::*;
+        assert_eq!(encrypt_step(Some(true), false, false), Ready);
+        assert_eq!(encrypt_step(Some(true), true, true), Ready);
+        assert_eq!(encrypt_step(Some(false), false, true), SetUp);
+        assert_eq!(encrypt_step(Some(false), false, false), Stop);
+        assert_eq!(encrypt_step(Some(false), true, true), Unencrypted);
+        assert_eq!(encrypt_step(Some(false), true, false), Unencrypted);
+        assert_eq!(encrypt_step(None, false, true), SetUp);
+    }
 
     fn dev(udid: &str, usb: bool) -> UsbmuxdDevice {
         let connection_type = if usb { Connection::Usb } else { Connection::Network("10.0.0.2".parse().unwrap()) };
