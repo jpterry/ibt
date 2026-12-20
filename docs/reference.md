@@ -19,7 +19,7 @@ ibt doctor "$HOME/Library/Application Support/MobileSync/Backup"
 | Check | Result if it fails |
 |---|---|
 | Find My is on (Activation Lock) | warning: restore refuses, and an erase asks for the Apple ID |
-| Backup encryption is off | warning: `backup` stops |
+| Backup encryption is off | warning: `backup` sets a password on a terminal, else it stops |
 | The device is on Wi-Fi only, or on USB 2 (480 Mb/s) or slower | warning: everything is slow |
 | `ibt` cannot read the folder | error: give Terminal Full Disk Access |
 | The folder is not on APFS, or a test clone fails | error: `repack` and backup snapshots need APFS clones |
@@ -682,14 +682,25 @@ A file that is not in the backup is missing. A file that cannot be read or decry
 
 ```sh
 ibt devices                                      # UDID, name, USB link speed
-ibt devices --query                              # also iOS version, encryption, Find My, passcode, setup
+ibt devices --query                              # also iOS version, encryption, Find My, passcode, setup, Wi-Fi backups
 ibt backup /Volumes/External/backups             # writes /Volumes/External/backups/<UDID>
+ibt backup /Volumes/External/backups --wifi      # over Wi-Fi, also when the cable is in
 ibt restore /Volumes/External/backups/<UDID>.clean
 ```
 
 If several devices are connected, add `--udid`. The error message lists the UDIDs.
 
-`backup` makes only encrypted backups. It does not need the password, because the device keeps it. If encryption is off, `backup` stops. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data, call history and website data. Turn encryption on in Finder, or pass `--allow-unencrypted`.
+**Pairing.** If the device does not trust this Mac, `backup` prints `Unlock the device and tap Trust. Enter the passcode if it asks.` Tap Trust. If you tap Don't Trust, `backup` stops and says what to do.
+
+**Encryption.** `backup` makes only encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data, call history and website data. If encryption is off, `backup` on a terminal explains this and asks for a new backup password twice (`New backup password:`, `Again:`). It sets the password. The device then asks for its passcode. Keep the password. If you lose it, you cannot open these backups. Only "Reset All Settings" on the device clears it. If there is no terminal, `backup` stops. `--allow-unencrypted` skips this step and backs up without encryption. It has a warning and is not in `--help`.
+
+The password does not need to be typed again when the run sets it. Otherwise `backup` does not need it, because the device keeps it.
+
+**Link.** `backup` uses USB when the cable is in, and Wi-Fi when it is not. `--wifi` uses Wi-Fi also when the cable is in. `backup` prints `link: USB`, with the link speed when it knows it, or `link: Wi-Fi (slower than USB)`. Wi-Fi needs Wi-Fi backups on the device. See below.
+
+**Full or incremental.** `backup` prints `previous backup: yes (incremental if the device agrees)` or `previous backup: none (full)`. The device decides. When the run ends, `backup` prints one line, for example `incremental backup, 85 MB received` or `full backup, 12.3 GB received`, then `folder: <path>`.
+
+**Wi-Fi backups.** After a USB backup, if Wi-Fi backups are off, `backup` on a terminal asks `Turn on Wi-Fi backups for <name>? [y/N]`. `y` turns on the device setting "Show this iPhone when on Wi-Fi". Nothing changes without `y`. Without a terminal, `backup` prints a hint and changes nothing. `ibt devices --query` and `ibt doctor` show the state. If `--wifi` finds no device, run `ibt backup` once over USB and answer `y`. Keep the device unlocked and on the same network as this Mac.
 
 When the backup ends, `backup` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 

@@ -348,8 +348,9 @@ Checks the connected devices and a backup folder before you start. It finds the 
 | Finding | Level |
 |---|---|
 | Find My is on | warning |
-| Backup encryption is off | warning |
+| Backup encryption is off | warning (`backup` sets a password) |
 | The link is Wi-Fi only, or USB 2 or slower | warning |
+| Wi-Fi backups are off | note |
 | Free space is less than the device data + 10% | warning |
 | ibt cannot read the folder (give Terminal Full Disk Access) | error |
 | The folder is not on APFS, or a test clone fails | error |
@@ -365,15 +366,15 @@ ibt devices [--query]
 Lists the connected devices with their UDID, name and USB link speed.
 
 `--query`
-: Also reads the iOS version, the encryption state, Find My, the passcode and the setup state.
+: Also reads the iOS version, the encryption state, Find My, the passcode, the setup state and whether Wi-Fi backups are on.
 
 ### backup
 
 ```
-ibt backup ROOT [--udid UDID] [--allow-unencrypted]
+ibt backup ROOT [--udid UDID] [--wifi]
 ```
 
-Makes a full encrypted backup into `ROOT/<UDID>/`. The device keeps the password, so the backup itself does not need it.
+Makes an encrypted backup into `ROOT/<UDID>/`. The device decides if it is full or incremental. `backup` pairs with the device if it does not trust this Mac (tap Trust). If encryption is off, it asks for a new backup password twice and sets it. Without a terminal, it stops instead. It uses USB when the cable is in, else Wi-Fi. It prints `link:` before the run, and `full backup` or `incremental backup` with the bytes received after it. After a USB backup with Wi-Fi backups off, it asks if you want to turn them on (terminal only).
 
 At the end, `backup` opens the new backup with the password and runs `verify`. It takes the password from `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else from a prompt. If neither variable is set and there is no terminal, for example in a script, `backup` skips this check and prints a note.
 
@@ -386,8 +387,8 @@ At the end, `backup` opens the new backup with the password and runs `verify`. I
 `--udid UDID`
 : The device to back up. It is necessary if more than one device is connected. The error message lists the UDIDs.
 
-`--allow-unencrypted`
-: Backs up when encryption is off. The backup then has no saved passwords, Health data and more. `repack` cannot use it.
+`--wifi`
+: Back up over Wi-Fi, also when the cable is in. Wi-Fi backups must be on. `backup` offers to turn them on.
 
 If `ROOT/<UDID>` exists, the device updates it. `backup` first clones it to `<UDID>.prev`. If the run succeeds, `backup` deletes `.prev`. If the run fails, `backup` puts `.prev` back. If a run is interrupted, `.prev` stays, and the next `backup` does not start until you check it.
 

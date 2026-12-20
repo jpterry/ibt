@@ -85,6 +85,7 @@ Back up and restore over USB:
 ```sh
 ibt devices                                      # connected devices and link speed
 ibt backup /Volumes/External/backups             # encrypted, incremental, safe to interrupt
+ibt backup /Volumes/External/backups --wifi      # over Wi-Fi, also when the cable is in
 ibt restore /Volumes/External/backups/<UDID>.clean
 ```
 

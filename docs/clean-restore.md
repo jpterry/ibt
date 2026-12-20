@@ -169,7 +169,7 @@ ibt doctor "$BK"                          # B0: Find My, encryption, link speed,
   ```sh
   ibt backup "$BK"                        # writes $BK/$UDID
   ```
-  `backup` only makes encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data and more, so a restore from it loses them. If encryption is off on the device, `backup` stops. Turn encryption on in Finder first (see A2). To make an unencrypted backup anyway, add `--allow-unencrypted`.
+  `backup` only makes encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data and more, so a restore from it loses them. If encryption is off on the device, `backup` on a terminal asks for a new backup password twice and sets it. Keep that password. You need it to restore. If the device does not trust this Mac, tap Trust when `backup` asks. A later `backup` over Wi-Fi works after you answer `y` to the Wi-Fi offer, or when you pass `--wifi`. The device decides if the backup is full or incremental. `backup` prints which at the end.
 
   When the backup finishes, `ibt` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 - B3. Detect and repack (same as A3).
