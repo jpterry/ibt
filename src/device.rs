@@ -5,7 +5,10 @@ use std::{
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -172,7 +175,7 @@ pub async fn backup(
     wifi: bool,
     new_password: &dyn Fn() -> Result<String>,
 ) -> Result<(PathBuf, bool, Option<String>)> {
-    let (provider, _usb) = provider(udid, wifi).await?;
+    let (provider, usb) = provider(udid, wifi).await?;
     ensure_paired(&provider).await?;
     let mut s = State::read(&provider).await?;
     let mut set_here = None;
@@ -228,12 +231,20 @@ pub async fn backup(
         dir.display()
     );
     let snapshot = dir.exists();
+    if usb {
+        // A failed speed lookup must not stop a backup.
+        let speed = link_speeds().ok().and_then(|m| m.get(&provider.device_id).copied());
+        println!("link: {}", speed.map_or_else(|| "USB".to_string(), speed_label));
+    } else {
+        println!("link: Wi-Fi (slower than USB)");
+    }
+    println!("previous backup: {}", if snapshot { "yes (incremental if the device agrees)" } else { "none (full)" });
     if snapshot {
         crate::apfs::clone(&dir, &prev)?;
     }
 
+    let delegate = Progress::new();
     let res = async {
-        let delegate = Progress::new();
         let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
         check(mb.backup_from_path(root, None, None, &delegate).await?)
     }
@@ -253,7 +264,9 @@ pub async fn backup(
         }
     }
     res?;
-    println!("\ndone: {}", dir.display());
+    let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
+    println!("\n{}", summary(status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
+    println!("folder: {}", dir.display());
     Ok((dir, encrypted, set_here))
 }
 
@@ -549,15 +562,32 @@ impl State {
     }
 }
 
+/// One line about what the run did. `status` is the backup's Status.plist, if readable.
+fn summary(status: Option<&plist::Dictionary>, bytes: u64) -> String {
+    let kind = match status.and_then(|d| d.get("IsFullBackup")?.as_boolean()) {
+        Some(true) => "full backup",
+        Some(false) => "incremental backup",
+        None => "backup",
+    };
+    let size = if bytes < 1_000_000_000 {
+        format!("{} MB", bytes / 1_000_000)
+    } else {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    };
+    format!("{kind}, {size} received")
+}
+
 /// Filesystem delegate that prints progress about once a second.
 struct Progress {
     fs: FsBackupDelegate,
     last: Mutex<Instant>,
+    /// Last `session_bytes_done`, kept before the throttle so the final value survives.
+    bytes: AtomicU64,
 }
 
 impl Progress {
     fn new() -> Self {
-        Progress { fs: FsBackupDelegate, last: Mutex::new(Instant::now()) }
+        Progress { fs: FsBackupDelegate, last: Mutex::new(Instant::now()), bytes: AtomicU64::new(0) }
     }
 }
 
@@ -595,6 +625,7 @@ impl BackupDelegate for Progress {
         self.fs.list_dir(path)
     }
     fn on_progress(&self, p: BackupProgress) {
+        self.bytes.store(p.session_bytes_done, Ordering::Relaxed);
         let mut last = self.last.lock().unwrap();
         if last.elapsed() < Duration::from_secs(1) {
             return;
@@ -670,6 +701,14 @@ mod tests {
         assert_eq!(id.as_bytes()[14], b'4');
         assert_eq!(id, id.to_uppercase());
         assert_ne!(id, new_host_id());
+    }
+
+    #[test]
+    fn summary_text() {
+        let st = |full| plist::Dictionary::from_iter([("IsFullBackup".to_string(), Value::from(full))]);
+        assert_eq!(summary(Some(&st(true)), 12_300_000_000), "full backup, 12.3 GB received");
+        assert_eq!(summary(Some(&st(false)), 85_000_000), "incremental backup, 85 MB received");
+        assert_eq!(summary(None, 0), "backup, 0 MB received");
     }
 
     #[test]
