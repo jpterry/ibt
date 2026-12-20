@@ -142,6 +142,9 @@ enum Cmd {
         /// Health and more, and repack cannot use it.
         #[arg(long)]
         allow_unencrypted: bool,
+        /// Back up over Wi-Fi, also when the cable is in.
+        #[arg(long)]
+        wifi: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -276,8 +279,8 @@ fn main() -> Result<()> {
             ensure!(rt()?.block_on(device::doctor(path.as_deref()))?, "doctor found problems");
             return Ok(());
         }
-        Cmd::Backup { root, udid, allow_unencrypted } => {
-            let (dir, encrypted) = rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted))?;
+        Cmd::Backup { root, udid, allow_unencrypted, wifi } => {
+            let (dir, encrypted) = rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted, *wifi))?;
             if !encrypted {
                 return Ok(());
             }

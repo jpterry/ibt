@@ -17,7 +17,7 @@ use idevice::{
         BackupDelegate, BackupProgress, DirEntryInfo, FsBackupDelegate, MobileBackup2Client, RestoreOptions,
     },
     provider::{IdeviceProvider, UsbmuxdProvider},
-    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection},
+    usbmuxd::{UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice},
 };
 use plist::Value;
 
@@ -146,8 +146,8 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
 }
 
 /// Full backup into `root/<UDID>/`. Returns that folder and whether it is encrypted.
-pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) -> Result<(PathBuf, bool)> {
-    let provider = provider(udid).await?;
+pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool, wifi: bool) -> Result<(PathBuf, bool)> {
+    let (provider, _usb) = provider(udid, wifi).await?;
     let s = State::read(&provider).await?;
     // ponytail: we don't turn encryption on ourselves; that changes a device setting and
     // picks a password the user must keep. Finder does it with one checkbox.
@@ -209,7 +209,7 @@ pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool) ->
 /// Restore `backup_dir` onto the device, like Finder's "Restore Backup": erase first, then
 /// restore onto the clean device.
 pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) -> Result<()> {
-    let provider = provider(udid).await?;
+    let (provider, _) = provider(udid, false).await?;
     let s = State::read(&provider).await?;
     ensure!(
         s.find_my != Some(true),
@@ -277,7 +277,7 @@ async fn wait_erased(udid: &str) -> Result<UsbmuxdProvider> {
     // the device reported true (or nothing) before the erase, so the old boot can't match.
     while start.elapsed() < Duration::from_secs(30 * 60) {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        match async { ready(provider(Some(udid)).await?).await }.await {
+        match async { ready(provider(Some(udid), false).await?.0).await }.await {
             Ok(Some(p)) => return Ok(p),
             Ok(None) => {}
             Err(e) => last = format!("{e:#}"),
@@ -357,25 +357,47 @@ fn speed_label(bps: u64) -> String {
     format!("{usb}, {} Mb/s", bps / 1_000_000)
 }
 
-async fn provider(udid: Option<&str>) -> Result<UsbmuxdProvider> {
-    let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
-    let mut devs = mux.get_devices().await?;
-    // A device on both USB and Wi-Fi is listed twice. Keep one entry, USB first: it is
-    // usually several times faster.
-    devs.sort_by_key(|d| (d.udid.clone(), !matches!(d.connection_type, idevice::usbmuxd::Connection::Usb)));
+/// Pick one device. A device on both USB and Wi-Fi is listed twice; USB wins unless `wifi`,
+/// because it is usually several times faster.
+fn choose(mut devs: Vec<UsbmuxdDevice>, udid: Option<&str>, wifi: bool) -> Result<UsbmuxdDevice> {
+    use idevice::usbmuxd::Connection;
+    if wifi {
+        devs.retain(|d| matches!(d.connection_type, Connection::Network(_)));
+    }
+    devs.sort_by_key(|d| (d.udid.clone(), !matches!(d.connection_type, Connection::Usb)));
     devs.dedup_by(|a, b| a.udid == b.udid);
-    let d = match udid {
-        Some(u) => devs.into_iter().find(|d| d.udid == u).with_context(|| format!("device {u} not connected"))?,
+    match udid {
+        Some(u) => devs.into_iter().find(|d| d.udid == u).with_context(|| {
+            if wifi {
+                format!(
+                    "{u} is not on Wi-Fi. Turn on Wi-Fi backups: run ibt backup once over USB and answer y. \
+                     Keep the device unlocked, on the same network as this Mac."
+                )
+            } else {
+                format!("device {u} not connected")
+            }
+        }),
         None => match devs.len() {
+            0 if wifi => bail!(
+                "no device is on Wi-Fi. Turn on Wi-Fi backups: run ibt backup once over USB and answer y. \
+                 Keep the device unlocked, on the same network as this Mac."
+            ),
             0 => bail!("no device connected"),
-            1 => devs.into_iter().next().unwrap(),
+            1 => Ok(devs.into_iter().next().unwrap()),
             _ => {
                 let ids: Vec<String> = devs.iter().map(|d| format!("  {} {:?}", d.udid, d.connection_type)).collect();
                 bail!("several devices connected; pass --udid with one of:\n{}", ids.join("\n"))
             }
         },
-    };
-    Ok(d.to_provider(UsbmuxdAddr::default(), "ibt"))
+    }
+}
+
+/// The provider, and whether the link is USB.
+async fn provider(udid: Option<&str>, wifi: bool) -> Result<(UsbmuxdProvider, bool)> {
+    let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
+    let d = choose(mux.get_devices().await?, udid, wifi)?;
+    let usb = matches!(d.connection_type, idevice::usbmuxd::Connection::Usb);
+    Ok((d.to_provider(UsbmuxdAddr::default(), "ibt"), usb))
 }
 
 fn check(res: Option<plist::Dictionary>) -> Result<()> {
@@ -476,5 +498,40 @@ impl BackupDelegate for Progress {
         } else {
             eprint!("\r{gb:.2} GB");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use idevice::usbmuxd::Connection;
+
+    fn dev(udid: &str, usb: bool) -> UsbmuxdDevice {
+        let connection_type = if usb { Connection::Usb } else { Connection::Network("10.0.0.2".parse().unwrap()) };
+        UsbmuxdDevice { connection_type, udid: udid.into(), device_id: 1 }
+    }
+
+    #[test]
+    fn choose_prefers_usb() {
+        let d = choose(vec![dev("A", false), dev("A", true)], None, false).unwrap();
+        assert!(matches!(d.connection_type, Connection::Usb));
+    }
+
+    #[test]
+    fn choose_wifi_forces_network() {
+        let d = choose(vec![dev("A", false), dev("A", true)], None, true).unwrap();
+        assert!(matches!(d.connection_type, Connection::Network(_)));
+    }
+
+    #[test]
+    fn choose_wifi_missing() {
+        let e = format!("{:#}", choose(vec![dev("A", true)], Some("A"), true).unwrap_err());
+        assert!(e.contains("not on Wi-Fi") && e.contains("ibt backup"), "{e}");
+    }
+
+    #[test]
+    fn choose_several() {
+        let e = format!("{:#}", choose(vec![dev("A", true), dev("B", true)], None, false).unwrap_err());
+        assert!(e.contains("--udid"), "{e}");
     }
 }
