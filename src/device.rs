@@ -55,6 +55,7 @@ pub async fn devices(query: bool) -> Result<()> {
             println!("  Find My on:  {:?}", s.find_my);
             println!("  passcode:    {:?}", s.passcode);
             println!("  setup done:  {:?}", s.setup_done);
+            println!("  Wi-Fi sync:  {:?}", s.wifi_sync);
         }
     }
     Ok(())
@@ -100,6 +101,11 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
             }
             (true, Some(&bps)) => println!("ok    {n}: {}", speed_label(bps)),
             (true, None) => println!("warn  {n}: link speed unknown"),
+        }
+        match s.wifi_sync {
+            Some(true) => println!("--    {n}: Wi-Fi backups on"),
+            Some(false) => println!("--    {n}: Wi-Fi backups off; ibt backup offers to turn them on"),
+            None => {}
         }
         if let Some(u) = s.used {
             println!("--    {n}: {:.1} GB of data on the device", u as f64 / 1e9);
@@ -149,6 +155,30 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
 }
 
 #[derive(Debug, PartialEq)]
+enum WifiOffer {
+    Ask,
+    Hint,
+    Nothing,
+}
+
+/// Wi-Fi backups are a device setting, so only a person at a terminal may switch them on.
+/// Over Wi-Fi they are on already, so no offer there.
+fn wifi_offer(usb: bool, wifi_sync: Option<bool>, terminal: bool) -> WifiOffer {
+    match (usb, wifi_sync, terminal) {
+        (true, Some(false), true) => WifiOffer::Ask,
+        (true, Some(false), false) => WifiOffer::Hint,
+        _ => WifiOffer::Nothing,
+    }
+}
+
+async fn turn_on_wifi_sync(p: &UsbmuxdProvider) -> Result<()> {
+    let mut ld = LockdownClient::connect(p).await?;
+    ld.start_session(&p.get_pairing_file().await?).await?;
+    ld.set_value("EnableWifiConnections", Value::Boolean(true), Some("com.apple.mobile.wireless_lockdown")).await?;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
 enum Encrypt {
     Ready,
     SetUp,
@@ -179,7 +209,8 @@ pub async fn backup(
     ensure_paired(&provider).await?;
     let mut s = State::read(&provider).await?;
     let mut set_here = None;
-    let step = encrypt_step(s.will_encrypt, allow_unencrypted, std::io::stdin().is_terminal());
+    let terminal = std::io::stdin().is_terminal();
+    let step = encrypt_step(s.will_encrypt, allow_unencrypted, terminal);
     match step {
         Encrypt::Ready => {}
         Encrypt::Stop => {
@@ -267,6 +298,27 @@ pub async fn backup(
     let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
     println!("\n{}", summary(status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
     println!("folder: {}", dir.display());
+    match wifi_offer(usb, s.wifi_sync, terminal) {
+        WifiOffer::Ask => {
+            eprint!("Turn on Wi-Fi backups for {}? [y/N] ", s.name);
+            let mut line = String::new();
+            // EOF or a read error counts as no.
+            let _ = std::io::stdin().read_line(&mut line);
+            if matches!(line.trim(), "y" | "Y") {
+                match turn_on_wifi_sync(&provider).await {
+                    Ok(()) => println!("Wi-Fi backups on. Next time, unplug the cable or pass --wifi."),
+                    // The backup itself worked, so this must not fail the run.
+                    Err(e) => eprintln!(
+                        "warning: could not turn on Wi-Fi backups ({e}). Unlock the device, or turn it on in Finder."
+                    ),
+                }
+            }
+        }
+        WifiOffer::Hint => {
+            println!("Wi-Fi backups are off. Run ibt backup on a terminal over USB to turn them on.")
+        }
+        WifiOffer::Nothing => {}
+    }
     Ok((dir, encrypted, set_here))
 }
 
@@ -541,6 +593,8 @@ struct State {
     setup_done: Option<bool>,
     /// Bytes of user data on the device: roughly what a full backup needs.
     used: Option<u64>,
+    /// "Show this iPhone when on Wi-Fi" (EnableWifiConnections).
+    wifi_sync: Option<bool>,
 }
 
 impl State {
@@ -557,8 +611,10 @@ impl State {
         let setup_done = get("SetupDone", Some("com.apple.purplebuddy")).await.and_then(|v| v.as_boolean());
         let cap = get("TotalDataCapacity", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
         let free = get("TotalDataAvailable", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
+        let wifi_sync =
+            get("EnableWifiConnections", Some("com.apple.mobile.wireless_lockdown")).await.and_then(|v| v.as_boolean());
         let used = cap.zip(free).map(|(c, f)| c.saturating_sub(f));
-        Ok(State { name, version, will_encrypt, find_my, passcode, setup_done, used })
+        Ok(State { name, version, will_encrypt, find_my, passcode, setup_done, used, wifi_sync })
     }
 }
 
@@ -655,6 +711,16 @@ mod tests {
         assert_eq!(encrypt_step(Some(false), true, true), Unencrypted);
         assert_eq!(encrypt_step(Some(false), true, false), Unencrypted);
         assert_eq!(encrypt_step(None, false, true), SetUp);
+    }
+
+    #[test]
+    fn wifi_offer_decides() {
+        use WifiOffer::*;
+        assert_eq!(wifi_offer(true, Some(false), true), Ask);
+        assert_eq!(wifi_offer(true, Some(false), false), Hint);
+        assert_eq!(wifi_offer(true, Some(true), true), Nothing);
+        assert_eq!(wifi_offer(false, Some(false), true), Nothing);
+        assert_eq!(wifi_offer(true, None, true), Nothing);
     }
 
     fn dev(udid: &str, usb: bool) -> UsbmuxdDevice {
