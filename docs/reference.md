@@ -20,6 +20,7 @@ ibt doctor "$HOME/Library/Application Support/MobileSync/Backup"
 |---|---|
 | Find My is on (Activation Lock) | warning: restore refuses, and an erase asks for the Apple ID |
 | Backup encryption is off | warning: `backup` sets a password on a terminal, else it stops |
+| Wi-Fi backups are off | note: `backup` offers to turn them on |
 | The device is on Wi-Fi only, or on USB 2 (480 Mb/s) or slower | warning: everything is slow |
 | `ibt` cannot read the folder | error: give Terminal Full Disk Access |
 | The folder is not on APFS, or a test clone fails | error: `repack` and backup snapshots need APFS clones |

@@ -92,7 +92,7 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
         }
         match s.will_encrypt {
             Some(true) => println!("ok    {n}: backup encryption is on"),
-            _ => println!("warn  {n}: backup encryption is off; ibt backup sets a password"),
+            _ => println!("warn  {n}: backup encryption is off; ibt backup asks for one on a terminal"),
         }
         match (usb, speeds.get(&d.device_id)) {
             (false, _) => println!("warn  {n}: connected over Wi-Fi only; plug in a cable"),
@@ -206,8 +206,22 @@ pub async fn backup(
     new_password: &dyn Fn() -> Result<String>,
 ) -> Result<(PathBuf, bool, Option<String>)> {
     let (provider, usb) = provider(udid, wifi).await?;
-    ensure_paired(&provider).await?;
+    ensure_paired(&provider, usb).await?;
     let mut s = State::read(&provider).await?;
+    let dir = root.join(&provider.udid);
+    // The device updates an existing backup in place. Snapshot it first (an APFS clone,
+    // no data copied), so a failed run can't destroy the last good backup.
+    let prev = root.join(format!("{}.prev", provider.udid));
+    // Checked before the encryption step: a run that cannot start must not change a device setting.
+    ensure!(
+        !prev.exists(),
+        "{} exists: an earlier backup was interrupted. It may be your last good backup. \
+         Check it, then rename it to {} or delete it.",
+        prev.display(),
+        dir.display()
+    );
+    // The protocol reads and writes in root, also when it only sets the password.
+    std::fs::create_dir_all(root)?;
     let mut set_here = None;
     let terminal = std::io::stdin().is_terminal();
     let step = encrypt_step(s.will_encrypt, allow_unencrypted, terminal);
@@ -232,13 +246,12 @@ pub async fn backup(
                  on the device clears it."
             );
             let pw = new_password()?;
-            // Needs the root to exist: the protocol reads and writes there.
-            std::fs::create_dir_all(root)?;
+            // The call below blocks until the device answers.
+            println!("Confirm with your passcode on the device.");
             let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
             mb.change_password_from_path(root, None, Some(&pw), &Progress::new())
                 .await
                 .context("set the backup password")?;
-            println!("Confirm with your passcode on the device.");
             s = State::read(&provider).await?;
             ensure!(
                 s.will_encrypt == Some(true),
@@ -249,18 +262,6 @@ pub async fn backup(
     }
     let encrypted = s.will_encrypt == Some(true);
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
-    std::fs::create_dir_all(root)?;
-    let dir = root.join(&provider.udid);
-    // The device updates an existing backup in place. Snapshot it first (an APFS clone,
-    // no data copied), so a failed run can't destroy the last good backup.
-    let prev = root.join(format!("{}.prev", provider.udid));
-    ensure!(
-        !prev.exists(),
-        "{} exists: an earlier backup was interrupted. It may be your last good backup. \
-         Check it, then rename it to {} or delete it.",
-        prev.display(),
-        dir.display()
-    );
     let snapshot = dir.exists();
     if usb {
         // A failed speed lookup must not stop a backup.
@@ -302,6 +303,8 @@ pub async fn backup(
         WifiOffer::Ask => {
             eprint!("Turn on Wi-Fi backups for {}? [y/N] ", s.name);
             let mut line = String::new();
+            // Keys typed during the backup must not answer the prompt: only a y typed here counts.
+            unsafe { libc::tcflush(0, libc::TCIFLUSH) };
             // EOF or a read error counts as no.
             let _ = std::io::stdin().read_line(&mut line);
             if matches!(line.trim(), "y" | "Y") {
@@ -425,10 +428,12 @@ fn pair_error(e: &IdeviceError) -> Option<&'static str> {
 }
 
 /// Every pairing-step error says what to do next; unmapped ones keep their detail.
-fn pair_failed(e: IdeviceError) -> anyhow::Error {
+fn pair_failed(e: IdeviceError, usb: bool) -> anyhow::Error {
     match pair_error(&e) {
         Some(m) => anyhow::anyhow!(m),
-        None => anyhow::anyhow!("{e}. Unplug and plug in the device, then run ibt backup again."),
+        // Pairing needs a cable. Over Wi-Fi there is nothing to unplug.
+        None if usb => anyhow::anyhow!("{e}. Unplug and plug in the device, then run ibt backup again."),
+        None => anyhow::anyhow!("{e}. Pair over USB first: connect the cable, then run ibt backup."),
     }
 }
 
@@ -440,23 +445,25 @@ async fn save_record(p: &UsbmuxdProvider, rec: idevice::pairing_file::PairingFil
 }
 
 /// Make sure the device trusts this Mac. Pairs and waits for the Trust tap if it does not.
-async fn ensure_paired(p: &UsbmuxdProvider) -> Result<()> {
+async fn ensure_paired(p: &UsbmuxdProvider, usb: bool) -> Result<()> {
+    // A usbmuxd failure looks like "no record"; get_buid fails next anyway. A corrupt record
+    // re-pairs, which is the right recovery.
     let old = p.get_pairing_file().await.ok();
     if let Some(rec) = &old {
-        let mut ld = LockdownClient::connect(p).await.map_err(pair_failed)?;
+        let mut ld = LockdownClient::connect(p).await.map_err(|e| pair_failed(e, usb))?;
         match ld.start_session(rec).await {
             Ok(_) => return Ok(()),
             Err(IdeviceError::InvalidHostID) => {} // device forgot us: pair again below
-            Err(e) => return Err(pair_failed(e)),
+            Err(e) => return Err(pair_failed(e, usb)),
         }
     }
-    let mut mux = UsbmuxdConnection::default().await.map_err(pair_failed)?;
-    let buid = mux.get_buid().await.map_err(pair_failed)?;
+    let mut mux = UsbmuxdConnection::default().await.map_err(|e| pair_failed(e, usb))?;
+    let buid = mux.get_buid().await.map_err(|e| pair_failed(e, usb))?;
     // Reuse the old host ID so Finder's record stays valid too.
     let host_id = old.map_or_else(new_host_id, |r| r.host_id);
     println!("Unlock the device and tap Trust. Enter the passcode if it asks.");
-    let mut ld = LockdownClient::connect(p).await.map_err(pair_failed)?;
-    let rec = ld.pair(host_id, buid, Some("ibt")).await.map_err(pair_failed)?;
+    let mut ld = LockdownClient::connect(p).await.map_err(|e| pair_failed(e, usb))?;
+    let rec = ld.pair(host_id, buid, Some("ibt")).await.map_err(|e| pair_failed(e, usb))?;
     save_record(p, rec).await
 }
 
@@ -530,6 +537,9 @@ fn speed_label(bps: u64) -> String {
     format!("{usb}, {} Mb/s", bps / 1_000_000)
 }
 
+const WIFI_HELP: &str = "Turn on Wi-Fi backups: run ibt backup once over USB and answer y. \
+    Keep the device unlocked, on the same network as this Mac.";
+
 /// Pick one device. A device on both USB and Wi-Fi is listed twice; USB wins unless `wifi`,
 /// because it is usually several times faster.
 fn choose(mut devs: Vec<UsbmuxdDevice>, udid: Option<&str>, wifi: bool) -> Result<UsbmuxdDevice> {
@@ -541,20 +551,10 @@ fn choose(mut devs: Vec<UsbmuxdDevice>, udid: Option<&str>, wifi: bool) -> Resul
     devs.dedup_by(|a, b| a.udid == b.udid);
     match udid {
         Some(u) => devs.into_iter().find(|d| d.udid == u).with_context(|| {
-            if wifi {
-                format!(
-                    "{u} is not on Wi-Fi. Turn on Wi-Fi backups: run ibt backup once over USB and answer y. \
-                     Keep the device unlocked, on the same network as this Mac."
-                )
-            } else {
-                format!("device {u} not connected")
-            }
+            if wifi { format!("{u} is not on Wi-Fi. {WIFI_HELP}") } else { format!("device {u} not connected") }
         }),
         None => match devs.len() {
-            0 if wifi => bail!(
-                "no device is on Wi-Fi. Turn on Wi-Fi backups: run ibt backup once over USB and answer y. \
-                 Keep the device unlocked, on the same network as this Mac."
-            ),
+            0 if wifi => bail!("no device is on Wi-Fi. {WIFI_HELP}"),
             0 => bail!("no device connected"),
             1 => Ok(devs.into_iter().next().unwrap()),
             _ => {
@@ -755,9 +755,11 @@ mod tests {
 
     #[test]
     fn pair_failed_names_a_next_step() {
-        assert_eq!(pair_failed(IdeviceError::PasswordProtected).to_string(), "unlock the device first");
-        let m = pair_failed(IdeviceError::InvalidHostID).to_string();
+        assert_eq!(pair_failed(IdeviceError::PasswordProtected, true).to_string(), "unlock the device first");
+        let m = pair_failed(IdeviceError::InvalidHostID, true).to_string();
         assert!(m.contains("Unplug") && m.len() > 60, "{m}");
+        let m = pair_failed(IdeviceError::InvalidHostID, false).to_string();
+        assert!(m.contains("over USB") && !m.contains("Unplug"), "{m}");
     }
 
     #[test]
@@ -775,6 +777,12 @@ mod tests {
         assert_eq!(summary(Some(&st(true)), 12_300_000_000), "full backup, 12.3 GB received");
         assert_eq!(summary(Some(&st(false)), 85_000_000), "incremental backup, 85 MB received");
         assert_eq!(summary(None, 0), "backup, 0 MB received");
+    }
+
+    #[test]
+    fn choose_wifi_none_says_how() {
+        let e = format!("{:#}", choose(vec![dev("A", true)], None, true).unwrap_err());
+        assert!(e.contains("Wi-Fi") && e.contains("ibt backup"), "{e}");
     }
 
     #[test]

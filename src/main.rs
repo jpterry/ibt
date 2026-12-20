@@ -126,12 +126,13 @@ enum Cmd {
     },
     /// List connected devices with UDID, name and USB link speed.
     Devices {
-        /// Also read the iOS version, encryption, Find My, passcode and setup state.
+        /// Also read the iOS version, encryption, Find My, passcode, Wi-Fi backups and setup state.
         #[arg(long)]
         query: bool,
     },
-    /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed). Turns on
-    /// backup encryption first (asks for a new backup password) when it is off.
+    /// Make an encrypted backup into ROOT/<UDID>/ (no Finder needed). The device decides if it
+    /// is full or incremental. Turns on backup encryption first (asks for a new backup
+    /// password) when it is off.
     Backup {
         /// Folder that holds the backup folders. The backup goes into ROOT/<UDID>.
         root: PathBuf,

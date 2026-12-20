@@ -348,7 +348,7 @@ Checks the connected devices and a backup folder before you start. It finds the 
 | Finding | Level |
 |---|---|
 | Find My is on | warning |
-| Backup encryption is off | warning (`backup` sets a password) |
+| Backup encryption is off | warning (`backup` asks for one on a terminal) |
 | The link is Wi-Fi only, or USB 2 or slower | warning |
 | Wi-Fi backups are off | note |
 | Free space is less than the device data + 10% | warning |
