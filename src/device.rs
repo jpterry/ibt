@@ -148,6 +148,7 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
 /// Full backup into `root/<UDID>/`. Returns that folder and whether it is encrypted.
 pub async fn backup(udid: Option<&str>, root: &Path, allow_unencrypted: bool, wifi: bool) -> Result<(PathBuf, bool)> {
     let (provider, _usb) = provider(udid, wifi).await?;
+    ensure_paired(&provider).await?;
     let s = State::read(&provider).await?;
     // ponytail: we don't turn encryption on ourselves; that changes a device setting and
     // picks a password the user must keep. Finder does it with one checkbox.
@@ -286,6 +287,64 @@ async fn wait_erased(udid: &str) -> Result<UsbmuxdProvider> {
     bail!("device did not come back in Setup Assistant within 30 minutes (last: {last})")
 }
 
+/// Why pairing failed, in words the user can act on. None: not a user-fixable case.
+/// A fresh pairing host ID: uppercase UUID text from 16 random bytes, version 4.
+fn new_host_id() -> String {
+    let mut b = [0u8; 16];
+    // SAFETY: b is a valid 16-byte buffer.
+    unsafe { libc::arc4random_buf(b.as_mut_ptr().cast(), b.len()) };
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02X}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+/// Why pairing failed, in words the user can act on. None: not a user-fixable case.
+fn pair_error(e: &IdeviceError) -> Option<&'static str> {
+    match e {
+        IdeviceError::UserDeniedPairing => {
+            Some("you tapped Don't Trust. Unplug and plug in the device, then run ibt backup again.")
+        }
+        IdeviceError::PasswordProtected => Some("unlock the device first"),
+        _ => None,
+    }
+}
+
+fn pair_failed(e: IdeviceError) -> anyhow::Error {
+    match pair_error(&e) {
+        Some(m) => anyhow::anyhow!(m),
+        None => e.into(),
+    }
+}
+
+/// Save the record in usbmuxd, so Finder and later runs use it too.
+async fn save_record(p: &UsbmuxdProvider, rec: idevice::pairing_file::PairingFile) -> Result<()> {
+    let mut mux = UsbmuxdConnection::default().await?;
+    mux.save_pair_record(&p.udid, rec.serialize()?).await?;
+    Ok(())
+}
+
+/// Make sure the device trusts this Mac. Pairs and waits for the Trust tap if it does not.
+async fn ensure_paired(p: &UsbmuxdProvider) -> Result<()> {
+    let old = p.get_pairing_file().await.ok();
+    if let Some(rec) = &old {
+        let mut ld = LockdownClient::connect(p).await?;
+        match ld.start_session(rec).await {
+            Ok(_) => return Ok(()),
+            Err(IdeviceError::InvalidHostID) => {} // device forgot us: pair again below
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let mut mux = UsbmuxdConnection::default().await?;
+    let buid = mux.get_buid().await?;
+    // Reuse the old host ID so Finder's record stays valid too.
+    let host_id = old.map_or_else(new_host_id, |r| r.host_id);
+    println!("Unlock the device and tap Trust. Enter the passcode if it asks.");
+    let mut ld = LockdownClient::connect(p).await?;
+    let rec = ld.pair(host_id, buid, Some("ibt")).await.map_err(pair_failed)?;
+    save_record(p, rec).await
+}
+
 /// The provider, once the device is paired with us and waits in Setup Assistant.
 async fn ready(p: UsbmuxdProvider) -> Result<Option<UsbmuxdProvider>> {
     let pairing = p.get_pairing_file().await?;
@@ -297,8 +356,7 @@ async fn ready(p: UsbmuxdProvider) -> Result<Option<UsbmuxdProvider>> {
             // stays valid too, then save the new record in usbmuxd for everyone.
             let mut ld = LockdownClient::connect(&p).await?;
             let new = ld.pair_once(pairing.host_id.clone(), pairing.system_buid.clone(), Some("ibt")).await?;
-            let mut mux = UsbmuxdConnection::default().await?;
-            mux.save_pair_record(&p.udid, new.serialize()?).await?;
+            save_record(&p, new).await?;
             return Ok(None); // next poll starts a session with the new record
         }
         Err(e) => return Err(e.into()),
@@ -527,6 +585,22 @@ mod tests {
     fn choose_wifi_missing() {
         let e = format!("{:#}", choose(vec![dev("A", true)], Some("A"), true).unwrap_err());
         assert!(e.contains("not on Wi-Fi") && e.contains("ibt backup"), "{e}");
+    }
+
+    #[test]
+    fn pair_error_messages() {
+        assert!(pair_error(&IdeviceError::UserDeniedPairing).unwrap().contains("Don't Trust"));
+        assert_eq!(pair_error(&IdeviceError::PasswordProtected), Some("unlock the device first"));
+        assert_eq!(pair_error(&IdeviceError::InvalidHostID), None);
+    }
+
+    #[test]
+    fn host_id_is_uuid_v4_upper() {
+        let id = new_host_id();
+        assert_eq!(id.len(), 36);
+        assert_eq!(id.as_bytes()[14], b'4');
+        assert_eq!(id, id.to_uppercase());
+        assert_ne!(id, new_host_id());
     }
 
     #[test]
