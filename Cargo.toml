@@ -12,6 +12,7 @@ anyhow = "1.0.105"
 base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+core-foundation-sys = "0.8"
 crabapple = "0.4.8"
 flate2 = "1"
 idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair"] }

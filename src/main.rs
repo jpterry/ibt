@@ -24,6 +24,7 @@ mod keybag;
 mod repack;
 mod scan;
 mod source;
+mod usb;
 
 /// Manifest.db flag values for each entry kind.
 pub const FLAG_FILE: u32 = 1;

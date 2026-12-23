@@ -22,6 +22,7 @@
 - `src/export/`: `export` command. `mod.rs` has `Data`, `Options` (`--deleted`, `--app-logins` and the class keys for `passwords`), the `Exporter` trait, `Cx` (what `export` gets: source, OUT folder, names, options), `run` and the shared helpers (`csv_row`, `csv_time`, `yes_no`, `has_tables` and others). Every exporter is a unit struct. There is one module per data type. Every exporter also writes JSON beside its files, from typed `Serialize` records, with `write_json` and `rfc3339` in `mod.rs`. Paths are relative to the JSON file. A missing date or a file that was not copied is `null`. `index.rs` writes `OUT/index.html` and `index.json` after each run, from the JSON of every type folder in OUT. It replaces only its own `index.html` (marker first line).
 - `src/audit.rs`: read-only report. Works on a backup or on an `extract` folder (`index.tsv` present).
 - `src/device.rs`: `devices`, `doctor`, `backup`, `restore` (erases first, re-pairs, waits for setup).
+- `src/usb.rs`: USB link speed from the I/O Registry. The speed from usbmuxd can be wrong.
 - `src/scan.rs`: content search.
 - `tests/e2e.rs`: builds a fake encrypted backup, then runs the binary from decrypt to repack.
 - Docs: `README.md` (short), `docs/reference.md` (every command), `docs/clean-restore.md`, `docs/export.md`.

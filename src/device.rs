@@ -31,10 +31,11 @@ pub async fn devices(query: bool) -> Result<()> {
     if devs.is_empty() {
         println!("no devices");
     }
-    let speeds = link_speeds().unwrap_or_default();
     for d in devs {
         let provider = d.to_provider(UsbmuxdAddr::default(), "ibt");
-        let speed = speeds.get(&d.device_id).map_or(String::new(), |bps| format!(" {}", speed_label(*bps)));
+        let usb = matches!(d.connection_type, idevice::usbmuxd::Connection::Usb);
+        let speed = usb.then(|| crate::usb::link_speed(&d.udid)).flatten();
+        let speed = speed.map_or(String::new(), |bps| format!(" {}", speed_label(bps)));
         // DeviceName needs no paired session. A busy or locked device just shows "?".
         let name = match LockdownClient::connect(&provider).await {
             Ok(mut ld) => ld.get_value(Some("DeviceName"), None).await.ok().and_then(|v| v.into_string()),
@@ -73,7 +74,6 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
     let mut need = 0u64;
     let mut mux = UsbmuxdConnection::default().await.context("connect usbmuxd")?;
     let devs = mux.get_devices().await?;
-    let speeds = link_speeds().unwrap_or_default();
     if devs.is_empty() {
         println!("warn  no device connected. {NO_DEVICE_HELP}");
     }
@@ -99,12 +99,12 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
             Some(true) => println!("ok    {n}: backup encryption is on"),
             _ => println!("warn  {n}: backup encryption is off; ibt backup asks for one on a terminal"),
         }
-        match (usb, speeds.get(&d.device_id)) {
+        match (usb, crate::usb::link_speed(&d.udid)) {
             (false, _) => println!("warn  {n}: connected over Wi-Fi only; plug in a cable"),
-            (true, Some(&bps)) if bps <= 480_000_000 => {
+            (true, Some(bps)) if bps <= 480_000_000 => {
                 println!("warn  {n}: slow link, {}; a USB 3 cable can be several times faster", speed_label(bps))
             }
-            (true, Some(&bps)) => println!("ok    {n}: {}", speed_label(bps)),
+            (true, Some(bps)) => println!("ok    {n}: {}", speed_label(bps)),
             (true, None) => println!("warn  {n}: link speed unknown"),
         }
         match s.wifi_sync {
@@ -269,8 +269,7 @@ pub async fn backup(
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
     let snapshot = dir.exists();
     if usb {
-        // A failed speed lookup must not stop a backup.
-        let speed = link_speeds().ok().and_then(|m| m.get(&provider.device_id).copied());
+        let speed = crate::usb::link_speed(&provider.udid);
         println!("link: {}", speed.map_or_else(|| "USB".to_string(), speed_label));
     } else {
         println!("link: Wi-Fi (slower than USB)");
@@ -510,45 +509,6 @@ async fn ready(p: UsbmuxdProvider) -> Result<Option<UsbmuxdProvider>> {
     }
     let done = ld.get_value(Some("SetupDone"), Some("com.apple.purplebuddy")).await.ok().and_then(|v| v.as_boolean());
     Ok((done == Some(false)).then_some(p))
-}
-
-/// usbmuxd DeviceID -> USB link speed in bits/s.
-/// ponytail: idevice parses ListDevices but drops ConnectionSpeed and keeps its socket I/O
-/// private, so we send the one request ourselves. Upgrade path: upstream a field.
-fn link_speeds() -> Result<std::collections::HashMap<u32, u64>> {
-    use std::{io::Read, os::unix::net::UnixStream};
-    let mut req = Vec::new();
-    plist::to_writer_xml(
-        &mut req,
-        &plist::Value::Dictionary(plist::Dictionary::from_iter([
-            ("MessageType".to_string(), Value::from("ListDevices")),
-            ("ClientVersionString".to_string(), Value::from("ibt")),
-            ("ProgName".to_string(), Value::from("ibt")),
-            ("kLibUSBMuxVersion".to_string(), Value::from(3)),
-        ])),
-    )?;
-    // Header: total length, version 1, message type 8 (plist), tag. All u32 little-endian.
-    let mut sock = UnixStream::connect("/var/run/usbmuxd")?;
-    for n in [16 + req.len() as u32, 1, 8, 1] {
-        sock.write_all(&n.to_le_bytes())?;
-    }
-    sock.write_all(&req)?;
-    let mut hdr = [0u8; 16];
-    sock.read_exact(&mut hdr)?;
-    let len = (u32::from_le_bytes(hdr[..4].try_into()?) as usize).checked_sub(16).context("bad usbmuxd header")?;
-    let mut body = vec![0u8; len];
-    sock.read_exact(&mut body)?;
-    let v: Value = plist::from_bytes(&body)?;
-    let list = v.as_dictionary().and_then(|d| d.get("DeviceList")?.as_array()).context("no DeviceList")?;
-    Ok(list
-        .iter()
-        .filter_map(|d| {
-            let d = d.as_dictionary()?;
-            let id = d.get("DeviceID")?.as_unsigned_integer()? as u32;
-            let bps = d.get("Properties")?.as_dictionary()?.get("ConnectionSpeed")?.as_unsigned_integer()?;
-            Some((id, bps))
-        })
-        .collect())
 }
 
 fn speed_label(bps: u64) -> String {
