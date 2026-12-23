@@ -53,7 +53,7 @@ pub async fn devices(query: bool) -> Result<()> {
             println!("  iOS:         {}", s.version);
             println!("  encrypted:   {}", state_word(s.will_encrypt));
             println!("  Find My on:  {}", state_word(s.find_my));
-            println!("  passcode:    {}", state_word(s.passcode));
+            println!("  locked:      {}", state_word(s.locked));
             println!("  setup done:  {}", state_word(s.setup_done));
             println!("  Wi-Fi sync:  {}", state_word(s.wifi_sync));
         }
@@ -75,7 +75,7 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
     let devs = mux.get_devices().await?;
     let speeds = link_speeds().unwrap_or_default();
     if devs.is_empty() {
-        println!("warn  no device connected");
+        println!("warn  no device connected. {NO_DEVICE_HELP}");
     }
     for d in devs {
         let usb = matches!(d.connection_type, idevice::usbmuxd::Connection::Usb);
@@ -253,7 +253,7 @@ pub async fn backup(
             let pw = new_password()?;
             // The call below blocks until the device answers.
             println!("Confirm with your passcode on the device.");
-            let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+            let mut mb = backup_service(&provider).await.context("start backup service")?;
             mb.change_password_from_path(root, None, Some(&pw), &Progress::new())
                 .await
                 .context("set the backup password")?;
@@ -282,10 +282,12 @@ pub async fn backup(
 
     let delegate = Progress::new();
     let res = async {
-        let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+        let mut mb = backup_service(&provider).await.context("start backup service")?;
         check(mb.backup_from_path(root, None, None, &delegate).await?)
     }
     .await;
+    // End the progress line.
+    eprintln!();
     match (&res, snapshot) {
         (Ok(()), true) => std::fs::remove_dir_all(&prev)?,
         (Ok(()), false) => {}
@@ -302,7 +304,7 @@ pub async fn backup(
     }
     res?;
     let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
-    println!("\n{}", summary(status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
+    println!("{}", summary(status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
     println!("folder: {}", dir.display());
     match wifi_offer(usb, s.wifi_sync, terminal) {
         WifiOffer::Ask => {
@@ -328,6 +330,22 @@ pub async fn backup(
         WifiOffer::Nothing => {}
     }
     Ok((dir, encrypted, set_here))
+}
+
+/// `MobileBackup2Client::connect` with the escrow bag of the pairing. Without it, a locked device
+/// refuses its protected files (Health, for example) and the backup fails, as Wi-Fi runs often do.
+async fn backup_service(p: &UsbmuxdProvider) -> Result<MobileBackup2Client, IdeviceError> {
+    let pairing = p.get_pairing_file().await?;
+    let mut ld = LockdownClient::connect(p).await?;
+    let legacy = ld.start_session(&pairing).await?;
+    let (port, ssl) =
+        ld.start_service_with_escrow(MobileBackup2Client::service_name(), pairing.escrow_bag.clone()).await?;
+    let mut conn = p.connect(port).await?;
+    if ssl {
+        conn.start_session(&pairing, legacy).await?;
+    }
+    conn.set_udid(p.udid.clone());
+    MobileBackup2Client::from_stream(conn).await
 }
 
 /// Restore `backup_dir` onto the device, like Finder's "Restore Backup": erase first, then
@@ -542,6 +560,9 @@ fn speed_label(bps: u64) -> String {
     format!("{usb}, {} Mb/s", bps / 1_000_000)
 }
 
+/// A locked device sleeps and leaves Wi-Fi after some seconds.
+const NO_DEVICE_HELP: &str = "Connect the cable, or unlock the device if you use Wi-Fi.";
+
 const WIFI_HELP: &str = "Turn on Wi-Fi backups: run ibt backup once over USB and answer y. \
     Keep the device unlocked, on the same network as this Mac.";
 
@@ -556,11 +577,15 @@ fn choose(mut devs: Vec<UsbmuxdDevice>, udid: Option<&str>, wifi: bool) -> Resul
     devs.dedup_by(|a, b| a.udid == b.udid);
     match udid {
         Some(u) => devs.into_iter().find(|d| d.udid == u).with_context(|| {
-            if wifi { format!("{u} is not on Wi-Fi. {WIFI_HELP}") } else { format!("device {u} not connected") }
+            if wifi {
+                format!("{u} is not on Wi-Fi. {WIFI_HELP}")
+            } else {
+                format!("device {u} not connected. {NO_DEVICE_HELP}")
+            }
         }),
         None => match devs.len() {
             0 if wifi => bail!("no device is on Wi-Fi. {WIFI_HELP}"),
-            0 => bail!("no device connected"),
+            0 => bail!("no device connected. {NO_DEVICE_HELP}"),
             1 => Ok(devs.into_iter().next().unwrap()),
             _ => {
                 let ids: Vec<String> = devs.iter().map(|d| format!("  {} {:?}", d.udid, d.connection_type)).collect();
@@ -583,7 +608,14 @@ fn check(res: Option<plist::Dictionary>) -> Result<()> {
         && let Some(code) = d.get("ErrorCode").and_then(Value::as_signed_integer)
         && code != 0
     {
-        bail!("device error {code}: {:?}", d.get("ErrorDescription"));
+        let desc = d.get("ErrorDescription").and_then(Value::as_string).unwrap_or("no description");
+        // iOS refuses to open protected files, such as Health data, while the device is locked.
+        let hint = if desc.contains("Operation not permitted") {
+            "\nThe device was probably locked. Unlock the device, keep it unlocked and try again."
+        } else {
+            ""
+        };
+        bail!("device error {code}: {desc}{hint}");
     }
     Ok(())
 }
@@ -593,7 +625,8 @@ struct State {
     version: String,
     will_encrypt: Option<bool>,
     find_my: Option<bool>,
-    passcode: Option<bool>,
+    /// Locked with a passcode at this moment. It is false on an unlocked device that has one.
+    locked: Option<bool>,
     /// False on an erased device that waits in Setup Assistant.
     setup_done: Option<bool>,
     /// Bytes of user data on the device: roughly what a full backup needs.
@@ -612,14 +645,14 @@ impl State {
         let will_encrypt = get("WillEncrypt", Some("com.apple.mobile.backup")).await.and_then(|v| v.as_boolean());
         // fmip IsAssociated = Find My (Activation Lock) is on.
         let find_my = get("IsAssociated", Some("com.apple.fmip")).await.and_then(|v| v.as_boolean());
-        let passcode = get("PasswordProtected", None).await.and_then(|v| v.as_boolean());
+        let locked = get("PasswordProtected", None).await.and_then(|v| v.as_boolean());
         let setup_done = get("SetupDone", Some("com.apple.purplebuddy")).await.and_then(|v| v.as_boolean());
         let cap = get("TotalDataCapacity", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
         let free = get("TotalDataAvailable", Some("com.apple.disk_usage")).await.and_then(|v| v.as_unsigned_integer());
         let wifi_sync =
             get("EnableWifiConnections", Some("com.apple.mobile.wireless_lockdown")).await.and_then(|v| v.as_boolean());
         let used = cap.zip(free).map(|(c, f)| c.saturating_sub(f));
-        Ok(State { name, version, will_encrypt, find_my, passcode, setup_done, used, wifi_sync })
+        Ok(State { name, version, will_encrypt, find_my, locked, setup_done, used, wifi_sync })
     }
 }
 
@@ -707,6 +740,20 @@ mod tests {
     use idevice::usbmuxd::Connection;
 
     #[test]
+    fn check_explains_a_locked_device() {
+        let reply = |desc: &str| {
+            let mut d = plist::Dictionary::new();
+            d.insert("ErrorCode".into(), 24.into());
+            d.insert("ErrorDescription".into(), desc.into());
+            check(Some(d)).unwrap_err().to_string()
+        };
+        let locked = reply("open error: Operation not permitted (1)");
+        assert!(locked.starts_with("device error 24: open error"), "{locked}");
+        assert!(locked.contains("Unlock the device"), "{locked}");
+        assert_eq!(reply("disk full"), "device error 24: disk full");
+    }
+
+    #[test]
     fn state_word_says_unknown() {
         assert_eq!([Some(true), Some(false), None].map(state_word), ["yes", "no", "unknown"]);
     }
@@ -787,6 +834,12 @@ mod tests {
         assert_eq!(summary(Some(&st(true)), 12_300_000_000), "full backup, 12.3 GB received");
         assert_eq!(summary(Some(&st(false)), 85_000_000), "incremental backup, 85 MB received");
         assert_eq!(summary(None, 0), "backup, 0 MB received");
+    }
+
+    #[test]
+    fn choose_none_says_how() {
+        let e = choose(vec![], None, false).unwrap_err().to_string();
+        assert!(e.contains("cable") && e.contains("unlock"), "{e}");
     }
 
     #[test]

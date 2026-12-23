@@ -366,7 +366,7 @@ ibt devices [--query]
 Lists the connected devices with their UDID, name and USB link speed.
 
 `--query`
-: Also reads the iOS version, the encryption state, Find My, the passcode, the setup state and whether Wi-Fi backups are on.
+: Also reads the iOS version, the encryption state, Find My, whether the device is locked, the setup state and whether Wi-Fi backups are on.
 
 ### backup
 

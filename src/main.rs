@@ -126,7 +126,7 @@ enum Cmd {
     },
     /// List connected devices with UDID, name and USB link speed.
     Devices {
-        /// Also read the iOS version, encryption, Find My, passcode, Wi-Fi backups and setup state.
+        /// Also read the iOS version, encryption, Find My, lock state, Wi-Fi backups and setup state.
         #[arg(long)]
         query: bool,
     },

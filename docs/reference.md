@@ -683,7 +683,7 @@ A file that is not in the backup is missing. A file that cannot be read or decry
 
 ```sh
 ibt devices                                      # UDID, name, USB link speed
-ibt devices --query                              # also iOS version, encryption, Find My, passcode, setup, Wi-Fi backups
+ibt devices --query                              # also iOS version, encryption, Find My, lock state, setup, Wi-Fi backups
 ibt backup /Volumes/External/backups             # writes /Volumes/External/backups/<UDID>
 ibt backup /Volumes/External/backups --wifi      # over Wi-Fi, also when the cable is in
 ibt restore /Volumes/External/backups/<UDID>.clean
@@ -718,7 +718,7 @@ If the backup folder already exists, the device updates it in place (an incremen
 2. It waits until the device restarts in Setup, and pairs with it again. The erase deletes the "Trust This Computer" pairing.
 3. It sends the backup, and tells the device to remove files that are not in the backup. The device reboots when it finishes.
 
-If the device already waits in Setup after an erase, `restore` skips step 1. `ibt devices --query` shows `passcode` and `setup done` for each device.
+If the device already waits in Setup after an erase, `restore` skips step 1. `ibt devices --query` shows `locked` and `setup done` for each device.
 
 After the restore, sign in to Settings → [your name] → Media & Purchases. Until you do, iOS does not download your apps. If they still do not download, get them from App Store → Purchased → "Not on this iPhone". Each app gets its restored data when it installs.
 
