@@ -47,7 +47,7 @@
 - Password: `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else a prompt. The user runs every command that needs the backup password. Never ask for it, read it or log it.
 - Real data: `/Volumes/ibt-vault/<device>-<date>` (an extract in the vault). Check counts, schemas and value ranges only, with `sqlite3 -readonly "file:<db>?immutable=1"`. Never print rows, names, numbers or secrets. To check exporter output, print shapes and counts only.
 - Style: minimal code (reuse, std, existing deps first). Comments say why. Docs and user replies use plain, short STE-style sentences.
-- Release: `.github/workflows/release.yml`. Cargo.toml holds `MAJOR.MINOR.0-dev`. The workflow drops the suffix and takes the next patch (highest tag + 1, `.github/next-version.sh`). To start a new series, change it, for example to `0.5.0-dev`. It is `0.4.0-dev` now.
+- Release: `.github/workflows/release.yml`. Cargo.toml holds `MAJOR.MINOR.0-dev`. The workflow drops the suffix and takes the next patch (highest tag + 1, `.github/next-version.sh`). To start a new series, change it, for example to `0.6.0-dev`. It is `0.5.0-dev` now.
 
 ## Open threads
 
