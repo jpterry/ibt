@@ -20,9 +20,11 @@ mod detect;
 mod device;
 mod du;
 mod export;
+mod iokit;
 mod keybag;
 mod repack;
 mod scan;
+mod session;
 mod source;
 
 /// Manifest.db flag values for each entry kind.
@@ -126,12 +128,13 @@ enum Cmd {
     },
     /// List connected devices with UDID, name and USB link speed.
     Devices {
-        /// Also read the iOS version, encryption, Find My, passcode and setup state.
+        /// Also read the iOS version, encryption, Find My, lock state, Wi-Fi backups and setup state.
         #[arg(long)]
         query: bool,
     },
-    /// Make a full encrypted backup into ROOT/<UDID>/ (no Finder needed). Stops if backup
-    /// encryption is off on the device.
+    /// Make an encrypted backup into ROOT/<UDID>/ (no Finder needed). The device decides if it
+    /// is full or incremental. Turns on backup encryption first (asks for a new backup
+    /// password) when it is off.
     Backup {
         /// Folder that holds the backup folders. The backup goes into ROOT/<UDID>.
         root: PathBuf,
@@ -140,8 +143,14 @@ enum Cmd {
         udid: Option<String>,
         /// Back up anyway when encryption is off. The backup leaves out passwords,
         /// Health and more, and repack cannot use it.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         allow_unencrypted: bool,
+        /// Back up over Wi-Fi, also when the cable is in.
+        #[arg(long)]
+        wifi: bool,
+        /// Skip the check at the end, and its password prompt. Run `ibt verify` later instead.
+        #[arg(long)]
+        no_verify: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -276,22 +285,35 @@ fn main() -> Result<()> {
             ensure!(rt()?.block_on(device::doctor(path.as_deref()))?, "doctor found problems");
             return Ok(());
         }
-        Cmd::Backup { root, udid, allow_unencrypted } => {
-            let (dir, encrypted) = rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted))?;
+        Cmd::Backup { root, udid, allow_unencrypted, wifi, no_verify } => {
+            // Held through the check at the end too.
+            let _awake = iokit::keep_awake();
+            let ask = || new_password(|p| rpassword::prompt_password(p));
+            let (dir, encrypted, set) =
+                rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted, *wifi, &ask))?;
             if !encrypted {
+                return Ok(());
+            }
+            if *no_verify {
+                println!("not verified; run: ibt -b '{}' verify", dir.display());
                 return Ok(());
             }
             // Catch a wrong or forgotten password now, not halfway through a restore.
             // Prompt only on a terminal: a script would block on stdin.
-            if stored_password().is_none() && !io::stdin().is_terminal() {
-                println!("set IBT_PASSWORD or IBT_PASSWORD_FILE to check the password after backup");
+            if set.is_none() && stored_password().is_none() && !io::stdin().is_terminal() {
+                println!("not verified; set IBT_PASSWORD or IBT_PASSWORD_FILE to verify after backup");
                 return Ok(());
             }
-            let b = open_backup(&dir, &password()?)?;
+            let pw = match set {
+                Some(p) => p,
+                None => password()?,
+            };
+            let b = open_backup(&dir, &pw)?;
             return verify(&b, &dir);
         }
         Cmd::Restore { dir, udid } => {
             require_backup(dir, "restore")?;
+            let _awake = iokit::keep_awake();
             let pw = password()?;
             // The device is erased before the restore starts. Catch a wrong password or an
             // incomplete backup now, while the device still holds its data.
@@ -757,6 +779,15 @@ fn password() -> Result<String> {
     stored_password().unwrap_or_else(|| Ok(rpassword::prompt_password("Backup password: ")?))
 }
 
+/// Ask twice for a new backup password. `read` shows the prompt and returns the answer.
+fn new_password(mut read: impl FnMut(&str) -> io::Result<String>) -> Result<String> {
+    let a = read("New backup password: ")?;
+    let b = read("Again: ")?;
+    ensure!(a == b, "the two passwords do not match. Run ibt backup again.");
+    ensure!(!a.is_empty(), "the password is empty. Run ibt backup again and type a password.");
+    Ok(a)
+}
+
 fn open_backup(dir: &Path, pw: &str) -> Result<Backup> {
     Backup::open(dir, &Authentication::Password(pw.to_string())).context("open backup")
 }
@@ -878,6 +909,28 @@ pub fn human(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backup_takes_no_verify() {
+        use clap::Parser;
+        let no_verify = |args: &[&str]| match super::Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(super::Cmd::Backup { no_verify, .. }) => no_verify,
+            _ => panic!("not a backup command"),
+        };
+        assert!(!no_verify(&["ibt", "backup", "/x"]), "the check is the default");
+        assert!(no_verify(&["ibt", "backup", "/x", "--no-verify"]));
+    }
+
+    #[test]
+    fn new_password_checks_both_answers() {
+        let ask = |a: [&str; 2]| {
+            let mut it = a.into_iter().map(String::from);
+            super::new_password(|_| Ok(it.next().unwrap()))
+        };
+        assert_eq!(ask(["pw", "pw"]).unwrap(), "pw");
+        assert!(ask(["a", "b"]).unwrap_err().to_string().contains("do not match"));
+        assert!(ask(["", ""]).unwrap_err().to_string().contains("empty"));
+    }
+
     #[test]
     fn human_sizes() {
         assert_eq!(super::human(0), "0 B");

@@ -16,3 +16,7 @@ index.tsv
 
 # Claude Code local state (agent worktrees, settings)
 .claude/
+
+# Plans and specs from the superpowers skills: local working notes
+/docs/superpowers/
+/.superpowers/

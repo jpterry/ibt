@@ -107,8 +107,7 @@ pub(super) fn table_html(mergeable: &[u8]) -> Option<String> {
         .entries
         .iter()
         .filter_map(|e| field(field(field(field(e, 13)?, 3)?, 2)?, 4))
-        .filter(|s| s.starts_with(b"CRTableColumnDirection"))
-        .last()
+        .rfind(|s| s.starts_with(b"CRTableColumnDirection"))
         == Some(RTL);
     // cellColumns: column → dictionary of row → cell entry with a Note (10), its text (2).
     let mut grid = HashMap::new();

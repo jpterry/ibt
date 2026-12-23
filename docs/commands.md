@@ -348,8 +348,9 @@ Checks the connected devices and a backup folder before you start. It finds the 
 | Finding | Level |
 |---|---|
 | Find My is on | warning |
-| Backup encryption is off | warning |
+| Backup encryption is off | warning (`backup` asks for one on a terminal) |
 | The link is Wi-Fi only, or USB 2 or slower | warning |
+| Wi-Fi backups are off | note |
 | Free space is less than the device data + 10% | warning |
 | ibt cannot read the folder (give Terminal Full Disk Access) | error |
 | The folder is not on APFS, or a test clone fails | error |
@@ -365,17 +366,21 @@ ibt devices [--query]
 Lists the connected devices with their UDID, name and USB link speed.
 
 `--query`
-: Also reads the iOS version, the encryption state, Find My, the passcode and the setup state.
+: Also reads the iOS version, the encryption state, Find My, whether the device is locked, the setup state and whether Wi-Fi backups are on.
 
 ### backup
 
 ```
-ibt backup ROOT [--udid UDID] [--allow-unencrypted]
+ibt backup ROOT [--udid UDID] [--wifi] [--no-verify]
 ```
 
-Makes a full encrypted backup into `ROOT/<UDID>/`. The device keeps the password, so the backup itself does not need it.
+Makes an encrypted backup into `ROOT/<UDID>/`. The first backup is full. After that, the device sends only the files that changed.
+
+`backup` uses USB when the cable is in, else Wi-Fi. If necessary, it pairs with the device and turns on backup encryption, for which it asks for a new password twice. Without a terminal, it stops when encryption is off. iOS asks for the passcode on the device before each backup.
 
 At the end, `backup` opens the new backup with the password and runs `verify`. It takes the password from `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else from a prompt. If neither variable is set and there is no terminal, for example in a script, `backup` skips this check and prints a note.
+
+After a USB backup with Wi-Fi backups off, `backup` asks if you want to turn them on (terminal only).
 
 `ROOT`
 : The folder that holds the backup folders.
@@ -386,10 +391,13 @@ At the end, `backup` opens the new backup with the password and runs `verify`. I
 `--udid UDID`
 : The device to back up. It is necessary if more than one device is connected. The error message lists the UDIDs.
 
-`--allow-unencrypted`
-: Backs up when encryption is off. The backup then has no saved passwords, Health data and more. `repack` cannot use it.
+`--wifi`
+: Back up over Wi-Fi, also when the cable is in. Wi-Fi backups must be on. `backup` offers to turn them on.
 
-If `ROOT/<UDID>` exists, the device updates it. `backup` first clones it to `<UDID>.prev`. If the run succeeds, `backup` deletes `.prev`. If the run fails, `backup` puts `.prev` back. If a run is interrupted, `.prev` stays, and the next `backup` does not start until you check it.
+`--no-verify`
+: Skip the check at the end. `backup` then does not ask for the backup password, except to set a new one when encryption is off. Run `ibt -b DIR verify` later to check the backup.
+
+If a run fails or you press Ctrl-C, `backup` puts the previous backup back. If the Mac crashes, the previous backup stays in `<UDID>.prev`, and the next `backup` does not start until you check it. See [If a backup stops](reference.md#if-a-backup-stops).
 
 ### restore
 
@@ -399,7 +407,7 @@ ibt restore DIR [--udid UDID]
 
 Warning: `restore` erases the device.
 
-Restores a backup folder onto the device. It asks for the backup password and runs `verify` before it touches the device. Then it asks you to type the device name. Find My must be off.
+Restores a backup folder onto the device. It refuses a backup that the device did not finish. It asks for the backup password and runs `verify` before it touches the device. Then it asks you to type the device name. Find My must be off.
 
 `DIR`
 : The backup folder to restore.
@@ -414,6 +422,6 @@ The steps:
 
 1. `restore` erases the device, because iOS refuses a restore to a device with a passcode (error 208). If the device already waits in Setup, `restore` skips this step.
 2. It waits for the device to start in Setup. Then it pairs with the device again.
-3. It sends the backup and removes files that are not in the backup. The device restarts.
+3. It sends the app list and the backup, and removes files that are not in the backup. The device restarts.
 
 After the restore, sign in to Media & Purchases in Settings. iOS does not download your apps until you do.

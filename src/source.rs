@@ -51,7 +51,7 @@ impl<'a> Source<'a> {
                 kind: crate::kind(e.flags),
                 size: e.metadata.size,
                 file_id: e.file_id.clone(),
-                class: Some(e.metadata.protection_class.into()),
+                class: Some(e.metadata.protection_class),
             })
             .collect();
         let files = raw.into_iter().filter(|e| e.flags == FLAG_FILE).map(|e| (crate::name(&e), e)).collect();
@@ -258,7 +258,7 @@ mod tests {
         let path = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
         // SAFETY: zeroed attrlist is valid; buf is large enough for length + one off_t.
         let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
-        al.bitmapcount = libc::ATTR_BIT_MAP_COUNT as u16;
+        al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
         al.forkattr = ATTR_CMNEXT_PRIVATESIZE;
         let mut buf = [0u8; 16];
         let rc = unsafe {

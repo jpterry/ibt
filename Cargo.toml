@@ -1,6 +1,6 @@
 [package]
 name = "ibt"
-version = "0.4.0-dev"
+version = "0.5.0-dev"
 edition = "2024"
 description = "Decrypt, export, clean and repack encrypted iOS backups"
 license = "GPL-3.0-or-later"
@@ -12,20 +12,22 @@ anyhow = "1.0.105"
 base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+core-foundation-sys = "0.8"
 crabapple = "0.4.8"
 flate2 = "1"
-idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair"] }
+idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair", "afc", "installation_proxy", "notification_proxy"] }
 imessage-database = "5.0.1"
 libc = "0.2.191"
 memchr = "2.8.3"
 minijinja = { version = "3", features = ["serde"] }
 plist = "1.10"
-rpassword = "7.5.5"
+# 7.5 turns line mode off, and then terminals do not show their secure input lock.
+rpassword = "~7.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "signal"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
