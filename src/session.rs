@@ -40,10 +40,10 @@ pub async fn lock<'a>(p: &UsbmuxdProvider, afc: &'a mut AfcClient) -> Result<Opt
                 return Ok(Some(file));
             }
             Err(IdeviceError::Afc(AfcError::OpWouldBlock)) => tokio::time::sleep(Duration::from_millis(200)).await,
-            Err(e) => bail!("lock the device for a backup: {e}. Unlock the device, then run ibt backup again."),
+            Err(e) => bail!("could not get the sync lock: {e} (unlock the device and retry)"),
         }
     }
-    bail!("another program syncs or backs up this device. Stop it (look in Finder), then run ibt backup again.")
+    bail!("device is busy with another sync or backup (check Finder)")
 }
 
 /// Tell the device that the sync is over.
@@ -71,8 +71,8 @@ pub async fn watch(p: &UsbmuxdProvider) {
         loop {
             match np.receive_notification().await?.as_str() {
                 CANCEL => return Ok::<_, IdeviceError>(()),
-                ASKS => eprintln!("{clear}The device asks for its passcode now. Enter it on the device."),
-                ASKED => eprintln!("{clear}The passcode question is closed. The device prepares the backup."),
+                ASKS => eprintln!("{clear}enter passcode on device"),
+                ASKED => eprintln!("{clear}waiting for device..."),
                 _ => {}
             }
         }

@@ -254,7 +254,7 @@ pub async fn backup(
             );
             let pw = new_password()?;
             // The call below blocks until the device answers.
-            println!("Confirm with your passcode on the device.");
+            println!("enter passcode on device to turn on encryption");
             let mut mb = backup_service(&provider).await.context("start backup service")?;
             mb.change_password_from_path(root, None, Some(&pw), &Progress::new())
                 .await
@@ -262,7 +262,7 @@ pub async fn backup(
             s = State::read(&provider).await?;
             ensure!(
                 s.will_encrypt == Some(true),
-                "encryption is still off. Enter the passcode on the device, then run ibt backup again."
+                "encryption is still off; retry and enter the passcode on the device"
             );
             set_here = Some(pw);
         }
@@ -274,9 +274,9 @@ pub async fn backup(
         let speed = crate::iokit::link_speed(&provider.udid);
         println!("link: {}", speed.map_or_else(|| "USB".to_string(), speed_label));
     } else {
-        println!("link: Wi-Fi (slower than USB)");
+        println!("link: Wi-Fi");
     }
-    println!("previous backup: {}", if snapshot { "yes (incremental if the device agrees)" } else { "none (full)" });
+    println!("previous backup: {}", if snapshot { "yes" } else { "none" });
     // Before the clone: from here on, a stopped run must put the previous backup back.
     let (mut int, mut term, mut hup) =
         (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?, signal(SignalKind::hangup())?);
@@ -285,15 +285,14 @@ pub async fn backup(
     }
 
     // iOS 16.1 and later ask before every backup, and refuse it after about a minute.
-    println!("Look at the device: enter the passcode when it asks. iOS asks before each backup.");
-    println!("Then the device prepares the backup. That can take some minutes.");
+    println!("waiting for device (it may ask for the passcode)...");
     let delegate = Progress::new();
     let run = async {
         let mut afc = AfcClient::connect(&provider).await.context("open the device's files")?;
         std::fs::create_dir_all(&dir)?;
         match crate::session::info_plist(&provider, &mut afc, new_host_id()).await {
             Ok(info) => plist::to_file_xml(dir.join("Info.plist"), &info)?,
-            Err(e) => eprintln!("warning: no Info.plist ({:#}). Finder may not list this backup.", anyhow!(e)),
+            Err(e) => eprintln!("warning: could not write Info.plist: {:#}", anyhow!(e)),
         }
         // Held until the end of the run.
         let _lock = crate::session::lock(&provider, &mut afc).await?;
@@ -329,16 +328,16 @@ pub async fn backup(
             let _ = std::io::stdin().read_line(&mut line);
             if matches!(line.trim(), "y" | "Y") {
                 match turn_on_wifi_sync(&provider).await {
-                    Ok(()) => println!("Wi-Fi backups on. Next time, unplug the cable or pass --wifi."),
+                    Ok(()) => println!("Wi-Fi backups on; unplug the cable or pass --wifi to use them"),
                     // The backup itself worked, so this must not fail the run.
-                    Err(e) => eprintln!(
-                        "warning: could not turn on Wi-Fi backups ({e}). Unlock the device, or turn it on in Finder."
-                    ),
+                    Err(e) => {
+                        eprintln!("warning: could not turn on Wi-Fi backups: {e} (unlock the device, or use Finder)")
+                    }
                 }
             }
         }
         WifiOffer::Hint => {
-            println!("Wi-Fi backups are off. Run ibt backup on a terminal over USB to turn them on.")
+            println!("Wi-Fi backups are off; run ibt backup in a terminal over USB to turn them on")
         }
         WifiOffer::Nothing => {}
     }
@@ -364,7 +363,7 @@ fn set_aside(dir: &Path) -> Result<PathBuf> {
 /// Finder can write a .DS_Store during the delete, and that stops it. So try twice.
 fn delete(trash: &Path) {
     if std::fs::remove_dir_all(trash).or_else(|_| std::fs::remove_dir_all(trash)).is_err() {
-        eprintln!("warning: could not delete {}. ibt does not need it. Delete it yourself.", trash.display());
+        eprintln!("warning: could not delete {} (safe to remove)", trash.display());
     }
 }
 
@@ -373,10 +372,7 @@ fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>, delete: impl
     // The library also returns Ok when the device just disconnects.
     let res = res.and_then(|()| {
         let state = snapshot_state(dir);
-        ensure!(
-            state == "finished",
-            "the device did not finish the backup (state: {state}). Unlock the device, then run ibt backup again."
-        );
+        ensure!(state == "finished", "backup did not finish (state: {state}); unlock the device and retry");
         Ok(())
     });
     match (&res, snapshot) {
@@ -388,15 +384,12 @@ fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>, delete: impl
             let back = trash.and_then(|t| Ok(std::fs::rename(prev, dir).map(|()| t)?));
             match back {
                 Ok(trash) => {
-                    eprintln!("backup failed; restored the previous backup in {}", dir.display());
+                    eprintln!("backup failed, previous backup restored: {}", dir.display());
                     if let Some(t) = trash {
                         delete(&t);
                     }
                 }
-                Err(e) => eprintln!(
-                    "warning: your last good backup is in {}. Could not move it back ({e:#}).",
-                    prev.display()
-                ),
+                Err(e) => eprintln!("warning: could not move the previous backup back from {}: {e:#}", prev.display()),
             }
         }
         // An incomplete first backup is useless and could be mistaken for a real one.
@@ -441,7 +434,7 @@ async fn backup_service(p: &UsbmuxdProvider) -> Result<MobileBackup2Client, Idev
 /// restore onto the clean device.
 pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) -> Result<()> {
     let state = snapshot_state(backup_dir);
-    ensure!(state == "finished", "this backup is not complete (state: {state}). Nothing changed. Use another backup.");
+    ensure!(state == "finished", "backup is incomplete (state: {state}); nothing changed");
     let (provider, _) = provider(udid, false).await?;
     let s = State::read(&provider).await?;
     ensure!(
@@ -470,8 +463,7 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     let apps = crate::session::restore_apps(backup_dir);
     if apps.is_none() {
         // Said before the erase, while the device still has its apps.
-        println!("This backup has no app list (Finder backups have none). Apps may not come back by themselves.");
-        println!("Then install them from the App Store. To get a list, stop here and run ibt backup first.");
+        println!("note: this backup has no app list; you may have to reinstall apps from the App Store");
     }
     println!("Keep {} connected and unlocked until it reboots at the end.", s.name);
     print!("Type the device name to continue: ");
@@ -510,7 +502,9 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
         Some(xml) => crate::session::send_apps(&provider, xml)
             .await
             .inspect_err(|e| {
-                eprintln!("warning: could not send the app list ({e}). Install the apps from the App Store.")
+                eprintln!(
+                    "warning: could not send the app list ({e}); you may have to reinstall apps from the App Store"
+                )
             })
             .is_ok(),
         None => false,
@@ -526,9 +520,7 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     crate::session::unlocked(&provider).await;
     if !confirmed {
         // It can also disconnect because it reboots, so this is no proof of a failure.
-        eprintln!(
-            "\nwarning: the device disconnected and did not confirm the restore. Check its data after it starts."
-        );
+        eprintln!("\nwarning: device disconnected before it confirmed the restore; check its data after it reboots");
     }
     println!("\nrestore sent; the device reboots and finishes on its own. Keep it plugged in.");
     println!("Then sign in to Settings > [your name] > Media & Purchases, or apps do not download.");

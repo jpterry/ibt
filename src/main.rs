@@ -295,13 +295,13 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             if *no_verify {
-                println!("not checked. To check it: ibt -b '{}' verify", dir.display());
+                println!("not verified; run: ibt -b '{}' verify", dir.display());
                 return Ok(());
             }
             // Catch a wrong or forgotten password now, not halfway through a restore.
             // Prompt only on a terminal: a script would block on stdin.
             if set.is_none() && stored_password().is_none() && !io::stdin().is_terminal() {
-                println!("set IBT_PASSWORD or IBT_PASSWORD_FILE to check the password after backup");
+                println!("not verified; set IBT_PASSWORD or IBT_PASSWORD_FILE to verify after backup");
                 return Ok(());
             }
             let pw = match set {
