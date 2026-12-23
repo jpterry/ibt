@@ -345,12 +345,17 @@ pub async fn backup(
     Ok((dir, encrypted, set_here))
 }
 
+/// The state that the device wrote in Status.plist: "finished" for a complete backup.
+fn snapshot_state(dir: &Path) -> String {
+    let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
+    status.and_then(|s| s.get("SnapshotState")?.as_string().map(String::from)).unwrap_or_else(|| "unknown".into())
+}
+
 /// Keep or undo a run. Only a backup that the device calls finished replaces the previous one.
 fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>) -> Result<()> {
     // The library also returns Ok when the device just disconnects.
     let res = res.and_then(|()| {
-        let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
-        let state = status.as_ref().and_then(|s| s.get("SnapshotState")?.as_string()).unwrap_or("unknown");
+        let state = snapshot_state(dir);
         ensure!(
             state == "finished",
             "the device did not finish the backup (state: {state}). Unlock the device, then run ibt backup again."
@@ -407,6 +412,8 @@ async fn backup_service(p: &UsbmuxdProvider) -> Result<MobileBackup2Client, Idev
 /// Restore `backup_dir` onto the device, like Finder's "Restore Backup": erase first, then
 /// restore onto the clean device.
 pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) -> Result<()> {
+    let state = snapshot_state(backup_dir);
+    ensure!(state == "finished", "this backup is not complete (state: {state}). Nothing changed. Use another backup.");
     let (provider, _) = provider(udid, false).await?;
     let s = State::read(&provider).await?;
     ensure!(
@@ -446,7 +453,7 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     ensure!(typed.trim() == s.name, "name did not match; nothing changed");
 
     let provider = if erase {
-        let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+        let mut mb = backup_service(&provider).await.context("start backup service")?;
         // The device drops the connection when it reboots to erase, so an I/O error here is normal.
         if let Err(e) = mb.erase_device_from_path(root, &Progress::new()).await {
             eprintln!("(erase request ended with: {e}; normal when the device reboots)");
@@ -464,9 +471,14 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
         .with_reboot(true)
         .with_password(password);
     let delegate = Progress::new();
-    let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
+    let mut mb = backup_service(&provider).await.context("start backup service")?;
+    // The device is erased by now, so from here on only the restore itself may fail the run.
+    let mut afc = AfcClient::connect(&provider).await.ok();
+    let _lock = match &mut afc {
+        Some(afc) => crate::session::lock(&provider, afc).await.ok().flatten(),
+        None => None,
+    };
     let sent = match &apps {
-        // The device is erased by now, so a missing list must not stop the restore of its data.
         Some(xml) => crate::session::send_apps(&provider, xml)
             .await
             .inspect_err(|e| {
@@ -476,11 +488,19 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
         None => false,
     };
     let res = mb.restore_from_path(root, Some(source), Some(opts), &delegate).await;
+    let confirmed = matches!(&res, Ok(Some(_)));
     if let Err(e) = res.map_err(anyhow::Error::from).and_then(check) {
         if sent {
             crate::session::remove_apps(&provider).await;
         }
         return Err(e);
+    }
+    crate::session::unlocked(&provider).await;
+    if !confirmed {
+        // It can also disconnect because it reboots, so this is no proof of a failure.
+        eprintln!(
+            "\nwarning: the device disconnected and did not confirm the restore. Check its data after it starts."
+        );
     }
     println!("\nrestore sent; the device reboots and finishes on its own. Keep it plugged in.");
     println!("Then sign in to Settings > [your name] > Media & Purchases, or apps do not download.");
@@ -732,6 +752,22 @@ impl Progress {
     }
 }
 
+/// Copy what is in `src` into `dst`, and keep what else is in `dst`.
+fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to)?;
+        } else {
+            // On APFS, this clones.
+            std::fs::copy(e.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
 type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl BackupDelegate for Progress {
@@ -751,10 +787,22 @@ impl BackupDelegate for Progress {
         self.fs.remove(path)
     }
     fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> Fut<'a, Result<(), IdeviceError>> {
-        self.fs.rename(from, to)
+        Box::pin(async move {
+            // rename(2) refuses a folder that is not empty, and the device means "replace".
+            if from != to && to.is_dir() && from.exists() {
+                self.fs.remove(to).await?;
+            }
+            self.fs.rename(from, to).await
+        })
     }
     fn copy<'a>(&'a self, src: &'a Path, dst: &'a Path) -> Fut<'a, Result<(), IdeviceError>> {
-        self.fs.copy(src, dst)
+        Box::pin(async move {
+            if !src.is_dir() {
+                return self.fs.copy(src, dst).await;
+            }
+            // FsBackupDelegate makes only the empty folder.
+            copy_dir(src, dst).map_err(|e| IdeviceError::InternalError(format!("{e:#}")))
+        })
     }
     fn exists<'a>(&'a self, path: &'a Path) -> Fut<'a, bool> {
         self.fs.exists(path)
@@ -829,6 +877,32 @@ mod tests {
         let (root, dir, prev) = run_dirs("error", "uploading", true);
         assert_eq!(settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped"))).unwrap_err().to_string(), "stopped");
         assert!(dir.join("good").exists() && !prev.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delegate_moves_and_copies_folders() {
+        let root = std::env::temp_dir().join(format!("ibt-delegate-{}", std::process::id()));
+        let file = |p: &str| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        };
+        let has = |p: &str| root.join(p).exists();
+        let d = Progress::new();
+
+        file("new/a");
+        file("old/b");
+        d.rename(&root.join("new"), &root.join("old")).await.unwrap();
+        assert!(has("old/a") && !has("old/b") && !has("new"));
+        // A bad request must not cost the folder that is there.
+        d.rename(&root.join("missing"), &root.join("old")).await.unwrap_err();
+        assert!(has("old/a"));
+
+        file("src/sub/c");
+        file("dst/keep");
+        d.copy(&root.join("src"), &root.join("dst")).await.unwrap();
+        assert!(has("dst/sub/c") && has("dst/keep") && has("src/sub/c"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

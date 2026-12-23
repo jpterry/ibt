@@ -730,6 +730,8 @@ If the backup folder already exists, the device updates it in place (an incremen
 
 If the device already waits in Setup after an erase, `restore` skips step 1. `ibt devices --query` shows `locked` and `setup done` for each device.
 
+`restore` needs a complete backup: `SnapshotState` in `Status.plist` must be `finished`. If not, it stops before it erases anything.
+
 `restore` also sends the app list of the backup, so that iOS installs the apps again. The list is `Applications` in `Info.plist`. Finder backups (checked on macOS 27) and backups made by ibt before v0.5.0 have no list. Then apps may not come back by themselves. `restore` says so before it erases anything. To add the list, run `ibt backup` again while the device still has its apps.
 
 After the restore, sign in to Settings → [your name] → Media & Purchases. Until you do, iOS does not download your apps. If they still do not download, get them from App Store → Purchased → "Not on this iPhone". Each app gets its restored data when it installs.

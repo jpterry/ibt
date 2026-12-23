@@ -51,6 +51,7 @@
 
 ## Open threads
 
+- `idevicebackup2.c` (libimobiledevice, C) is the checklist for device steps. When a device run fails, compare the steps. ibt follows it except: no app icons in Info.plist, no suspend and resume notifications.
 - Device paths (erase, re-pair, restore wait) are not tested on hardware. Not tested on hardware either: the app list that `restore` sends (RestoreApplications.plist, from `Applications` of Info.plist), the sync lock, the cancel and passcode notifications, Ctrl-C, the `backup` pairing prompt, the encryption setup (password change) and the Wi-Fi backup offer and `--wifi` link. A real-device test suite is planned. It waits until the user has a spare device and a backup to sacrifice. `pack` waits too.
 - Export: not possible for Signal (iOS keeps its database out of backups, and the key is this-device-only) or Telegram (no files in a test backup).
 - Last release: v0.4.1. It added `reminders`, Safari history, opt-in `health` and opt-in `passwords` (with `--app-logins`). No export work is open.
