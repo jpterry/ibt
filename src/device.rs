@@ -280,6 +280,8 @@ pub async fn backup(
         crate::apfs::clone(&dir, &prev)?;
     }
 
+    // iOS 16.1 and later ask before every backup, and refuse it after about a minute.
+    println!("Look at the device: enter the passcode when it asks. iOS asks before each backup.");
     let delegate = Progress::new();
     let res = async {
         let mut mb = backup_service(&provider).await.context("start backup service")?;
@@ -610,8 +612,9 @@ fn check(res: Option<plist::Dictionary>) -> Result<()> {
     {
         let desc = d.get("ErrorDescription").and_then(Value::as_string).unwrap_or("no description");
         // iOS refuses to open protected files, such as Health data, while the device is locked.
-        let hint = if desc.contains("Operation not permitted") {
-            "\nThe device was probably locked. Unlock the device, keep it unlocked and try again."
+        let hint = if desc.contains("Operation not permitted") || desc.contains("Device locked") {
+            "\nThe device was locked, or nobody entered the passcode in time. Unlock the device, try again \
+             and enter the passcode when the device asks."
         } else {
             ""
         };
@@ -750,6 +753,8 @@ mod tests {
         let locked = reply("open error: Operation not permitted (1)");
         assert!(locked.starts_with("device error 24: open error"), "{locked}");
         assert!(locked.contains("Unlock the device"), "{locked}");
+        let refused = reply("Device locked (MBErrorDomain/208)");
+        assert!(refused.contains("enter the passcode"), "{refused}");
         assert_eq!(reply("disk full"), "device error 24: disk full");
     }
 
