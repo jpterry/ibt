@@ -435,8 +435,8 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     let apps = crate::session::restore_apps(backup_dir);
     if apps.is_none() {
         // Said before the erase, while the device still has its apps.
-        red("This backup has no app list, so apps do not come back by themselves. You install each one from the \
-             App Store. To get a list, stop here and run ibt backup again.");
+        println!("This backup has no app list (Finder backups have none). Apps may not come back by themselves.");
+        println!("Then install them from the App Store. To get a list, stop here and run ibt backup first.");
     }
     println!("Keep {} connected and unlocked until it reboots at the end.", s.name);
     print!("Type the device name to continue: ");
