@@ -2125,7 +2125,7 @@ fn export_calls_json() {
         serde_json::from_str(&fs::read_to_string(out.join("calls/calls.json")).unwrap()).unwrap();
     assert_eq!(json["version"], 1);
     let calls = json["calls"].as_array().unwrap();
-    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(|l| parse_csv_line(l)).collect();
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(parse_csv_line).collect();
     assert_eq!(calls.len(), rows.len());
     for (c, r) in calls.iter().zip(&rows) {
         assert_eq!(c["direction"], r[1].as_str());
@@ -2199,7 +2199,7 @@ fn export_voicemail_json() {
         serde_json::from_str(&fs::read_to_string(dir.join("voicemail.json")).unwrap()).unwrap();
     assert_eq!(json["version"], 1);
     let list = json["voicemails"].as_array().unwrap();
-    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(|l| parse_csv_line(l)).collect();
+    let rows: Vec<Vec<String>> = csv.lines().skip(1).map(parse_csv_line).collect();
     assert_eq!(list.len(), rows.len());
     for (v, r) in list.iter().zip(&rows) {
         assert_eq!(v["number"], r[1].as_str());
@@ -3018,8 +3018,12 @@ fn export_index() {
     let foreign = |name: &str, html: Option<&str>, json: Option<&str>| {
         let d = t.0.join(name);
         fs::create_dir_all(&d).unwrap();
-        html.map(|h| fs::write(d.join("index.html"), h).unwrap());
-        json.map(|j| fs::write(d.join("index.json"), j).unwrap());
+        if let Some(h) = html {
+            fs::write(d.join("index.html"), h).unwrap();
+        }
+        if let Some(j) = json {
+            fs::write(d.join("index.json"), j).unwrap();
+        }
         let text = ok(&b, &["export", d.to_str().unwrap(), "calls"]);
         assert!(text.contains("index: not written:"), "{name}: {text}");
         assert_eq!(fs::read_to_string(d.join("index.html")).ok().as_deref(), html, "{name}");

@@ -1,7 +1,7 @@
 //! Voice memos as the audio files plus one CSV list and one JSON list.
 
 use anyhow::Result;
-use chrono::{DateTime, Local, Utc};
+use chrono::Local;
 use rusqlite::types::Value;
 use serde::Serialize;
 
@@ -48,7 +48,7 @@ impl Exporter for VoiceMemos {
         let Some(db) = src.sqlite(self.db())? else { return Ok("not in this backup".into()) };
         let mut q = db.prepare("SELECT Z_PK, ZDATE, ZDURATION, ZCUSTOMLABEL, ZPATH FROM ZCLOUDRECORDING")?;
         let mut rows = q.query([])?;
-        let mut list: Vec<(Option<DateTime<Utc>>, i64, f64, String, Option<String>)> = Vec::new();
+        let mut list = Vec::new();
         while let Some(r) = rows.next()? {
             let v = |i| r.get::<_, Value>(i).unwrap_or(Value::Null);
             let text = |v| match v {
