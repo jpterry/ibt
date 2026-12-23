@@ -1,7 +1,10 @@
 //! What a Mac does around a mobilebackup2 run: Info.plist, the sync lock and the notifications.
 //! The device sends the backup but none of these. The steps follow idevicebackup2.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::{Result, bail};
 use idevice::{
@@ -101,6 +104,36 @@ pub async fn info_plist(p: &UsbmuxdProvider, afc: &mut AfcClient, guid: String) 
     Ok(build_info(&p.udid, guid, SystemTime::now(), f))
 }
 
+/// The app list of a backup, as the file that iOS installs apps from after a restore. `None` when
+/// the backup has no list.
+pub fn restore_apps(backup_dir: &Path) -> Option<Vec<u8>> {
+    let info: Dictionary = plist::from_file(backup_dir.join("Info.plist")).ok()?;
+    let apps = info.get("Applications")?.as_dictionary().filter(|a| !a.is_empty())?;
+    let mut xml = vec![];
+    plist::to_writer_xml(&mut xml, apps).ok()?;
+    Some(xml)
+}
+
+const APPS_DIR: &str = "/iTunesRestore";
+const APPS_FILE: &str = "/iTunesRestore/RestoreApplications.plist";
+
+/// Send the app list. It must be there before the restore starts.
+pub async fn send_apps(p: &UsbmuxdProvider, xml: &[u8]) -> Result<(), IdeviceError> {
+    let mut afc = AfcClient::connect(p).await?;
+    afc.mk_dir(APPS_DIR).await?;
+    let mut file = afc.open(APPS_FILE, AfcFopenMode::Wr).await?;
+    file.write_entire(xml).await?;
+    file.close().await
+}
+
+/// After a failed restore, a list that stays would install apps with no data.
+pub async fn remove_apps(p: &UsbmuxdProvider) {
+    if let Ok(mut afc) = AfcClient::connect(p).await {
+        let _ = afc.remove(APPS_FILE).await;
+        let _ = afc.remove(APPS_DIR).await;
+    }
+}
+
 const ITUNES_FILES: [&str; 11] = [
     "ApertureAlbumPrefs",
     "IC-Info.sidb",
@@ -187,6 +220,23 @@ mod tests {
 
     fn dict(items: &[(&str, &str)]) -> Dictionary {
         items.iter().map(|(k, v)| (k.to_string(), Value::from(*v))).collect()
+    }
+
+    #[test]
+    fn restore_apps_is_the_applications_dictionary() {
+        let dir = std::env::temp_dir().join(format!("ibt-apps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(restore_apps(&dir), None, "no Info.plist");
+        let write = |apps: Dictionary| {
+            let info = Dictionary::from_iter([("Applications".to_string(), Value::Dictionary(apps))]);
+            plist::to_file_xml(dir.join("Info.plist"), &info).unwrap();
+        };
+        write(Dictionary::new());
+        assert_eq!(restore_apps(&dir), None, "empty list");
+        let apps = Dictionary::from_iter([("com.example.a".to_string(), Value::Dictionary(dict(&[("k", "v")])))]);
+        write(apps.clone());
+        assert_eq!(plist::from_bytes::<Dictionary>(&restore_apps(&dir).unwrap()).unwrap(), apps);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

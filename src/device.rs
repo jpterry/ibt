@@ -432,6 +432,12 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     } else {
         println!("{} is already erased. This restores {} onto it.", s.name, backup_dir.display());
     }
+    let apps = crate::session::restore_apps(backup_dir);
+    if apps.is_none() {
+        // Said before the erase, while the device still has its apps.
+        red("This backup has no app list, so apps do not come back by themselves. You install each one from the \
+             App Store. To get a list, stop here and run ibt backup again.");
+    }
     println!("Keep {} connected and unlocked until it reboots at the end.", s.name);
     print!("Type the device name to continue: ");
     std::io::stdout().flush()?;
@@ -459,8 +465,23 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
         .with_password(password);
     let delegate = Progress::new();
     let mut mb = MobileBackup2Client::connect(&provider).await.context("start backup service")?;
-    let res = mb.restore_from_path(root, Some(source), Some(opts), &delegate).await?;
-    check(res)?;
+    let sent = match &apps {
+        // The device is erased by now, so a missing list must not stop the restore of its data.
+        Some(xml) => crate::session::send_apps(&provider, xml)
+            .await
+            .inspect_err(|e| {
+                eprintln!("warning: could not send the app list ({e}). Install the apps from the App Store.")
+            })
+            .is_ok(),
+        None => false,
+    };
+    let res = mb.restore_from_path(root, Some(source), Some(opts), &delegate).await;
+    if let Err(e) = res.map_err(anyhow::Error::from).and_then(check) {
+        if sent {
+            crate::session::remove_apps(&provider).await;
+        }
+        return Err(e);
+    }
     println!("\nrestore sent; the device reboots and finishes on its own. Keep it plugged in.");
     println!("Then sign in to Settings > [your name] > Media & Purchases, or apps do not download.");
     Ok(())
