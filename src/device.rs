@@ -51,14 +51,19 @@ pub async fn devices(query: bool) -> Result<()> {
                 }
             };
             println!("  iOS:         {}", s.version);
-            println!("  encrypted:   {:?}", s.will_encrypt);
-            println!("  Find My on:  {:?}", s.find_my);
-            println!("  passcode:    {:?}", s.passcode);
-            println!("  setup done:  {:?}", s.setup_done);
-            println!("  Wi-Fi sync:  {:?}", s.wifi_sync);
+            println!("  encrypted:   {}", state_word(s.will_encrypt));
+            println!("  Find My on:  {}", state_word(s.find_my));
+            println!("  passcode:    {}", state_word(s.passcode));
+            println!("  setup done:  {}", state_word(s.setup_done));
+            println!("  Wi-Fi sync:  {}", state_word(s.wifi_sync));
         }
     }
     Ok(())
+}
+
+/// The device does not answer every query, and "no" would hide that.
+fn state_word(v: Option<bool>) -> &'static str {
+    v.map_or("unknown", crate::export::yes_no)
 }
 
 /// Report anything that would make backup, repack or restore fail or crawl.
@@ -700,6 +705,11 @@ impl BackupDelegate for Progress {
 mod tests {
     use super::*;
     use idevice::usbmuxd::Connection;
+
+    #[test]
+    fn state_word_says_unknown() {
+        assert_eq!([Some(true), Some(false), None].map(state_word), ["yes", "no", "unknown"]);
+    }
 
     #[test]
     fn encrypt_step_decides() {
