@@ -310,7 +310,7 @@ pub async fn backup(
     // End the progress line.
     eprintln!();
     crate::session::unlocked(&provider).await;
-    settle(&dir, &prev, snapshot, res)?;
+    settle(&dir, &prev, snapshot, res, delete)?;
     // tokio keeps its handlers for good, and Ctrl-C must work again in the prompts below.
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: restores the default action; no handler of ours runs after it.
@@ -351,24 +351,25 @@ fn snapshot_state(dir: &Path) -> String {
     status.and_then(|s| s.get("SnapshotState")?.as_string().map(String::from)).unwrap_or_else(|| "unknown".into())
 }
 
-/// Delete a backup folder. It gets another name first: a delete takes long and can fail halfway
-/// (Finder writes a .DS_Store, for example), and the old name must be free or complete.
-fn discard(dir: &Path) -> Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
+/// Give a backup folder that is to be deleted another name. The delete takes minutes and can fail
+/// or be stopped halfway, and the old name must never hold half a backup.
+fn set_aside(dir: &Path) -> Result<PathBuf> {
     let mut name = dir.as_os_str().to_owned();
     name.push(format!(".delete-{}", std::process::id()));
     let trash = PathBuf::from(name);
     std::fs::rename(dir, &trash).with_context(|| format!("rename {}", dir.display()))?;
-    if std::fs::remove_dir_all(&trash).or_else(|_| std::fs::remove_dir_all(&trash)).is_err() {
+    Ok(trash)
+}
+
+/// Finder can write a .DS_Store during the delete, and that stops it. So try twice.
+fn delete(trash: &Path) {
+    if std::fs::remove_dir_all(trash).or_else(|_| std::fs::remove_dir_all(trash)).is_err() {
         eprintln!("warning: could not delete {}. ibt does not need it. Delete it yourself.", trash.display());
     }
-    Ok(())
 }
 
 /// Keep or undo a run. Only a backup that the device calls finished replaces the previous one.
-fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>) -> Result<()> {
+fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>, delete: impl Fn(&Path)) -> Result<()> {
     // The library also returns Ok when the device just disconnects.
     let res = res.and_then(|()| {
         let state = snapshot_state(dir);
@@ -379,16 +380,24 @@ fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>) -> Result<()
         Ok(())
     });
     match (&res, snapshot) {
-        (Ok(()), true) => discard(prev)?,
+        (Ok(()), true) => delete(&set_aside(prev)?),
         (Ok(()), false) => {}
         (Err(_), true) => {
             // Put the last good backup back.
-            let back = discard(dir).and_then(|()| Ok(std::fs::rename(prev, dir)?));
-            if let Err(e) = back {
-                eprintln!("warning: your last good backup is in {}. Could not move it back ({e:#}).", prev.display());
-                return res;
+            let trash = if dir.exists() { Some(set_aside(dir)) } else { None }.transpose();
+            let back = trash.and_then(|t| Ok(std::fs::rename(prev, dir).map(|()| t)?));
+            match back {
+                Ok(trash) => {
+                    eprintln!("backup failed; restored the previous backup in {}", dir.display());
+                    if let Some(t) = trash {
+                        delete(&t);
+                    }
+                }
+                Err(e) => eprintln!(
+                    "warning: your last good backup is in {}. Could not move it back ({e:#}).",
+                    prev.display()
+                ),
             }
-            eprintln!("backup failed; restored the previous backup in {}", dir.display());
         }
         // An incomplete first backup is useless and could be mistaken for a real one.
         (Err(_), false) => {
@@ -760,6 +769,16 @@ struct Progress {
     /// Time and percentage of the first data. The device first prepares for minutes, and that
     /// time says nothing about the speed.
     first: Mutex<Option<(Instant, f64)>>,
+    /// The last 10% step shown, when stderr is not a terminal. `None` on a terminal.
+    step: Option<Mutex<i64>>,
+}
+
+/// True when the run reached the next 10%. In a log, a line each second hides everything else.
+fn next_step(last: &mut i64, percent: f64) -> bool {
+    let step = (percent / 10.0) as i64;
+    let new = step > *last;
+    *last = step.max(*last);
+    new
 }
 
 impl Progress {
@@ -769,6 +788,7 @@ impl Progress {
             last: Mutex::new(Instant::now()),
             bytes: AtomicU64::new(0),
             first: Mutex::new(None),
+            step: (!std::io::stderr().is_terminal()).then(|| Mutex::new(-1)),
         }
     }
 }
@@ -840,6 +860,13 @@ impl BackupDelegate for Progress {
             return;
         }
         let (since, from) = *self.first.lock().unwrap().get_or_insert((Instant::now(), p.overall_progress.max(0.0)));
+        if let Some(step) = &self.step {
+            if p.overall_progress >= 0.0 && next_step(&mut step.lock().unwrap(), p.overall_progress) {
+                let left = time_left(since.elapsed(), from, p.overall_progress);
+                eprintln!("{:5.1}%  {:.2} GB{left}", p.overall_progress, p.session_bytes_done as f64 / 1e9);
+            }
+            return;
+        }
         let mut last = self.last.lock().unwrap();
         if last.elapsed() < Duration::from_secs(1) {
             return;
@@ -878,7 +905,7 @@ mod tests {
     #[test]
     fn settle_keeps_a_finished_backup() {
         let (root, dir, prev) = run_dirs("finished", "finished", true);
-        settle(&dir, &prev, true, Ok(())).unwrap();
+        settle(&dir, &prev, true, Ok(()), delete).unwrap();
         assert!(dir.join("Status.plist").exists() && !prev.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -887,7 +914,7 @@ mod tests {
     fn settle_restores_the_previous_backup_when_the_device_quit_early() {
         // The library returns Ok when the device disconnects in the middle.
         let (root, dir, prev) = run_dirs("quit", "uploading", true);
-        let e = settle(&dir, &prev, true, Ok(())).unwrap_err().to_string();
+        let e = settle(&dir, &prev, true, Ok(()), delete).unwrap_err().to_string();
         assert!(e.contains("did not finish"), "{e}");
         assert!(dir.join("good").exists() && !prev.exists());
         std::fs::remove_dir_all(root).unwrap();
@@ -896,7 +923,10 @@ mod tests {
     #[test]
     fn settle_restores_the_previous_backup_after_an_error() {
         let (root, dir, prev) = run_dirs("error", "uploading", true);
-        assert_eq!(settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped"))).unwrap_err().to_string(), "stopped");
+        assert_eq!(
+            settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped")), delete).unwrap_err().to_string(),
+            "stopped"
+        );
         assert!(dir.join("good").exists() && !prev.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -911,7 +941,7 @@ mod tests {
         std::fs::create_dir(&stuck).unwrap();
         std::fs::write(stuck.join("f"), "").unwrap();
         std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let e = settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped"))).unwrap_err().to_string();
+        let e = settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped")), delete).unwrap_err().to_string();
         assert_eq!(e, "stopped", "the real error must show");
         assert!(dir.join("good").exists() && !prev.exists());
         for d in std::fs::read_dir(&root).unwrap() {
@@ -921,6 +951,26 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settle_restores_before_the_slow_delete() {
+        let (root, dir, prev) = run_dirs("order", "uploading", true);
+        let deleted = std::cell::Cell::new(false);
+        let _ = settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped")), |t| {
+            assert!(t.exists() && dir.join("good").exists() && !prev.exists(), "a stop here must cost nothing");
+            deleted.set(true);
+        });
+        assert!(deleted.get());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_log_gets_one_line_for_each_10_percent() {
+        let mut last = -1;
+        let shown: Vec<f64> =
+            [0.2, 0.9, 9.9, 10.1, 15.0, 34.0, 39.0, 100.0].into_iter().filter(|p| next_step(&mut last, *p)).collect();
+        assert_eq!(shown, [0.2, 10.1, 34.0, 100.0]);
     }
 
     #[tokio::test]

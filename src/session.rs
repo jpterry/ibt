@@ -2,6 +2,7 @@
 //! The device sends the backup but none of these. The steps follow idevicebackup2.
 
 use std::{
+    io::IsTerminal,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -59,14 +60,16 @@ pub async fn watch(p: &UsbmuxdProvider) {
     const CANCEL: &str = "com.apple.itunes-client.syncCancelRequest";
     const ASKS: &str = "com.apple.LocalAuthentication.ui.presented";
     const ASKED: &str = "com.apple.LocalAuthentication.ui.dismissed";
+    // Over the progress line. A log has none.
+    let clear = if std::io::stderr().is_terminal() { "\r\x1b[K" } else { "" };
     let watch = async {
         let mut np = NotificationProxyClient::connect(p).await?;
         np.observe_notifications(&[CANCEL, ASKS, ASKED]).await?;
         loop {
             match np.receive_notification().await?.as_str() {
                 CANCEL => return Ok::<_, IdeviceError>(()),
-                ASKS => eprintln!("\r\x1b[KThe device asks for its passcode now. Enter it on the device."),
-                ASKED => eprintln!("\r\x1b[KThe passcode question is closed. The device prepares the backup."),
+                ASKS => eprintln!("{clear}The device asks for its passcode now. Enter it on the device."),
+                ASKED => eprintln!("{clear}The passcode question is closed. The device prepares the backup."),
                 _ => {}
             }
         }
