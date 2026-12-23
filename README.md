@@ -5,7 +5,7 @@ Edit, export and restore encrypted iPhone and iPad backups on a Mac.
 - Clean a backup: remove files and settings that survive every restore, such as old jailbreak proxies. Then restore the clean copy.
 - Extract a backup: decrypt your messages, photos and app data into normal files.
 - Export app data: turn messages, contacts, calendars, reminders, calls, voicemail, notes, WhatsApp chats, voice memos, Safari bookmarks and history, Health data and workouts, saved website passwords, and photos into normal files. They open in a browser, a spreadsheet or another app. Every export also writes JSON, and `OUT/index.html` links them all.
-- Back up and restore over USB: write backups straight to an external drive, without Finder.
+- Back up over USB or Wi-Fi, and restore over USB. `ibt` writes backups straight to an external drive, without Finder.
 
 `ibt` never changes a source backup. Copies are APFS clones, so they take seconds and almost no disk space.
 
@@ -80,16 +80,18 @@ ibt -b "$B" export /Volumes/vault/apps contacts  # only contacts
 ibt -b /Volumes/vault/out export /Volumes/vault/out/exports --all   # from an extract folder, beside it
 ```
 
-Back up and restore over USB:
+Back up and restore ([details](docs/reference.md#back-up-and-restore)):
 
 ```sh
 ibt devices                                      # connected devices and link speed
-ibt backup /Volumes/External/backups             # encrypted, incremental, safe to interrupt
+ibt backup /Volumes/External/backups             # encrypted; after the first one, only changed files
 ibt backup /Volumes/External/backups --wifi      # over Wi-Fi, also when the cable is in
-ibt restore /Volumes/External/backups/<UDID>.clean
+ibt restore /Volumes/External/backups/<UDID>.clean   # erases the device first
 ```
 
-`ibt backup` and `ibt restore` are new, and they have not had full tests on real devices. Until they do, use Finder for a device that you care about.
+Use the cable for the first backup. `ibt` then offers to turn on Wi-Fi backups. If a backup stops halfway, `ibt` puts the previous one back.
+
+`ibt backup` was tested on one iPhone (iOS 27.2.1), over USB and Wi-Fi. `ibt restore` is not tested on a real device yet. Until it is, restore with Finder if you care about the device.
 
 ## Docs
 

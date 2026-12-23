@@ -374,9 +374,13 @@ Lists the connected devices with their UDID, name and USB link speed.
 ibt backup ROOT [--udid UDID] [--wifi] [--no-verify]
 ```
 
-Makes an encrypted backup into `ROOT/<UDID>/`. The device decides if it is full or incremental. `backup` pairs with the device if it does not trust this Mac (tap Trust). If encryption is off, it asks for a new backup password twice and sets it. Without a terminal, it stops instead. It uses USB when the cable is in, else Wi-Fi. It prints `link:` before the run, and `full backup` or `incremental backup` with the bytes received after it. After a USB backup with Wi-Fi backups off, it asks if you want to turn them on (terminal only).
+Makes an encrypted backup into `ROOT/<UDID>/`. The first backup is full. After that, the device sends only the files that changed.
+
+`backup` uses USB when the cable is in, else Wi-Fi. If necessary, it pairs with the device and turns on backup encryption, for which it asks for a new password twice. Without a terminal, it stops when encryption is off. iOS asks for the passcode on the device before each backup.
 
 At the end, `backup` opens the new backup with the password and runs `verify`. It takes the password from `IBT_PASSWORD` or `IBT_PASSWORD_FILE`, else from a prompt. If neither variable is set and there is no terminal, for example in a script, `backup` skips this check and prints a note.
+
+After a USB backup with Wi-Fi backups off, `backup` asks if you want to turn them on (terminal only).
 
 `ROOT`
 : The folder that holds the backup folders.
@@ -393,7 +397,7 @@ At the end, `backup` opens the new backup with the password and runs `verify`. I
 `--no-verify`
 : Skip the check at the end. `backup` then does not ask for the backup password, except to set a new one when encryption is off. Run `ibt -b DIR verify` later to check the backup.
 
-If `ROOT/<UDID>` exists, the device updates it. `backup` first clones it to `<UDID>.prev`. If the run succeeds, `backup` deletes `.prev`. If the run fails or you press Ctrl-C, `backup` puts `.prev` back. If the Mac crashes, `.prev` stays, and the next `backup` does not start until you check it.
+If a run fails or you press Ctrl-C, `backup` puts the previous backup back. If the Mac crashes, the previous backup stays in `<UDID>.prev`, and the next `backup` does not start until you check it. See [If a backup stops](reference.md#if-a-backup-stops).
 
 ### restore
 
@@ -403,7 +407,7 @@ ibt restore DIR [--udid UDID]
 
 Warning: `restore` erases the device.
 
-Restores a backup folder onto the device. It asks for the backup password and runs `verify` before it touches the device. Then it asks you to type the device name. Find My must be off.
+Restores a backup folder onto the device. It refuses a backup that the device did not finish. It asks for the backup password and runs `verify` before it touches the device. Then it asks you to type the device name. Find My must be off.
 
 `DIR`
 : The backup folder to restore.
@@ -418,6 +422,6 @@ The steps:
 
 1. `restore` erases the device, because iOS refuses a restore to a device with a passcode (error 208). If the device already waits in Setup, `restore` skips this step.
 2. It waits for the device to start in Setup. Then it pairs with the device again.
-3. It sends the backup and removes files that are not in the backup. The device restarts.
+3. It sends the app list and the backup, and removes files that are not in the backup. The device restarts.
 
 After the restore, sign in to Media & Purchases in Settings. iOS does not download your apps until you do.

@@ -158,7 +158,7 @@ Until then, it shares most of its blocks with the clean copy, so it uses little 
 
 `ibt` talks to the device through the macOS USB service (`/var/run/usbmuxd`). It uses the pairing that "Trust This Computer" made. It needs no symlink and no Full Disk Access. It writes the backup straight to the external drive.
 
-Nobody tested this path on a real restore yet. Until someone does, use Path A for a device that you care about.
+`ibt backup` was tested on one iPhone (iOS 27.2.1). Nobody tested this path on a real restore yet. Until someone does, use Path A for a device that you care about.
 
 ```sh
 ibt doctor "$BK"                          # B0: Find My, encryption, link speed, APFS, clones, free space
@@ -169,7 +169,11 @@ ibt doctor "$BK"                          # B0: Find My, encryption, link speed,
   ```sh
   ibt backup "$BK"                        # writes $BK/$UDID
   ```
-  `backup` only makes encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data and more, so a restore from it loses them. If encryption is off on the device, `backup` on a terminal asks for a new backup password twice and sets it. Keep that password. You need it to restore. If the device does not trust this Mac, tap Trust when `backup` asks. A later `backup` over Wi-Fi works after you answer `y` to the Wi-Fi offer, or when you pass `--wifi`. The device decides if the backup is full or incremental. `backup` prints which at the end.
+  Use the cable for the first backup. If the device does not trust this Mac, tap Trust. When the device asks for its passcode, enter it within about a minute.
+
+  If backup encryption is off, `backup` asks for a new backup password twice and sets it. Keep that password. You need it to restore. Without encryption, a backup leaves out saved passwords, Wi-Fi networks, Health data and more.
+
+  If you used the device after this backup, run `backup` again before B3. The device then sends only what changed. See [Back up and restore](reference.md#back-up-and-restore) for Wi-Fi and for a backup that stops.
 
   When the backup finishes, `ibt` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 - B3. Detect and repack (same as A3).

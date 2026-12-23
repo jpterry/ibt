@@ -677,9 +677,9 @@ The summary line is `<n> photos, <v> videos (<x> missing, <y> failed), <t> delet
 
 A file that is not in the backup is missing. A file that cannot be read or decrypted is failed: stderr gets `photos: asset <id>: <error kind>`, and the export goes on. Both leave `file` empty. If ibt cannot set the modified time of a copied file, stderr gets `photos: asset <id>: set time: <error kind>`. The file is still exported and is not counted as failed.
 
-## Back up and restore over USB
+## Back up and restore
 
-`ibt` talks to devices through the macOS USB service (usbmuxd). It uses the pairing that "Trust This Computer" made. It needs no Finder, no libimobiledevice and no access to `~/Library`, so it can write backups straight to an external drive.
+`ibt` talks to devices through the macOS USB service (usbmuxd), over USB or Wi-Fi. It uses the pairing that "Trust This Computer" made. It needs no Finder, no libimobiledevice and no access to `~/Library`, so it can write backups straight to an external drive.
 
 ```sh
 ibt devices                                      # UDID, name, USB link speed
@@ -691,52 +691,106 @@ ibt restore /Volumes/External/backups/<UDID>.clean
 
 If several devices are connected, add `--udid`. The error message lists the UDIDs.
 
-**Pairing.** If the device does not trust this Mac, `backup` prints `Unlock the device and tap Trust. Enter the passcode if it asks.` Tap Trust. If you tap Don't Trust, `backup` stops and says what to do.
+`backup` was tested on one iPhone with iOS 27.2.1: a full backup over USB and incremental backups over Wi-Fi. `restore`, the pairing and the encryption setup are not tested on a real device yet. Until they are, restore with Finder if you care about the device.
 
-**Encryption.** `backup` makes only encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data, call history and website data. If encryption is off, `backup` on a terminal explains this and asks for a new backup password twice (`New backup password:`, `Again:`). It sets the password. The device then asks for its passcode. Keep the password. If you lose it, you cannot open these backups. Only "Reset All Settings" on the device clears it. If there is no terminal, `backup` stops. `--allow-unencrypted` skips this step and backs up without encryption. It has a warning and is not in `--help`.
+### The first backup
 
-The password does not need to be typed again when the run sets it. Otherwise `backup` does not need it, because the device keeps it.
+1. Connect the cable and unlock the device.
+2. Run `ibt backup ROOT`. The backup goes into `ROOT/<UDID>`.
+3. If the device does not trust this Mac, tap Trust. If you tap Don't Trust, `backup` stops and says what to do.
+4. If backup encryption is off, type a new backup password twice.
+5. When the device asks, enter its passcode.
+6. At the end, type the backup password. `backup` then checks the new backup.
+7. If `backup` offers to turn on Wi-Fi backups, answer `y` to use them.
 
-**Link.** `backup` uses USB when the cable is in, and Wi-Fi when it is not. `--wifi` uses Wi-Fi also when the cable is in. `backup` prints `link: USB`, with the link speed when it knows it, or `link: Wi-Fi`. Wi-Fi needs Wi-Fi backups on the device. See below.
+iOS 16.1 and later ask for the passcode before each backup. Enter it within about a minute, or the backup stops with `Device locked`. The device then prepares the backup, which can take some minutes.
 
-**Full or incremental.** `backup` prints `previous backup: yes` or `previous backup: none`. The device decides. Without a previous backup, the run is always full. When the run ends, `backup` prints one line, for example `incremental backup, 85 MB received` or `full backup, 12.3 GB received`, then `folder: <path>`. On a terminal, a progress line changes each second. Without one, for example in a log, `backup` prints one line for each 10%.
+### Backup encryption
 
-**Passcode.** iOS 16.1 and later ask for the passcode on the device before each backup. Enter it within about a minute, or the backup stops with `Device locked`. A locked device goes to sleep and leaves Wi-Fi after some seconds. Then `backup` finds no device.
+`backup` makes only encrypted backups. An unencrypted backup leaves out saved passwords, Wi-Fi networks, Health data, call history and website data, and `repack` cannot use it.
 
-**Progress.** `backup` shows the percentage, the data so far and an estimate of the time left. The estimate starts 30 seconds after the first data. The device first prepares the backup, which can take some minutes.
+Keep the backup password. If you lose it, you cannot open these backups. Only "Reset All Settings" on the device clears it.
 
-**Finder.** `backup` takes the same lock as a Finder sync. If a sync runs, `backup` waits 10 seconds and then stops. If you cancel on the device, `backup` stops.
+The device keeps the password and encrypts the files itself. `backup` asks for the password only to set it, or to check the backup at the end.
 
-**Info.plist.** `backup` writes this file, as Finder does: device name, iOS version, serial number, phone number and app list. It is not encrypted, also in an encrypted backup.
+If encryption is off and there is no terminal, `backup` stops. The option `--allow-unencrypted` backs up without encryption and prints a warning. `--help` does not list it.
 
-**Sleep.** `backup` and `restore` keep the Mac awake. They cannot do that when you close the lid.
+`Info.plist` is never encrypted. It holds the device name, iOS version, serial number, phone number and app list. Finder lists backups by this file.
 
-**Wi-Fi backups.** After a USB backup, if Wi-Fi backups are off, `backup` on a terminal asks `Turn on Wi-Fi backups for <name>? [y/N]`. `y` turns on the device setting "Show this iPhone when on Wi-Fi". Nothing changes without `y`. Without a terminal, `backup` prints a hint and changes nothing. `ibt devices --query` and `ibt doctor` show the state. If `--wifi` finds no device, run `ibt backup` once over USB and answer `y`. Keep the device unlocked and on the same network as this Mac.
+### Back up over Wi-Fi
 
-When the backup ends, `backup` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything. `--no-verify` skips this check and its password prompt. `restore` always runs the check.
+`backup` uses USB when the cable is in, and Wi-Fi when it is not. `--wifi` uses Wi-Fi also when the cable is in. The `link:` line shows which one it uses.
 
-If the backup folder already exists, the device updates it in place (an incremental backup). `backup` first clones the folder to `<UDID>.prev`:
+The device must have Wi-Fi backups on. This is the setting "Show this iPhone when on Wi-Fi" in Finder. If it is off, `backup` asks `Turn on Wi-Fi backups for <name>? [y/N]` after a backup over USB. Nothing changes without `y`. Without a terminal, `backup` prints a hint and changes nothing. `ibt devices --query` and `ibt doctor` show the state.
 
-- If the run succeeds, `backup` deletes `.prev`. A run succeeds only when the device marks the backup as `finished` in `Status.plist`.
-- If the run fails, or you stop it with Ctrl-C, `backup` puts `.prev` back. A first backup has no `.prev`: `backup` deletes what it has so far.
-- If the Mac crashes or `backup` is killed, `.prev` stays. The next `backup` refuses to start until you check it.
-- A failed first backup deletes its incomplete folder.
+Before you start, unlock the device and connect it to the same network as this Mac. A locked device goes to sleep and leaves Wi-Fi after some seconds, and then `backup` finds no device. You can lock the device after the data starts to move.
 
-`restore` asks for the backup password. Then it runs `verify` on the backup. A wrong password or a missing file stops `restore` here, before it touches the device. Next, `restore` asks you to type the device name. Find My must be off. Then it does what Finder does:
+A locked device protects some files, such as Health data. The pairing on this Mac contains a key that lets a backup read them (the escrow bag). `backup` reads it from macOS and keeps no copy. The key works only after the first unlock since the device started.
 
-1. It erases the device. A device with a passcode cannot take a restore. iOS guards its most protected files (protection class 1, shown as `p1` by `ls -l`) with the passcode. The restore then stops with error 208 ("setting protection class (device locked?)"). An erased device has no passcode.
-2. It waits until the device restarts in Setup, and pairs with it again. The erase deletes the "Trust This Computer" pairing.
-3. It sends the backup, and tells the device to remove files that are not in the backup. The device reboots when it finishes.
+### Full and incremental backups
 
-If the device already waits in Setup after an erase, `restore` skips step 1. `ibt devices --query` shows `locked` and `setup done` for each device.
+The first backup into a folder is full. After that, the device compares its files with the backup and sends only the files that changed. The device decides this, and it can choose a full backup again.
 
-`restore` needs a complete backup: `SnapshotState` in `Status.plist` must be `finished`. If not, it stops before it erases anything.
+iOS sends a changed file as a whole. The databases of Photos and Health are large and change often, so an incremental backup can be several GB, also a few minutes after the last one. On the test iPhone, incremental backups of a 369 GB backup were about 5 GB and took about 15 minutes over Wi-Fi.
 
-`restore` also sends the app list of the backup, so that iOS installs the apps again. The list is `Applications` in `Info.plist`. Finder backups (checked on macOS 27) and backups made by ibt before v0.5.0 have no list. Then apps may not come back by themselves. `restore` says so before it erases anything. To add the list, run `ibt backup` again while the device still has its apps.
+During the run, `backup` shows the percentage, the data so far and the time left. The estimate starts 30 seconds after the first data. Without a terminal, for example in a log, `backup` prints one line for each 10%.
 
-After the restore, sign in to Settings → [your name] → Media & Purchases. Until you do, iOS does not download your apps. If they still do not download, get them from App Store → Purchased → "Not on this iPhone". Each app gets its restored data when it installs.
+The last lines show the result, for example `incremental backup, 4.9 GB received`, and the folder.
 
-`backup` and `restore` are new and not fully tested on real devices yet. Until they are, use Finder for a device that you care about.
+### If a backup stops
+
+Before an incremental backup, `backup` clones the folder to `<UDID>.prev`. A run succeeds only when the device marks the backup as `finished` in `Status.plist`.
+
+| What happens | What `backup` does |
+|---|---|
+| The run succeeds | It deletes `.prev`. |
+| The run fails, you press Ctrl-C, or you cancel on the device | It puts `.prev` back. |
+| A first backup fails | It deletes the incomplete folder. |
+| The Mac crashes, or something kills `backup` | `.prev` stays. The next `backup` does not start until you check it. |
+
+If `.prev` is still there, look for `finished` in its `Status.plist`. If you find it, delete the folder without `.prev` and rename `.prev` to `<UDID>`.
+
+`backup` renames a folder to `<UDID>.delete-<number>` or `<UDID>.prev.delete-<number>` before it deletes it. If such a folder stays behind, you can delete it.
+
+`backup` takes the same lock as a Finder sync. If a sync runs, `backup` waits 10 seconds and then stops. `backup` and `restore` keep the Mac awake, but they cannot do that when you close the lid.
+
+### The check at the end
+
+`backup` opens the new backup with your password and runs [`verify`](#verify-a-backup). This finds a wrong password or a missing file while the device still has its data.
+
+`--no-verify` skips the check and its password prompt. You can run `ibt -b ROOT/<UDID> verify` later.
+
+### Restore
+
+> [!WARNING]
+> `restore` erases the device.
+
+Turn off Find My on the device first. The device refuses a restore while it is on.
+
+Before the erase, `restore` checks these things:
+
+- The backup is complete: `SnapshotState` in `Status.plist` is `finished`.
+- The password is right and no file is missing. `restore` always runs `verify`.
+- You typed the name of the device.
+
+Then it does what Finder does:
+
+1. It erases the device. If the device already waits in Setup after an erase, `restore` skips this step. `ibt devices --query` shows `locked` and `setup done`.
+2. It waits until the device starts in Setup, and pairs with it again. The erase deletes the "Trust This Computer" pairing.
+3. It sends the app list and the backup. The device removes files that are not in the backup, and it reboots at the end.
+
+The erase is necessary because a device with a passcode cannot take a restore. iOS guards its most protected files (protection class 1, shown as `p1` by `ls -l`) with the passcode. The restore then stops with error 208 ("setting protection class (device locked?)"). An erased device has no passcode.
+
+### Apps after a restore
+
+A backup holds the data of your apps. iOS downloads the apps again from the App Store.
+
+1. After the restore, sign in to Settings → [your name] → Media & Purchases. Until you do, iOS does not download your apps.
+2. If apps are still missing, get them from App Store → Purchased → "Not on this iPhone". Each app gets its restored data when it installs.
+
+`restore` sends the app list from `Info.plist` (`Applications`), which tells iOS what to install. This worked with idevicebackup2 on iOS 10. It is not known if iOS 27 still uses the list.
+
+Finder backups (checked on macOS 27) and backups made by ibt before v0.5.0 have no app list. `restore` says so before the erase. To add the list, run `ibt backup` again while the device still has its apps.
 
 ## Verify a backup
 
