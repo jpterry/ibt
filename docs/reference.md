@@ -699,7 +699,7 @@ The password does not need to be typed again when the run sets it. Otherwise `ba
 
 **Link.** `backup` uses USB when the cable is in, and Wi-Fi when it is not. `--wifi` uses Wi-Fi also when the cable is in. `backup` prints `link: USB`, with the link speed when it knows it, or `link: Wi-Fi (slower than USB)`. Wi-Fi needs Wi-Fi backups on the device. See below.
 
-**Full or incremental.** `backup` prints `previous backup: yes (incremental if the device agrees)` or `previous backup: none (full)`. The device decides. When the run ends, `backup` prints one line, for example `incremental backup, 85 MB received` or `full backup, 12.3 GB received`, then `folder: <path>`.
+**Full or incremental.** `backup` prints `previous backup: yes (incremental if the device agrees)` or `previous backup: none (full)`. The device decides. Without a previous backup, the run is always full. When the run ends, `backup` prints one line, for example `incremental backup, 85 MB received` or `full backup, 12.3 GB received`, then `folder: <path>`.
 
 **Passcode.** iOS 16.1 and later ask for the passcode on the device before each backup. Enter it within about a minute, or the backup stops with `Device locked`. A locked device goes to sleep and leaves Wi-Fi after some seconds. Then `backup` finds no device.
 

@@ -317,7 +317,7 @@ pub async fn backup(
         unsafe { libc::signal(sig, libc::SIG_DFL) };
     }
     let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
-    println!("{}", summary(status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
+    println!("{}", summary(snapshot, status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
     println!("folder: {}", dir.display());
     match wifi_offer(usb, s.wifi_sync, terminal) {
         WifiOffer::Ask => {
@@ -716,8 +716,10 @@ impl State {
 }
 
 /// One line about what the run did. `status` is the backup's Status.plist, if readable.
-fn summary(status: Option<&plist::Dictionary>, bytes: u64) -> String {
+fn summary(had_previous: bool, status: Option<&plist::Dictionary>, bytes: u64) -> String {
     let kind = match status.and_then(|d| d.get("IsFullBackup")?.as_boolean()) {
+        // The device can write false for a first backup too.
+        _ if !had_previous => "full backup",
         Some(true) => "full backup",
         Some(false) => "incremental backup",
         None => "backup",
@@ -1012,9 +1014,11 @@ mod tests {
     #[test]
     fn summary_text() {
         let st = |full| plist::Dictionary::from_iter([("IsFullBackup".to_string(), Value::from(full))]);
-        assert_eq!(summary(Some(&st(true)), 12_300_000_000), "full backup, 12.3 GB received");
-        assert_eq!(summary(Some(&st(false)), 85_000_000), "incremental backup, 85 MB received");
-        assert_eq!(summary(None, 0), "backup, 0 MB received");
+        assert_eq!(summary(true, Some(&st(true)), 12_300_000_000), "full backup, 12.3 GB received");
+        assert_eq!(summary(true, Some(&st(false)), 85_000_000), "incremental backup, 85 MB received");
+        assert_eq!(summary(true, None, 0), "backup, 0 MB received");
+        // A first backup of a real device said IsFullBackup = false.
+        assert_eq!(summary(false, Some(&st(false)), 12_300_000_000), "full backup, 12.3 GB received");
     }
 
     #[test]
