@@ -3802,3 +3802,49 @@ fn export_safari_without_history() {
     assert_eq!(list(&out.join("safari")), ["bookmarks.html", "bookmarks.json"]);
     assert!(text.contains("safari: 4 bookmarks in 3 folders, 2 in the Reading List\n"), "{text}");
 }
+
+/// Terminals show their "secure input" lock when the echo is off and line mode is on.
+#[test]
+fn password_prompt_looks_like_one_to_the_terminal() {
+    use std::os::{fd::FromRawFd, unix::process::CommandExt};
+    let dir = std::env::temp_dir().join(format!("ibt-prompt-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Manifest.plist"), "").unwrap();
+    let (mut main, mut sub) = (0, 0);
+    let null = std::ptr::null_mut();
+    // SAFETY: openpty fills both descriptors; each gets one owner below.
+    let (mut term, tty) = unsafe {
+        assert_eq!(libc::openpty(&mut main, &mut sub, null, null.cast(), null.cast()), 0);
+        (fs::File::from_raw_fd(main), fs::File::from_raw_fd(sub))
+    };
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ibt"));
+    cmd.arg("-b").arg(&dir).arg("verify").env_remove("IBT_PASSWORD").env_remove("IBT_PASSWORD_FILE");
+    cmd.stdin(tty.try_clone().unwrap()).stdout(tty.try_clone().unwrap()).stderr(tty.try_clone().unwrap());
+    // SAFETY: only async-signal-safe calls. They make the pty the /dev/tty of the child.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        })
+    };
+    let mut child = cmd.spawn().unwrap();
+    let (mut out, mut buf) = (String::new(), [0; 256]);
+    while !out.contains("password: ") {
+        let n = std::io::Read::read(&mut term, &mut buf).unwrap();
+        out.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    // The prompt can come just before the mode changes.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // SAFETY: tcgetattr fills the zeroed struct.
+    let flags = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        assert_eq!(libc::tcgetattr(main, &mut t), 0);
+        t.c_lflag
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(flags & libc::ECHO, 0, "the password must not show");
+    assert_ne!(flags & libc::ICANON, 0, "line mode must stay on");
+}

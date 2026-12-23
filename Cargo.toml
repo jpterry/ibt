@@ -21,7 +21,8 @@ libc = "0.2.191"
 memchr = "2.8.3"
 minijinja = { version = "3", features = ["serde"] }
 plist = "1.10"
-rpassword = "7.5.5"
+# 7.5 turns line mode off, and then terminals do not show their secure input lock.
+rpassword = "~7.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
