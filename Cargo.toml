@@ -15,7 +15,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 core-foundation-sys = "0.8"
 crabapple = "0.4.8"
 flate2 = "1"
-idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair"] }
+idevice = { version = "0.1.68", features = ["usbmuxd", "mobilebackup2", "pair", "afc", "installation_proxy", "notification_proxy"] }
 imessage-database = "5.0.1"
 libc = "0.2.191"
 memchr = "2.8.3"
@@ -26,7 +26,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "signal"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]

@@ -703,15 +703,23 @@ The password does not need to be typed again when the run sets it. Otherwise `ba
 
 **Passcode.** iOS 16.1 and later ask for the passcode on the device before each backup. Enter it within about a minute, or the backup stops with `Device locked`. A locked device goes to sleep and leaves Wi-Fi after some seconds. Then `backup` finds no device.
 
+**Progress.** `backup` shows the percentage, the data so far and an estimate of the time left. The estimate starts 30 seconds after the first data. The device first prepares the backup, which can take some minutes.
+
+**Finder.** `backup` takes the same lock as a Finder sync. If a sync runs, `backup` waits 10 seconds and then stops. If you cancel on the device, `backup` stops.
+
+**Info.plist.** `backup` writes this file, as Finder does: device name, iOS version, serial number, phone number and app list. It is not encrypted, also in an encrypted backup.
+
+**Sleep.** `backup` and `restore` keep the Mac awake. They cannot do that when you close the lid.
+
 **Wi-Fi backups.** After a USB backup, if Wi-Fi backups are off, `backup` on a terminal asks `Turn on Wi-Fi backups for <name>? [y/N]`. `y` turns on the device setting "Show this iPhone when on Wi-Fi". Nothing changes without `y`. Without a terminal, `backup` prints a hint and changes nothing. `ibt devices --query` and `ibt doctor` show the state. If `--wifi` finds no device, run `ibt backup` once over USB and answer `y`. Keep the device unlocked and on the same network as this Mac.
 
 When the backup ends, `backup` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
 
 If the backup folder already exists, the device updates it in place (an incremental backup). `backup` first clones the folder to `<UDID>.prev`:
 
-- If the run succeeds, `backup` deletes `.prev`.
-- If the run fails, `backup` puts `.prev` back.
-- If a run is interrupted, `.prev` stays. The next `backup` refuses to start until you check it.
+- If the run succeeds, `backup` deletes `.prev`. A run succeeds only when the device marks the backup as `finished` in `Status.plist`.
+- If the run fails, or you stop it with Ctrl-C, `backup` puts `.prev` back. A first backup has no `.prev`: `backup` deletes what it has so far.
+- If the Mac crashes or `backup` is killed, `.prev` stays. The next `backup` refuses to start until you check it.
 - A failed first backup deletes its incomplete folder.
 
 `restore` asks for the backup password. Then it runs `verify` on the backup. A wrong password or a missing file stops `restore` here, before it touches the device. Next, `restore` asks you to type the device name. Find My must be off. Then it does what Finder does:

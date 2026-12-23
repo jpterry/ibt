@@ -390,7 +390,7 @@ At the end, `backup` opens the new backup with the password and runs `verify`. I
 `--wifi`
 : Back up over Wi-Fi, also when the cable is in. Wi-Fi backups must be on. `backup` offers to turn them on.
 
-If `ROOT/<UDID>` exists, the device updates it. `backup` first clones it to `<UDID>.prev`. If the run succeeds, `backup` deletes `.prev`. If the run fails, `backup` puts `.prev` back. If a run is interrupted, `.prev` stays, and the next `backup` does not start until you check it.
+If `ROOT/<UDID>` exists, the device updates it. `backup` first clones it to `<UDID>.prev`. If the run succeeds, `backup` deletes `.prev`. If the run fails or you press Ctrl-C, `backup` puts `.prev` back. If the Mac crashes, `.prev` stays, and the next `backup` does not start until you check it.
 
 ### restore
 

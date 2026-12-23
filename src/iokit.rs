@@ -1,5 +1,4 @@
-//! USB link speed from the I/O Registry, the source of System Information. usbmuxd reports a
-//! `ConnectionSpeed` too, but it can say 480 Mb/s for a device on a 5 Gb/s link.
+//! The two things ibt needs from IOKit: the USB link speed and a hold on idle sleep.
 
 use std::ffi::{CStr, c_char, c_void};
 
@@ -16,10 +15,47 @@ unsafe extern "C" {
     fn IOServiceGetMatchingServices(port: u32, matching: CFDictionaryRef, iter: *mut u32) -> i32;
     fn IOIteratorNext(iter: u32) -> u32;
     fn IOObjectRelease(obj: u32) -> i32;
+    fn IOPMAssertionCreateWithName(kind: CFStringRef, level: u32, name: CFStringRef, id: *mut u32) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
     fn IORegistryEntryCreateCFProperty(entry: u32, key: CFStringRef, alloc: CFAllocatorRef, opts: u32) -> CFTypeRef;
 }
 
-/// Link speed in bits/s of the USB device with this UDID. `None` when it is not on USB or macOS
+/// Keeps the Mac awake until it is dropped. The display can still sleep.
+pub struct Awake(Option<u32>);
+
+/// A Mac that goes to sleep breaks a long backup or restore. Best effort: a refusal is no reason
+/// to stop.
+pub fn keep_awake() -> Awake {
+    let mut id = 0;
+    // SAFETY: both strings are owned here and released once. 255 is kIOPMAssertionLevelOn.
+    let err = unsafe {
+        let kind = cfstr(c"PreventUserIdleSystemSleep");
+        let name = cfstr(c"ibt works with a device");
+        let err = IOPMAssertionCreateWithName(kind, 255, name, &mut id);
+        CFRelease(kind as CFTypeRef);
+        CFRelease(name as CFTypeRef);
+        err
+    };
+    Awake((err == 0).then_some(id))
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        if let Some(id) = self.0 {
+            // SAFETY: the id is ours and is released once.
+            unsafe { IOPMAssertionRelease(id) };
+        }
+    }
+}
+
+/// The caller releases the string.
+unsafe fn cfstr(s: &CStr) -> CFStringRef {
+    unsafe { CFStringCreateWithCString(kCFAllocatorDefault, s.as_ptr(), kCFStringEncodingUTF8) }
+}
+
+/// Link speed in bits/s of the USB device with this UDID, from the I/O Registry, the source of
+/// System Information. usbmuxd has a `ConnectionSpeed` too, but it can say 480 Mb/s for a device
+/// on a 5 Gb/s link. `None` when it is not on USB or macOS
 /// does not know the speed.
 pub fn link_speed(udid: &str) -> Option<u64> {
     let mut iter = 0;
@@ -78,7 +114,7 @@ fn number(dev: u32, key: &CStr) -> Option<u64> {
 fn property<T>(dev: u32, key: &CStr, read: impl FnOnce(CFTypeRef) -> Option<T>) -> Option<T> {
     // SAFETY: both Create calls return an owned reference (or null), released here once.
     unsafe {
-        let k = CFStringCreateWithCString(kCFAllocatorDefault, key.as_ptr(), kCFStringEncodingUTF8);
+        let k = cfstr(key);
         let v = IORegistryEntryCreateCFProperty(dev, k, kCFAllocatorDefault, 0);
         CFRelease(k as CFTypeRef);
         if v.is_null() {
@@ -98,6 +134,21 @@ mod tests {
     fn serial_is_the_udid_without_dash() {
         assert!(is_serial_of("00001234000A1B2C3D4E001E", "00001234-000A1B2C3D4E001E"));
         assert!(!is_serial_of("00001234000A1B2C3D4E001E", "00001234-000A1B2C3D4E001F"));
+    }
+
+    #[test]
+    fn awake_only_while_held() {
+        let held = || {
+            let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+            let mine = format!("pid {}(", std::process::id());
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|l| l.contains(&mine) && l.contains("PreventUserIdleSystemSleep"))
+        };
+        let awake = keep_awake();
+        assert!(held());
+        drop(awake);
+        assert!(!held());
     }
 
     #[test]

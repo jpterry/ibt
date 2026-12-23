@@ -12,9 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use idevice::{
     IdeviceError, IdeviceService,
+    afc::AfcClient,
     lockdown::LockdownClient,
     mobilebackup2::{
         BackupDelegate, BackupProgress, DirEntryInfo, FsBackupDelegate, MobileBackup2Client, RestoreOptions,
@@ -23,6 +24,7 @@ use idevice::{
     usbmuxd::{UsbmuxdAddr, UsbmuxdConnection, UsbmuxdDevice},
 };
 use plist::Value;
+use tokio::signal::unix::{SignalKind, signal};
 
 /// List devices. With `query`, also read backup-relevant state over lockdown.
 pub async fn devices(query: bool) -> Result<()> {
@@ -34,7 +36,7 @@ pub async fn devices(query: bool) -> Result<()> {
     for d in devs {
         let provider = d.to_provider(UsbmuxdAddr::default(), "ibt");
         let usb = matches!(d.connection_type, idevice::usbmuxd::Connection::Usb);
-        let speed = usb.then(|| crate::usb::link_speed(&d.udid)).flatten();
+        let speed = usb.then(|| crate::iokit::link_speed(&d.udid)).flatten();
         let speed = speed.map_or(String::new(), |bps| format!(" {}", speed_label(bps)));
         // DeviceName needs no paired session. A busy or locked device just shows "?".
         let name = match LockdownClient::connect(&provider).await {
@@ -99,7 +101,7 @@ pub async fn doctor(path: Option<&Path>) -> Result<bool> {
             Some(true) => println!("ok    {n}: backup encryption is on"),
             _ => println!("warn  {n}: backup encryption is off; ibt backup asks for one on a terminal"),
         }
-        match (usb, crate::usb::link_speed(&d.udid)) {
+        match (usb, crate::iokit::link_speed(&d.udid)) {
             (false, _) => println!("warn  {n}: connected over Wi-Fi only; plug in a cable"),
             (true, Some(bps)) if bps <= 480_000_000 => {
                 println!("warn  {n}: slow link, {}; a USB 3 cable can be several times faster", speed_label(bps))
@@ -269,41 +271,51 @@ pub async fn backup(
     println!("backing up {} (iOS {}) to {}", s.name, s.version, root.display());
     let snapshot = dir.exists();
     if usb {
-        let speed = crate::usb::link_speed(&provider.udid);
+        let speed = crate::iokit::link_speed(&provider.udid);
         println!("link: {}", speed.map_or_else(|| "USB".to_string(), speed_label));
     } else {
         println!("link: Wi-Fi (slower than USB)");
     }
     println!("previous backup: {}", if snapshot { "yes (incremental if the device agrees)" } else { "none (full)" });
+    // Before the clone: from here on, a stopped run must put the previous backup back.
+    let (mut int, mut term, mut hup) =
+        (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?, signal(SignalKind::hangup())?);
     if snapshot {
         crate::apfs::clone(&dir, &prev)?;
     }
 
     // iOS 16.1 and later ask before every backup, and refuse it after about a minute.
     println!("Look at the device: enter the passcode when it asks. iOS asks before each backup.");
+    println!("Then the device prepares the backup. That can take some minutes.");
     let delegate = Progress::new();
-    let res = async {
+    let run = async {
+        let mut afc = AfcClient::connect(&provider).await.context("open the device's files")?;
+        std::fs::create_dir_all(&dir)?;
+        match crate::session::info_plist(&provider, &mut afc, new_host_id()).await {
+            Ok(info) => plist::to_file_xml(dir.join("Info.plist"), &info)?,
+            Err(e) => eprintln!("warning: no Info.plist ({e}). Finder may not list this backup."),
+        }
+        // Held until the end of the run.
+        let _lock = crate::session::lock(&provider, &mut afc).await?;
         let mut mb = backup_service(&provider).await.context("start backup service")?;
         check(mb.backup_from_path(root, None, None, &delegate).await?)
-    }
-    .await;
+    };
+    let res = tokio::select! {
+        r = run => r,
+        _ = crate::session::watch(&provider) => Err(anyhow!("backup canceled on the device")),
+        _ = int.recv() => Err(anyhow!("backup stopped")),
+        _ = term.recv() => Err(anyhow!("backup stopped")),
+        _ = hup.recv() => Err(anyhow!("backup stopped")),
+    };
     // End the progress line.
     eprintln!();
-    match (&res, snapshot) {
-        (Ok(()), true) => std::fs::remove_dir_all(&prev)?,
-        (Ok(()), false) => {}
-        (Err(_), true) => {
-            // Put the last good backup back.
-            std::fs::remove_dir_all(&dir)?;
-            std::fs::rename(&prev, &dir)?;
-            eprintln!("backup failed; restored the previous backup in {}", dir.display());
-        }
-        // An incomplete first backup is useless and could be mistaken for a real one.
-        (Err(_), false) => {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+    crate::session::unlocked(&provider).await;
+    settle(&dir, &prev, snapshot, res)?;
+    // tokio keeps its handlers for good, and Ctrl-C must work again in the prompts below.
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: restores the default action; no handler of ours runs after it.
+        unsafe { libc::signal(sig, libc::SIG_DFL) };
     }
-    res?;
     let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
     println!("{}", summary(status.as_ref(), delegate.bytes.load(Ordering::Relaxed)));
     println!("folder: {}", dir.display());
@@ -331,6 +343,49 @@ pub async fn backup(
         WifiOffer::Nothing => {}
     }
     Ok((dir, encrypted, set_here))
+}
+
+/// Keep or undo a run. Only a backup that the device calls finished replaces the previous one.
+fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>) -> Result<()> {
+    // The library also returns Ok when the device just disconnects.
+    let res = res.and_then(|()| {
+        let status: Option<plist::Dictionary> = plist::from_file(dir.join("Status.plist")).ok();
+        let state = status.as_ref().and_then(|s| s.get("SnapshotState")?.as_string()).unwrap_or("unknown");
+        ensure!(
+            state == "finished",
+            "the device did not finish the backup (state: {state}). Unlock the device, then run ibt backup again."
+        );
+        Ok(())
+    });
+    match (&res, snapshot) {
+        (Ok(()), true) => std::fs::remove_dir_all(prev)?,
+        (Ok(()), false) => {}
+        (Err(_), true) => {
+            // Put the last good backup back.
+            std::fs::remove_dir_all(dir)?;
+            std::fs::rename(prev, dir)?;
+            eprintln!("backup failed; restored the previous backup in {}", dir.display());
+        }
+        // An incomplete first backup is useless and could be mistaken for a real one.
+        (Err(_), false) => {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    res
+}
+
+/// " about 4 min left", or nothing while there is too little to go on.
+fn time_left(elapsed: Duration, from: f64, now: f64) -> String {
+    // The speed jumps around at the start.
+    if elapsed < Duration::from_secs(30) || now <= from {
+        return String::new();
+    }
+    let secs = elapsed.as_secs_f64() * (100.0 - now) / (now - from);
+    match (secs / 60.0).ceil() as u64 {
+        _ if secs < 60.0 => "  less than 1 min left".into(),
+        m @ ..60 => format!("  about {m} min left"),
+        m => format!("  about {} h {} min left", m / 60, m % 60),
+    }
 }
 
 /// `MobileBackup2Client::connect` with the escrow bag of the pairing. Without it, a locked device
@@ -640,11 +695,19 @@ struct Progress {
     last: Mutex<Instant>,
     /// Last `session_bytes_done`, kept before the throttle so the final value survives.
     bytes: AtomicU64,
+    /// Time and percentage of the first data. The device first prepares for minutes, and that
+    /// time says nothing about the speed.
+    first: Mutex<Option<(Instant, f64)>>,
 }
 
 impl Progress {
     fn new() -> Self {
-        Progress { fs: FsBackupDelegate, last: Mutex::new(Instant::now()), bytes: AtomicU64::new(0) }
+        Progress {
+            fs: FsBackupDelegate,
+            last: Mutex::new(Instant::now()),
+            bytes: AtomicU64::new(0),
+            first: Mutex::new(None),
+        }
     }
 }
 
@@ -683,6 +746,10 @@ impl BackupDelegate for Progress {
     }
     fn on_progress(&self, p: BackupProgress) {
         self.bytes.store(p.session_bytes_done, Ordering::Relaxed);
+        if p.session_bytes_done == 0 {
+            return;
+        }
+        let (since, from) = *self.first.lock().unwrap().get_or_insert((Instant::now(), p.overall_progress.max(0.0)));
         let mut last = self.last.lock().unwrap();
         if last.elapsed() < Duration::from_secs(1) {
             return;
@@ -690,7 +757,9 @@ impl BackupDelegate for Progress {
         *last = Instant::now();
         let gb = p.session_bytes_done as f64 / 1e9;
         if p.overall_progress >= 0.0 {
-            eprint!("\r{:5.1}%  {gb:.2} GB", p.overall_progress);
+            let left = time_left(since.elapsed(), from, p.overall_progress);
+            // A shorter line must not leave the end of the longer one.
+            eprint!("\r{:5.1}%  {gb:.2} GB{left}\x1b[K", p.overall_progress);
         } else {
             eprint!("\r{gb:.2} GB");
         }
@@ -701,6 +770,58 @@ impl BackupDelegate for Progress {
 mod tests {
     use super::*;
     use idevice::usbmuxd::Connection;
+
+    /// ROOT with a new backup in the given state, and the previous one if `prev`.
+    fn run_dirs(name: &str, state: &str, prev: bool) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("ibt-settle-{name}-{}", std::process::id()));
+        let (dir, old) = (root.join("U"), root.join("U.prev"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = plist::Dictionary::from_iter([("SnapshotState".to_string(), Value::from(state))]);
+        plist::to_file_xml(dir.join("Status.plist"), &status).unwrap();
+        if prev {
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("good"), "").unwrap();
+        }
+        (root, dir, old)
+    }
+
+    #[test]
+    fn settle_keeps_a_finished_backup() {
+        let (root, dir, prev) = run_dirs("finished", "finished", true);
+        settle(&dir, &prev, true, Ok(())).unwrap();
+        assert!(dir.join("Status.plist").exists() && !prev.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settle_restores_the_previous_backup_when_the_device_quit_early() {
+        // The library returns Ok when the device disconnects in the middle.
+        let (root, dir, prev) = run_dirs("quit", "uploading", true);
+        let e = settle(&dir, &prev, true, Ok(())).unwrap_err().to_string();
+        assert!(e.contains("did not finish"), "{e}");
+        assert!(dir.join("good").exists() && !prev.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settle_restores_the_previous_backup_after_an_error() {
+        let (root, dir, prev) = run_dirs("error", "uploading", true);
+        assert_eq!(settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped"))).unwrap_err().to_string(), "stopped");
+        assert!(dir.join("good").exists() && !prev.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn time_left_estimates() {
+        let s = Duration::from_secs;
+        assert_eq!(time_left(s(60), 0.0, 20.0), "  about 4 min left");
+        assert_eq!(time_left(s(3600), 0.0, 25.0), "  about 3 h 0 min left");
+        assert_eq!(time_left(s(60), 0.0, 90.0), "  less than 1 min left");
+        // A resumed or incremental run can start above 0%.
+        assert_eq!(time_left(s(60), 50.0, 60.0), "  about 4 min left");
+        assert_eq!(time_left(s(10), 0.0, 20.0), "", "too early");
+        assert_eq!(time_left(s(60), 5.0, 5.0), "", "no progress yet");
+    }
 
     #[test]
     fn check_explains_a_locked_device() {

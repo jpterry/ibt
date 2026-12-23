@@ -20,11 +20,12 @@ mod detect;
 mod device;
 mod du;
 mod export;
+mod iokit;
 mod keybag;
 mod repack;
 mod scan;
+mod session;
 mod source;
-mod usb;
 
 /// Manifest.db flag values for each entry kind.
 pub const FLAG_FILE: u32 = 1;
@@ -282,6 +283,8 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Backup { root, udid, allow_unencrypted, wifi } => {
+            // Held through the check at the end too.
+            let _awake = iokit::keep_awake();
             let ask = || new_password(|p| rpassword::prompt_password(p));
             let (dir, encrypted, set) =
                 rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted, *wifi, &ask))?;
@@ -303,6 +306,7 @@ fn main() -> Result<()> {
         }
         Cmd::Restore { dir, udid } => {
             require_backup(dir, "restore")?;
+            let _awake = iokit::keep_awake();
             let pw = password()?;
             // The device is erased before the restore starts. Catch a wrong password or an
             // incomplete backup now, while the device still holds its data.
