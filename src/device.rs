@@ -293,7 +293,7 @@ pub async fn backup(
         std::fs::create_dir_all(&dir)?;
         match crate::session::info_plist(&provider, &mut afc, new_host_id()).await {
             Ok(info) => plist::to_file_xml(dir.join("Info.plist"), &info)?,
-            Err(e) => eprintln!("warning: no Info.plist ({e}). Finder may not list this backup."),
+            Err(e) => eprintln!("warning: no Info.plist ({:#}). Finder may not list this backup.", anyhow!(e)),
         }
         // Held until the end of the run.
         let _lock = crate::session::lock(&provider, &mut afc).await?;
@@ -351,6 +351,22 @@ fn snapshot_state(dir: &Path) -> String {
     status.and_then(|s| s.get("SnapshotState")?.as_string().map(String::from)).unwrap_or_else(|| "unknown".into())
 }
 
+/// Delete a backup folder. It gets another name first: a delete takes long and can fail halfway
+/// (Finder writes a .DS_Store, for example), and the old name must be free or complete.
+fn discard(dir: &Path) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut name = dir.as_os_str().to_owned();
+    name.push(format!(".delete-{}", std::process::id()));
+    let trash = PathBuf::from(name);
+    std::fs::rename(dir, &trash).with_context(|| format!("rename {}", dir.display()))?;
+    if std::fs::remove_dir_all(&trash).or_else(|_| std::fs::remove_dir_all(&trash)).is_err() {
+        eprintln!("warning: could not delete {}. ibt does not need it. Delete it yourself.", trash.display());
+    }
+    Ok(())
+}
+
 /// Keep or undo a run. Only a backup that the device calls finished replaces the previous one.
 fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>) -> Result<()> {
     // The library also returns Ok when the device just disconnects.
@@ -363,12 +379,15 @@ fn settle(dir: &Path, prev: &Path, snapshot: bool, res: Result<()>) -> Result<()
         Ok(())
     });
     match (&res, snapshot) {
-        (Ok(()), true) => std::fs::remove_dir_all(prev)?,
+        (Ok(()), true) => discard(prev)?,
         (Ok(()), false) => {}
         (Err(_), true) => {
             // Put the last good backup back.
-            std::fs::remove_dir_all(dir)?;
-            std::fs::rename(prev, dir)?;
+            let back = discard(dir).and_then(|()| Ok(std::fs::rename(prev, dir)?));
+            if let Err(e) = back {
+                eprintln!("warning: your last good backup is in {}. Could not move it back ({e:#}).", prev.display());
+                return res;
+            }
             eprintln!("backup failed; restored the previous backup in {}", dir.display());
         }
         // An incomplete first backup is useless and could be mistaken for a real one.
@@ -879,6 +898,28 @@ mod tests {
         let (root, dir, prev) = run_dirs("error", "uploading", true);
         assert_eq!(settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped"))).unwrap_err().to_string(), "stopped");
         assert!(dir.join("good").exists() && !prev.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settle_restores_the_previous_backup_when_the_failed_one_cannot_be_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, dir, prev) = run_dirs("stuck", "uploading", true);
+        // Nothing can be deleted from a read-only folder. On a real disk, Finder can write a
+        // .DS_Store during the delete, and that also stops it.
+        let stuck = dir.join("ab");
+        std::fs::create_dir(&stuck).unwrap();
+        std::fs::write(stuck.join("f"), "").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let e = settle(&dir, &prev, true, Err(anyhow::anyhow!("stopped"))).unwrap_err().to_string();
+        assert_eq!(e, "stopped", "the real error must show");
+        assert!(dir.join("good").exists() && !prev.exists());
+        for d in std::fs::read_dir(&root).unwrap() {
+            let ab = d.unwrap().path().join("ab");
+            if ab.exists() {
+                std::fs::set_permissions(ab, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
