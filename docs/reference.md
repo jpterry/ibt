@@ -713,7 +713,7 @@ The password does not need to be typed again when the run sets it. Otherwise `ba
 
 **Wi-Fi backups.** After a USB backup, if Wi-Fi backups are off, `backup` on a terminal asks `Turn on Wi-Fi backups for <name>? [y/N]`. `y` turns on the device setting "Show this iPhone when on Wi-Fi". Nothing changes without `y`. Without a terminal, `backup` prints a hint and changes nothing. `ibt devices --query` and `ibt doctor` show the state. If `--wifi` finds no device, run `ibt backup` once over USB and answer `y`. Keep the device unlocked and on the same network as this Mac.
 
-When the backup ends, `backup` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything.
+When the backup ends, `backup` opens it with your password and runs `verify`. A wrong password or a missing file fails here, before you erase anything. `--no-verify` skips this check and its password prompt. `restore` always runs the check.
 
 If the backup folder already exists, the device updates it in place (an incremental backup). `backup` first clones the folder to `<UDID>.prev`:
 

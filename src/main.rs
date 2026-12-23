@@ -148,6 +148,9 @@ enum Cmd {
         /// Back up over Wi-Fi, also when the cable is in.
         #[arg(long)]
         wifi: bool,
+        /// Skip the check at the end, and its password prompt. Run `ibt verify` later instead.
+        #[arg(long)]
+        no_verify: bool,
     },
     /// Restore a backup folder onto the device. Erases the device. Find My must be off.
     Restore {
@@ -282,13 +285,17 @@ fn main() -> Result<()> {
             ensure!(rt()?.block_on(device::doctor(path.as_deref()))?, "doctor found problems");
             return Ok(());
         }
-        Cmd::Backup { root, udid, allow_unencrypted, wifi } => {
+        Cmd::Backup { root, udid, allow_unencrypted, wifi, no_verify } => {
             // Held through the check at the end too.
             let _awake = iokit::keep_awake();
             let ask = || new_password(|p| rpassword::prompt_password(p));
             let (dir, encrypted, set) =
                 rt()?.block_on(device::backup(udid.as_deref(), root, *allow_unencrypted, *wifi, &ask))?;
             if !encrypted {
+                return Ok(());
+            }
+            if *no_verify {
+                println!("not checked. To check it: ibt -b '{}' verify", dir.display());
                 return Ok(());
             }
             // Catch a wrong or forgotten password now, not halfway through a restore.
@@ -902,6 +909,17 @@ pub fn human(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backup_takes_no_verify() {
+        use clap::Parser;
+        let no_verify = |args: &[&str]| match super::Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(super::Cmd::Backup { no_verify, .. }) => no_verify,
+            _ => panic!("not a backup command"),
+        };
+        assert!(!no_verify(&["ibt", "backup", "/x"]), "the check is the default");
+        assert!(no_verify(&["ibt", "backup", "/x", "--no-verify"]));
+    }
+
     #[test]
     fn new_password_checks_both_answers() {
         let ask = |a: [&str; 2]| {

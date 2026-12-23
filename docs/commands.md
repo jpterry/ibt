@@ -371,7 +371,7 @@ Lists the connected devices with their UDID, name and USB link speed.
 ### backup
 
 ```
-ibt backup ROOT [--udid UDID] [--wifi]
+ibt backup ROOT [--udid UDID] [--wifi] [--no-verify]
 ```
 
 Makes an encrypted backup into `ROOT/<UDID>/`. The device decides if it is full or incremental. `backup` pairs with the device if it does not trust this Mac (tap Trust). If encryption is off, it asks for a new backup password twice and sets it. Without a terminal, it stops instead. It uses USB when the cable is in, else Wi-Fi. It prints `link:` before the run, and `full backup` or `incremental backup` with the bytes received after it. After a USB backup with Wi-Fi backups off, it asks if you want to turn them on (terminal only).
@@ -389,6 +389,9 @@ At the end, `backup` opens the new backup with the password and runs `verify`. I
 
 `--wifi`
 : Back up over Wi-Fi, also when the cable is in. Wi-Fi backups must be on. `backup` offers to turn them on.
+
+`--no-verify`
+: Skip the check at the end. `backup` then does not ask for the backup password, except to set a new one when encryption is off. Run `ibt -b DIR verify` later to check the backup.
 
 If `ROOT/<UDID>` exists, the device updates it. `backup` first clones it to `<UDID>.prev`. If the run succeeds, `backup` deletes `.prev`. If the run fails or you press Ctrl-C, `backup` puts `.prev` back. If the Mac crashes, `.prev` stays, and the next `backup` does not start until you check it.
 
