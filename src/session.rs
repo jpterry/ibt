@@ -3,6 +3,7 @@
 
 use std::{
     io::IsTerminal,
+    mem::ManuallyDrop,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -25,9 +26,11 @@ use plist::{Dictionary, Value};
 
 /// Take the lock that Finder takes for a sync, so the two never work on the device together. The
 /// device frees it when the connection closes. `None` when the device has no lock to give.
-pub async fn lock<'a>(p: &UsbmuxdProvider, afc: &'a mut AfcClient) -> Result<Option<FileDescriptor<'a>>> {
+pub async fn lock<'a>(p: &UsbmuxdProvider, afc: &'a mut AfcClient) -> Result<Option<ManuallyDrop<FileDescriptor<'a>>>> {
     post(p, "com.apple.itunes-mobdev.syncWillStart").await;
-    let Ok(mut file) = afc.open("/com.apple.itunes.lock_sync", AfcFopenMode::Rw).await else { return Ok(None) };
+    let Ok(file) = afc.open("/com.apple.itunes.lock_sync", AfcFopenMode::Rw).await else { return Ok(None) };
+    // The library prints an error when a file is dropped without a close, and a stopped run cannot close it.
+    let mut file = ManuallyDrop::new(file);
     post(p, "com.apple.itunes-mobdev.syncLockRequest").await;
     // 10 seconds, as idevicebackup2.
     for _ in 0..50 {
@@ -203,7 +206,9 @@ fn build_info(udid: &str, guid: String, now: SystemTime, f: Facts) -> Dictionary
     out.insert("Applications".into(), Value::Dictionary(apps));
     out.insert("Installed Applications".into(), Value::Array(ids));
     out.insert("GUID".into(), guid.into());
-    out.insert("Last Backup Date".into(), Value::Date(now.into()));
+    // Whole seconds: Apple's parser refuses the file when a date has a fraction.
+    let secs = now.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    out.insert("Last Backup Date".into(), Value::Date((SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).into()));
     out.insert("Target Identifier".into(), udid.into());
     out.insert("Target Type".into(), "Device".into());
     out.insert("Unique Identifier".into(), udid.to_uppercase().into());
@@ -260,7 +265,9 @@ mod tests {
             itunes_files: vec![("iTunesPrefs", vec![3])],
             ..Default::default()
         };
-        let i = build_info("00001234-00ab", "G".into(), SystemTime::UNIX_EPOCH, facts);
+        // Apple's parser refuses the whole file when a date has a fraction of a second.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1500);
+        let i = build_info("00001234-00ab", "G".into(), now, facts);
         let text = |k: &str| i.get(k).and_then(Value::as_string);
         assert_eq!((text("Device Name"), text("Display Name")), (Some("Test"), Some("Test")));
         assert_eq!((text("Product Version"), text("Build Version")), (Some("27.0"), Some("1A1")));
@@ -271,7 +278,7 @@ mod tests {
         );
         assert_eq!((text("Target Type"), text("GUID")), (Some("Device"), Some("G")));
         assert_eq!(text("iTunes Version"), Some("10.0.1"));
-        assert_eq!(i["Last Backup Date"].as_date(), Some(SystemTime::UNIX_EPOCH.into()));
+        assert_eq!(i["Last Backup Date"].as_date().unwrap().to_xml_format(), "1970-01-01T00:00:01Z");
         assert_eq!(i["Installed Applications"].as_array().unwrap().len(), 2);
         let apps = i["Applications"].as_dictionary().unwrap();
         assert_eq!(apps.keys().collect::<Vec<_>>(), ["com.example.a"]);
