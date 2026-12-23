@@ -287,6 +287,7 @@ pub async fn backup(
     // iOS 16.1 and later ask before every backup, and refuse it after about a minute.
     println!("waiting for device (it may ask for the passcode)...");
     let delegate = Progress::new();
+    let mut held = None;
     let run = async {
         let mut afc = AfcClient::connect(&provider).await.context("open the device's files")?;
         std::fs::create_dir_all(&dir)?;
@@ -294,8 +295,7 @@ pub async fn backup(
             Ok(info) => plist::to_file_xml(dir.join("Info.plist"), &info)?,
             Err(e) => eprintln!("warning: could not write Info.plist: {:#}", anyhow!(e)),
         }
-        // Held until the end of the run.
-        let _lock = crate::session::lock(&provider, &mut afc).await?;
+        crate::session::lock(&provider, afc, &mut held).await?;
         let mut mb = backup_service(&provider).await.context("start backup service")?;
         check(mb.backup_from_path(root, None, None, &delegate).await?)
     };
@@ -308,7 +308,7 @@ pub async fn backup(
     };
     // End the progress line.
     eprintln!();
-    crate::session::unlocked(&provider).await;
+    crate::session::unlock(&provider, held).await;
     settle(&dir, &prev, snapshot, res, delete)?;
     // tokio keeps its handlers for good, and Ctrl-C must work again in the prompts below.
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
@@ -493,11 +493,10 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
     let delegate = Progress::new();
     let mut mb = backup_service(&provider).await.context("start backup service")?;
     // The device is erased by now, so from here on only the restore itself may fail the run.
-    let mut afc = AfcClient::connect(&provider).await.ok();
-    let _lock = match &mut afc {
-        Some(afc) => crate::session::lock(&provider, afc).await.ok().flatten(),
-        None => None,
-    };
+    let mut held = None;
+    if let Ok(afc) = AfcClient::connect(&provider).await {
+        let _ = crate::session::lock(&provider, afc, &mut held).await;
+    }
     let sent = match &apps {
         Some(xml) => crate::session::send_apps(&provider, xml)
             .await
@@ -510,6 +509,7 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
         None => false,
     };
     let res = mb.restore_from_path(root, Some(source), Some(opts), &delegate).await;
+    crate::session::unlock(&provider, held).await;
     let confirmed = matches!(&res, Ok(Some(_)));
     if let Err(e) = res.map_err(anyhow::Error::from).and_then(check) {
         if sent {
@@ -517,7 +517,6 @@ pub async fn restore(udid: Option<&str>, backup_dir: &Path, password: String) ->
         }
         return Err(e);
     }
-    crate::session::unlocked(&provider).await;
     if !confirmed {
         // It can also disconnect because it reboots, so this is no proof of a failure.
         eprintln!("\nwarning: device disconnected before it confirmed the restore; check its data after it reboots");

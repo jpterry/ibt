@@ -3,7 +3,6 @@
 
 use std::{
     io::IsTerminal,
-    mem::ManuallyDrop,
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -14,7 +13,7 @@ use idevice::{
     afc::{
         AfcClient,
         errors::AfcError,
-        file::FileDescriptor,
+        file::OwnedFileDescriptor,
         opcode::{AfcFopenMode, AfcLockOp},
     },
     installation_proxy::InstallationProxyClient,
@@ -25,19 +24,19 @@ use idevice::{
 use plist::{Dictionary, Value};
 
 /// Take the lock that Finder takes for a sync, so the two never work on the device together. The
-/// device frees it when the connection closes. `None` when the device has no lock to give.
-pub async fn lock<'a>(p: &UsbmuxdProvider, afc: &'a mut AfcClient) -> Result<Option<ManuallyDrop<FileDescriptor<'a>>>> {
+/// open file goes into `held` at once, so `unlock` can close it wherever the run stops. `held` stays
+/// empty when the device has no lock to give.
+pub async fn lock(p: &UsbmuxdProvider, afc: AfcClient, held: &mut Option<OwnedFileDescriptor>) -> Result<()> {
     post(p, "com.apple.itunes-mobdev.syncWillStart").await;
-    let Ok(file) = afc.open("/com.apple.itunes.lock_sync", AfcFopenMode::Rw).await else { return Ok(None) };
-    // The library prints an error when a file is dropped without a close, and a stopped run cannot close it.
-    let mut file = ManuallyDrop::new(file);
+    let Ok(file) = afc.open_owned("/com.apple.itunes.lock_sync", AfcFopenMode::Rw).await else { return Ok(()) };
+    let file = held.insert(file);
     post(p, "com.apple.itunes-mobdev.syncLockRequest").await;
     // 10 seconds, as idevicebackup2.
     for _ in 0..50 {
         match file.lock(AfcLockOp::ExclusiveLock).await {
             Ok(()) => {
                 post(p, "com.apple.itunes-mobdev.syncDidStart").await;
-                return Ok(Some(file));
+                return Ok(());
             }
             Err(IdeviceError::Afc(AfcError::OpWouldBlock)) => tokio::time::sleep(Duration::from_millis(200)).await,
             Err(e) => bail!("could not get the sync lock: {e} (unlock the device and retry)"),
@@ -46,8 +45,20 @@ pub async fn lock<'a>(p: &UsbmuxdProvider, afc: &'a mut AfcClient) -> Result<Opt
     bail!("device is busy with another sync or backup (check Finder)")
 }
 
-/// Tell the device that the sync is over.
-pub async fn unlocked(p: &UsbmuxdProvider) {
+/// Release the lock and tell the device that the sync is over.
+pub async fn unlock(p: &UsbmuxdProvider, held: Option<OwnedFileDescriptor>) {
+    const WAIT: Duration = Duration::from_secs(5);
+    if let Some(mut file) = held {
+        match tokio::time::timeout(WAIT, file.lock(AfcLockOp::Unlock)).await {
+            // An AFC error (no lock was taken) still leaves a file to close.
+            Ok(Ok(()) | Err(IdeviceError::Afc(_))) => {
+                let _ = tokio::time::timeout(WAIT, file.close()).await;
+            }
+            // The connection is gone (a restore ends with a reboot), and the lock with it. A drop
+            // would print an error.
+            _ => std::mem::forget(file),
+        }
+    }
     post(p, "com.apple.itunes-mobdev.syncDidFinish").await;
 }
 
